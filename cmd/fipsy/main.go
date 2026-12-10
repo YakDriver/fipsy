@@ -41,6 +41,10 @@ func main() {
 
 // exitCode maps run's result to the exit codes in the design: 0 clean,
 // 1 findings, 2 error. It prints errors other than errFindings to stderr.
+//
+// A write to a closed pipe on stdout or stderr ends the process with SIGPIPE
+// before this runs. That's Go's default and what other Unix tools do, so
+// "fipsy ... | head" stops quietly instead of reporting a broken pipe.
 func exitCode(err error, stderr io.Writer) int {
 	switch {
 	case err == nil:
@@ -78,14 +82,35 @@ func usageError(stderr io.Writer, msg string) error {
 	return err
 }
 
-// parse parses a command's flags. It returns flag.ErrHelp for -h, which the
-// caller treats as success, and wraps other errors in errUsage.
-func parse(fs *flag.FlagSet, args []string) error {
-	err := fs.Parse(args)
-	if err == nil || errors.Is(err, flag.ErrHelp) {
-		return err
+// parse parses a command's flags, writing flag messages to stderr. It reports
+// help for -h, which the caller treats as success, and wraps other errors in
+// errUsage. flag ignores errors writing its messages, so parse records them
+// and returns them too.
+func parse(fs *flag.FlagSet, args []string, stderr io.Writer) (help bool, err error) {
+	w := &recordingWriter{w: stderr}
+	fs.SetOutput(w)
+	err = fs.Parse(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		help, err = true, nil
+	case err != nil:
+		err = fmt.Errorf("%w: %w", errUsage, err)
 	}
-	return fmt.Errorf("%w: %w", errUsage, err)
+	return help, errors.Join(err, w.err)
+}
+
+// recordingWriter keeps the first error from w.
+type recordingWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (r *recordingWriter) Write(p []byte) (int, error) {
+	n, err := r.w.Write(p)
+	if err != nil && r.err == nil {
+		r.err = err
+	}
+	return n, err
 }
 
 // format is the --format flag. Set rejects unknown values, so a bad format
@@ -132,12 +157,8 @@ type versionInfo struct {
 
 func cmdVersion(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	f := addFormat(fs)
-	if err := parse(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if help, err := parse(fs, args, stderr); help || err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

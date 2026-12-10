@@ -120,6 +120,8 @@ func TestRun_writeFails(t *testing.T) {
 		{name: "help", args: []string{"help"}},
 		{name: "usage", args: nil},
 		{name: "version", args: []string{"version"}},
+		{name: "version help", args: []string{"version", "-h"}},
+		{name: "version bad flag", args: []string{"version", "--nope"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
