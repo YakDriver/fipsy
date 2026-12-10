@@ -288,3 +288,80 @@ func TestModuleVersions(t *testing.T) {
 		t.Errorf("moduleVersions = %v, want %v", got, want)
 	}
 }
+
+// TestBinary_unreadablePclntab checks that a damaged pclntab fails the
+// command instead of giving an empty linked inventory.
+func TestBinary_unreadablePclntab(t *testing.T) {
+	t.Parallel()
+
+	bin := buildFixture(t, "md5", nil)
+	f, err := elf.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := f.Section(".gopclntab").Offset
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.OpenRoot(filepath.Dir(bin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := dir.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	data, err := dir.ReadFile(filepath.Base(bin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(data[off:], make([]byte, 8)) // zero the magic number and header
+	if err := dir.WriteFile(filepath.Base(bin), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := exitCode(run([]string{"binary", bin}, &stdout, &stderr), &stderr); code != 2 {
+		t.Errorf("exit code = %d, want 2\nstdout: %s", code, stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "pclntab") {
+		t.Errorf("stderr = %q, want a pclntab error", stderr.String())
+	}
+}
+
+// TestFindPclntab checks the header search used for stripped PE binaries and
+// external PIE links, in both byte orders.
+func TestFindPclntab(t *testing.T) {
+	t.Parallel()
+
+	for _, arch := range []string{"amd64", "s390x"} {
+		t.Run(arch, func(t *testing.T) {
+			t.Parallel()
+
+			bin := buildFixture(t, "md5", map[string]string{"GOARCH": arch}, "-ldflags=-s -w")
+			f, err := elf.Open(bin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pclntab, err := f.Section(".gopclntab").Data()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Bytes that look like a header but don't parse come first.
+			junk := []byte{0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8, 0, 0, 0, 0}
+			data := slices.Concat([]byte("leading data"), junk, pclntab)
+			got := findPclntab(data)
+			if len(got) != len(pclntab) || !bytes.Equal(got[:16], pclntab[:16]) {
+				t.Errorf("findPclntab found %d bytes, want the %d-byte table", len(got), len(pclntab))
+			}
+			if findPclntab(slices.Concat([]byte("leading data"), junk)) != nil {
+				t.Error("findPclntab accepted a header that doesn't parse")
+			}
+		})
+	}
+}

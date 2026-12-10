@@ -38,11 +38,24 @@ type linkedRule struct {
 	fn func(name string) bool
 	// forwards lists functions that call the standard library from the
 	// golang.org/x/crypto version forwardsFrom on. Older versions, and every
-	// other function in the package, implement the algorithm themselves.
+	// other function in the package, implement the algorithm themselves. An
+	// entry covers the function's closures too, and an entry ending in "."
+	// covers every method of a type, including promoted ones.
 	forwards     []string
 	forwardsFrom string
 	reason       string
 	source       string
+}
+
+// forwardsFn reports whether fn is one of the rule's forwarding functions, a
+// closure in one, or a method of a forwarding type.
+func (r linkedRule) forwardsFn(fn string) bool {
+	return slices.ContainsFunc(r.forwards, func(f string) bool {
+		if strings.HasSuffix(f, ".") {
+			return strings.HasPrefix(fn, f)
+		}
+		return fn == f || strings.HasPrefix(fn, f+".func")
+	})
 }
 
 // matches reports whether the rule covers pkg. A rule ending in "/" covers
@@ -127,7 +140,9 @@ var linkedRules = []linkedRule{
 			"Sum224", "Sum256", "Sum384", "Sum512",
 			"NewShake128", "NewShake256", "NewCShake128", "NewCShake256",
 			"ShakeSum128", "ShakeSum256",
-			"(*shakeWrapper).Read", "(*shakeWrapper).Clone", "(*shakeWrapper).Size", "(*shakeWrapper).Sum",
+			// shakeWrapper embeds *crypto/sha3.SHAKE, so its own and promoted
+			// methods forward.
+			"(*shakeWrapper).", "shakeWrapper.",
 		},
 		forwardsFrom: "v0.44.0",
 		reason:       "SHA-3 or Keccak implemented outside the module. From golang.org/x/crypto v0.44.0, the SHA-3 and SHAKE functions forward to crypto/sha3, but the legacy Keccak hashes don't.",
@@ -192,7 +207,7 @@ func ruleFor(pkg, fn string, deps map[string]string) (linkedRule, bool) {
 		if !r.matches(pkg) || r.fn != nil && !r.fn(fn) {
 			continue
 		}
-		if slices.Contains(r.forwards, fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom) {
+		if r.forwardsFn(fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom) {
 			return linkedRule{}, false
 		}
 		return r, true

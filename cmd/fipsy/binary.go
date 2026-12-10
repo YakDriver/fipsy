@@ -171,6 +171,11 @@ func symbols(file string) (funcs, cSyms []string, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("parsing pclntab: %w", err)
 	}
+	// gosym returns no error and no functions for a table it can't read. An
+	// empty inventory would look like nothing is linked, so refuse it.
+	if tab.LookupFunc("runtime.main") == nil {
+		return nil, nil, errors.New("parsing pclntab: no runtime.main, so the table is unreadable")
+	}
 	for _, fn := range tab.Funcs {
 		funcs = append(funcs, fn.Name)
 	}
@@ -343,9 +348,16 @@ func pePclntab(f *pe.File) ([]byte, error) {
 // write and returns data from there, or nil. A candidate counts only if it
 // parses and holds runtime.main, so stray matching bytes are skipped.
 func findPclntab(data []byte) []byte {
-	// Magic numbers for Go 1.20 and later and Go 1.18-1.19, little-endian,
-	// then two zero bytes, the instruction size quantum, and the pointer size.
-	for _, magic := range [][]byte{{0xf1, 0xff, 0xff, 0xff, 0, 0}, {0xf0, 0xff, 0xff, 0xff, 0, 0}} {
+	// Magic numbers for Go 1.20 and later and Go 1.18-1.19, in the target's
+	// byte order (big-endian for s390x, ppc64, mips, and mips64), then two
+	// zero bytes, the instruction size quantum, and the pointer size.
+	magics := [][]byte{
+		{0xf1, 0xff, 0xff, 0xff, 0, 0},
+		{0xff, 0xff, 0xff, 0xf1, 0, 0},
+		{0xf0, 0xff, 0xff, 0xff, 0, 0},
+		{0xff, 0xff, 0xff, 0xf0, 0, 0},
+	}
+	for _, magic := range magics {
 		for off := 0; ; {
 			i := bytes.Index(data[off:], magic)
 			if i < 0 {
