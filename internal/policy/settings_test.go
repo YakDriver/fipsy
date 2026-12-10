@@ -177,6 +177,9 @@ func TestCheckBuild(t *testing.T) {
 				if f.Message == "" || f.Source == "" {
 					t.Errorf("finding %s has no message or source", f.Rule)
 				}
+				if !slices.Equal(f.Evidence, []string{policy.EvidenceDeclared}) {
+					t.Errorf("finding %s evidence = %q, want declared", f.Rule, f.Evidence)
+				}
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("findings = %q, want %q", got, tt.want)

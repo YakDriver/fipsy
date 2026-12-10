@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,16 +13,26 @@ import (
 )
 
 // buildHello builds testdata/hello with GOFIPS140 set to gofips140 in a
-// subprocess, so the test process's environment is never changed.
+// subprocess, so the test process's environment is never changed. It always
+// builds for linux/amd64 without cgo, so results don't depend on the host:
+// the binary is inspected, never run.
 func buildHello(t *testing.T, gofips140 string) string {
 	t.Helper()
+
+	set := map[string]string{"GOFIPS140": gofips140, "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		_, ok := set[k]
+		return ok
+	})
+	for _, k := range slices.Sorted(maps.Keys(set)) {
+		env = append(env, k+"="+set[k])
+	}
 
 	out := filepath.Join(t.TempDir(), "hello")
 	cmd := exec.Command("go", "build", "-o", out, ".")
 	cmd.Dir = filepath.Join("testdata", "hello")
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "GOFIPS140=")
-	}), "GOFIPS140="+gofips140)
+	cmd.Env = env
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building with GOFIPS140=%s: %v\n%s", gofips140, err, b)
 	}
@@ -85,7 +96,7 @@ func TestBinary_text(t *testing.T) {
 	if err := run([]string{"binary", "--format", "text", bin}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
 	}
-	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "CMVP 5581", "No findings.", "Note: "} {
+	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: "} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
@@ -117,5 +128,20 @@ func TestBinary_errors(t *testing.T) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
 		})
+	}
+}
+
+func TestBinary_textFindings(t *testing.T) {
+	t.Parallel()
+
+	bin := buildHello(t, "latest")
+	var stdout, stderr bytes.Buffer
+	if code := exitCode(run([]string{"binary", "--format", "text", bin}, &stdout, &stderr), &stderr); code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr.String())
+	}
+	for _, want := range []string{"FAIL gofips140-latest (declared): ", "  Source: https://go.dev/doc/security/fips140"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+		}
 	}
 }

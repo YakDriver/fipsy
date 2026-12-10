@@ -64,7 +64,8 @@ func (r binaryReport) text(w io.Writer) error {
 			m.Version, m.CMVP, m.Status, m.Sunset, strings.Join(m.CAVP, ", "))
 	}
 	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "%s %s: %s\n", strings.ToUpper(f.Level), f.Rule, f.Message)
+		fmt.Fprintf(&b, "%s %s (%s): %s\n  Source: %s\n",
+			strings.ToUpper(f.Level), f.Rule, strings.Join(f.Evidence, ", "), f.Message, f.Source)
 	}
 	if len(r.Findings) == 0 {
 		b.WriteString("No findings.\n")

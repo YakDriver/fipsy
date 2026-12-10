@@ -51,6 +51,10 @@ const (
 	LevelWarn = "warn"
 )
 
+// EvidenceDeclared is the evidence kind for build settings: what build info,
+// go.mod, or //go:debug directives say (docs/design/initial.md, Evidence).
+const EvidenceDeclared = "declared"
+
 // Finding is one result of a rule.
 type Finding struct {
 	Rule    string `json:"rule"`
@@ -59,6 +63,8 @@ type Finding struct {
 	// Source is the primary source for the rule, with a section where it has
 	// one.
 	Source string `json:"source"`
+	// Evidence lists the evidence kinds that support the finding.
+	Evidence []string `json:"evidence"`
 }
 
 // Build is the result of checking build settings.
@@ -88,7 +94,13 @@ func CheckBuild(s Settings) Build {
 		},
 	}
 	add := func(rule, level, source, format string, a ...any) {
-		b.Findings = append(b.Findings, Finding{Rule: rule, Level: level, Message: fmt.Sprintf(format, a...), Source: source})
+		b.Findings = append(b.Findings, Finding{
+			Rule:     rule,
+			Level:    level,
+			Message:  fmt.Sprintf(format, a...),
+			Source:   source,
+			Evidence: []string{EvidenceDeclared},
+		})
 	}
 
 	platform := s.GOOS + "/" + s.GOARCH
