@@ -32,3 +32,7 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Command binaries from make build
+/fipsy
+/fipsy-vet

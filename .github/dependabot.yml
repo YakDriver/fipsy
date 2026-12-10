@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+
+  # CI tools (golangci-lint, modernize, govulncheck) in one PR. They're run
+  # through `go tool -modfile=.ci/tools/go.mod` and never linked into fipsy.
+  - package-ecosystem: gomod
+    directory: /.ci/tools
+    schedule:
+      interval: weekly
+    groups:
+      tools:
+        patterns:
+          - "*"
