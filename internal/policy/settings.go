@@ -88,7 +88,7 @@ func CheckBuild(s Settings) Build {
 		Settings: s,
 		Findings: []Finding{},
 		Notes: []string{
-			"A runtime GODEBUG=fips140=off turns FIPS 140-3 mode off and isn't visible in build info.",
+			"A runtime GODEBUG=fips140=off turns FIPS 140-3 mode off and isn't visible in source or build info.",
 			"fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.",
 			"Module data was last checked " + LastChecked + ".",
 		},
@@ -109,7 +109,7 @@ func CheckBuild(s Settings) Build {
 	switch {
 	case s.GOFIPS140 == "":
 		add("gofips140-unset", LevelFail, sp5581+" §11.1",
-			"Not built against a frozen module: build info has no GOFIPS140. Build with GOFIPS140=%s.", newest.Version)
+			"Not built against a frozen module: GOFIPS140 is unset or off. Build with GOFIPS140=%s.", newest.Version)
 	case s.GOFIPS140 == "latest":
 		add("gofips140-latest", LevelFail, goDoc,
 			"GOFIPS140=latest builds the standard library's in-tree module, which isn't validated. Build with GOFIPS140=%s.", newest.Version)
@@ -151,6 +151,11 @@ func CheckBuild(s Settings) Build {
 			"FIPS 140-3 mode is off by default: DefaultGODEBUG has fips140=%s.", mode)
 	}
 
+	if v, ok := godebug(s.DefaultGODEBUG, "cryptocustomrand"); ok && v == "1" {
+		add("custom-rand", LevelWarn, goDebugDoc,
+			"DefaultGODEBUG has cryptocustomrand=1, so crypto APIs use a caller's random io.Reader instead of ignoring it. Rules about non-approved random sources then apply.")
+	}
+
 	if slices.Contains(strings.Split(s.GOEXPERIMENT, ","), "boringcrypto") {
 		add("boringcrypto", LevelFail, goDoc,
 			"GOEXPERIMENT=boringcrypto replaces the Go Cryptographic Module with BoringCrypto and is incompatible with FIPS 140-3 mode.")
@@ -160,7 +165,7 @@ func CheckBuild(s Settings) Build {
 		switch {
 		case s.GOOS == "" || s.GOARCH == "":
 			add("platform", LevelFail, m.Source+" Table 2",
-				"Build info has no GOOS or GOARCH, so the platform can't be checked.")
+				"No GOOS or GOARCH, so the platform can't be checked.")
 		case !slices.Contains(m.Platforms, platform):
 			add("platform", LevelFail, m.Source+" Table 2",
 				"%s has no tested module binary in the Security Policy for %s.", platform, m.Version)

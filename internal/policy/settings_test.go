@@ -116,6 +116,18 @@ func TestCheckBuild(t *testing.T) {
 			wantModule: "v1.26.0",
 		},
 		{
+			name:       "cryptocustomrand=1",
+			settings:   with(func(s *policy.Settings) { s.DefaultGODEBUG = "cryptocustomrand=1,fips140=on" }),
+			want:       []string{"custom-rand:warn"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "cryptocustomrand=0",
+			settings:   with(func(s *policy.Settings) { s.DefaultGODEBUG = "cryptocustomrand=0,fips140=on" }),
+			want:       nil,
+			wantModule: "v1.26.0",
+		},
+		{
 			name:       "boringcrypto",
 			settings:   with(func(s *policy.Settings) { s.GOEXPERIMENT = "loopvar,boringcrypto" }),
 			want:       []string{"boringcrypto:fail"},
