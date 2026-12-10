@@ -1,0 +1,232 @@
+package policy_test
+
+import (
+	"runtime/debug"
+	"slices"
+	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
+)
+
+// valid is a build that passes every rule.
+var valid = policy.Settings{
+	GoVersion:      "go1.27.5",
+	GOFIPS140:      "v1.26.0-cd900eea",
+	DefaultGODEBUG: "fips140=on",
+	CGOEnabled:     "0",
+	GOOS:           "linux",
+	GOARCH:         "amd64",
+}
+
+func TestCheckBuild(t *testing.T) {
+	t.Parallel()
+
+	with := func(change func(*policy.Settings)) policy.Settings {
+		s := valid
+		change(&s)
+		return s
+	}
+	tests := []struct {
+		name       string
+		settings   policy.Settings
+		want       []string // rule:level, in order
+		wantModule string
+	}{
+		{name: "valid", settings: valid, want: nil, wantModule: "v1.26.0"},
+		{
+			name:     "unset",
+			settings: with(func(s *policy.Settings) { s.GOFIPS140, s.DefaultGODEBUG = "", "" }),
+			want:     []string{"gofips140-unset:fail", "fips-mode-off:fail"},
+		},
+		{
+			name:     "unset with fips140=on from go.mod",
+			settings: with(func(s *policy.Settings) { s.GOFIPS140 = "" }),
+			want:     []string{"gofips140-unset:fail"},
+		},
+		{
+			name:     "latest",
+			settings: with(func(s *policy.Settings) { s.GOFIPS140 = "latest" }),
+			want:     []string{"gofips140-latest:fail"},
+		},
+		{
+			name:     "unknown version",
+			settings: with(func(s *policy.Settings) { s.GOFIPS140 = "v9.9.9-00000000" }),
+			want:     []string{"gofips140-unknown:fail"},
+		},
+		{
+			name:       "earlier iteration of a known version",
+			settings:   with(func(s *policy.Settings) { s.GOFIPS140 = "v1.26.0-0badc0de" }),
+			want:       []string{"module-snapshot:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "version without snapshot hash",
+			settings:   with(func(s *policy.Settings) { s.GOFIPS140 = "v1.26.0" }),
+			want:       []string{"module-snapshot:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "older certified module",
+			settings:   with(func(s *policy.Settings) { s.GOFIPS140 = "v1.0.0-c2097c7c" }),
+			want:       []string{"module-not-newest:warn"},
+			wantModule: "v1.0.0",
+		},
+		{
+			name:       "v1.0.1 without a hash",
+			settings:   with(func(s *policy.Settings) { s.GOFIPS140 = "v1.0.1" }),
+			want:       []string{"module-not-newest:warn"},
+			wantModule: "v1.0.1",
+		},
+		{
+			name: "v1.0.1 on js/wasm",
+			settings: with(func(s *policy.Settings) {
+				s.GOFIPS140, s.GOOS, s.GOARCH = "v1.0.1", "js", "wasm"
+			}),
+			want:       []string{"wasm-startup:warn"},
+			wantModule: "v1.0.1",
+		},
+		{
+			name:       "v1.26.0 on js/wasm",
+			settings:   with(func(s *policy.Settings) { s.GOOS, s.GOARCH = "js", "wasm" }),
+			want:       []string{"platform:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "fips140=off from go.mod",
+			settings:   with(func(s *policy.Settings) { s.DefaultGODEBUG = "fips140=off" }),
+			want:       []string{"fips-mode-off:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "no fips140 among other settings",
+			settings:   with(func(s *policy.Settings) { s.DefaultGODEBUG = "httpmuxgo121=1,tlsrsakex=1" }),
+			want:       []string{"fips-mode-off:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "fips140=on among other settings",
+			settings:   with(func(s *policy.Settings) { s.DefaultGODEBUG = "httpmuxgo121=1,fips140=on" }),
+			want:       nil,
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "fips140=only",
+			settings:   with(func(s *policy.Settings) { s.DefaultGODEBUG = "fips140=only" }),
+			want:       []string{"fips-mode-only:warn"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "boringcrypto",
+			settings:   with(func(s *policy.Settings) { s.GOEXPERIMENT = "loopvar,boringcrypto" }),
+			want:       []string{"boringcrypto:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "other experiment",
+			settings:   with(func(s *policy.Settings) { s.GOEXPERIMENT = "greenteagc" }),
+			want:       nil,
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "untested platform",
+			settings:   with(func(s *policy.Settings) { s.GOARCH = "riscv64" }),
+			want:       []string{"platform:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "OpenBSD",
+			settings:   with(func(s *policy.Settings) { s.GOOS = "openbsd" }),
+			want:       []string{"platform:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "32-bit Windows",
+			settings:   with(func(s *policy.Settings) { s.GOOS, s.GOARCH = "windows", "386" }),
+			want:       []string{"platform:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:       "no platform in build info",
+			settings:   with(func(s *policy.Settings) { s.GOOS, s.GOARCH = "", "" }),
+			want:       []string{"platform:fail"},
+			wantModule: "v1.26.0",
+		},
+		{
+			name:     "platform not checked without a module",
+			settings: with(func(s *policy.Settings) { s.GOFIPS140, s.GOARCH = "latest", "riscv64" }),
+			want:     []string{"gofips140-latest:fail"},
+		},
+		{
+			name: "every problem at once",
+			settings: with(func(s *policy.Settings) {
+				s.GOFIPS140, s.DefaultGODEBUG, s.GOEXPERIMENT, s.GOARCH = "v1.0.0-0badc0de", "fips140=off", "boringcrypto", "riscv64"
+			}),
+			// No module-not-newest: v1.26.0 doesn't support riscv64 either.
+			want:       []string{"module-snapshot:fail", "fips-mode-off:fail", "boringcrypto:fail", "platform:fail"},
+			wantModule: "v1.0.0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := policy.CheckBuild(tt.settings)
+			var got []string
+			for _, f := range b.Findings {
+				got = append(got, f.Rule+":"+f.Level)
+				if f.Message == "" || f.Source == "" {
+					t.Errorf("finding %s has no message or source", f.Rule)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("findings = %q, want %q", got, tt.want)
+			}
+			var gotModule string
+			if b.Module != nil {
+				gotModule = b.Module.Version
+			}
+			if gotModule != tt.wantModule {
+				t.Errorf("module = %q, want %q", gotModule, tt.wantModule)
+			}
+			wantFailed := slices.ContainsFunc(tt.want, func(s string) bool { return s[len(s)-5:] == ":fail" })
+			if b.Failed() != wantFailed {
+				t.Errorf("Failed() = %t, want %t", b.Failed(), wantFailed)
+			}
+			if len(b.Notes) == 0 {
+				t.Error("no notes")
+			}
+		})
+	}
+}
+
+func TestSettingsFromBuildInfo(t *testing.T) {
+	t.Parallel()
+
+	info := &debug.BuildInfo{
+		GoVersion: "go1.27.5",
+		Settings: []debug.BuildSetting{
+			{Key: "-buildmode", Value: "exe"},
+			{Key: "-tags", Value: "fips140v1.26"},
+			{Key: "CGO_ENABLED", Value: "0"},
+			{Key: "DefaultGODEBUG", Value: "fips140=on"},
+			{Key: "GOARCH", Value: "arm64"},
+			{Key: "GOEXPERIMENT", Value: "greenteagc"},
+			{Key: "GOFIPS140", Value: "v1.26.0-cd900eea"},
+			{Key: "GOOS", Value: "linux"},
+			{Key: "vcs", Value: "git"},
+		},
+	}
+	want := policy.Settings{
+		GoVersion:      "go1.27.5",
+		GOFIPS140:      "v1.26.0-cd900eea",
+		DefaultGODEBUG: "fips140=on",
+		GOEXPERIMENT:   "greenteagc",
+		CGOEnabled:     "0",
+		Tags:           "fips140v1.26",
+		GOOS:           "linux",
+		GOARCH:         "arm64",
+	}
+	if got := policy.SettingsFromBuildInfo(info); got != want {
+		t.Errorf("SettingsFromBuildInfo = %+v, want %+v", got, want)
+	}
+}
