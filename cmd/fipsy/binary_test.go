@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -12,14 +13,20 @@ import (
 	"testing"
 )
 
-// buildHello builds testdata/hello with GOFIPS140 set to gofips140 in a
-// subprocess, so the test process's environment is never changed. It always
-// builds for linux/amd64 without cgo, so results don't depend on the host:
-// the binary is inspected, never run.
+// buildHello builds testdata/hello for linux/amd64 with GOFIPS140 set.
 func buildHello(t *testing.T, gofips140 string) string {
 	t.Helper()
+	return buildFixture(t, "hello", "linux/amd64", gofips140, "")
+}
 
-	set := map[string]string{"GOFIPS140": gofips140, "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"}
+// buildFixture builds testdata/<name> in a subprocess, so the test process's
+// environment is never changed. It builds for platform without cgo, so
+// results don't depend on the host: the binary is inspected, never run.
+func buildFixture(t *testing.T, name, platform, gofips140, ldflags string) string {
+	t.Helper()
+
+	goos, goarch, _ := strings.Cut(platform, "/")
+	set := map[string]string{"GOFIPS140": gofips140, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"}
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		_, ok := set[k]
@@ -29,12 +36,12 @@ func buildHello(t *testing.T, gofips140 string) string {
 		env = append(env, k+"="+set[k])
 	}
 
-	out := filepath.Join(t.TempDir(), "hello")
-	cmd := exec.Command("go", "build", "-o", out, ".")
-	cmd.Dir = filepath.Join("testdata", "hello")
+	out := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("go", "build", "-ldflags="+ldflags, "-o", out, ".")
+	cmd.Dir = filepath.Join("testdata", name)
 	cmd.Env = env
 	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building with GOFIPS140=%s: %v\n%s", gofips140, err, b)
+		t.Fatalf("building %s for %s with GOFIPS140=%s: %v\n%s", name, platform, gofips140, err, b)
 	}
 	return out
 }
@@ -140,6 +147,66 @@ func TestBinary_textFindings(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1\n%s", code, stderr.String())
 	}
 	for _, want := range []string{"FAIL gofips140-latest (declared): ", "  Source: https://go.dev/doc/security/fips140"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestBinary_linked(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		fixture string
+		want    []string
+	}{
+		{fixture: "hello", want: nil},
+		{fixture: "md5", want: []string{"crypto/md5"}},
+	}
+	for _, tt := range tests {
+		for _, platform := range []string{"linux/amd64", "darwin/arm64", "windows/amd64"} {
+			for _, stripped := range []bool{false, true} {
+				ldflags := ""
+				if stripped {
+					ldflags = "-s -w"
+				}
+				t.Run(fmt.Sprintf("%s %s stripped=%t", tt.fixture, platform, stripped), func(t *testing.T) {
+					t.Parallel()
+
+					bin := buildFixture(t, tt.fixture, platform, "v1.26.0", ldflags)
+					var stdout, stderr bytes.Buffer
+					if err := run([]string{"binary", bin}, &stdout, &stderr); err != nil {
+						t.Fatalf("run: %v\n%s", err, stderr.String())
+					}
+					var r binaryReport
+					if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+						t.Fatalf("stdout isn't JSON: %v", err)
+					}
+					var got []string
+					for _, l := range r.Linked {
+						got = append(got, l.Package)
+						if len(l.Functions) == 0 {
+							t.Errorf("%s has no functions", l.Package)
+						}
+					}
+					if !slices.Equal(got, tt.want) {
+						t.Errorf("linked = %q, want %q", got, tt.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestBinary_linkedText(t *testing.T) {
+	t.Parallel()
+
+	bin := buildFixture(t, "md5", "linux/amd64", "v1.26.0", "")
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"binary", "--format", "text", bin}, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	for _, want := range []string{"Linked outside the module (evidence: linked):", "  crypto/md5, ", "doesn't mean they run"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
