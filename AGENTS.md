@@ -10,7 +10,7 @@ Before writing or editing Go, read `.agents/skills/go-conventions/SKILL.md`. It 
 
 A change isn't done until all of these hold:
 
-1. `gofmt -l .` prints nothing, and `go vet ./...`, `go test -count=1 ./...`, and `go mod tidy -diff` pass. When a Makefile exists, `make ci` replaces this list.
+1. `make ci` passes. It runs what CI runs: build, gofmt, `go fix` and modernize, `go mod tidy`, vet, golangci-lint (gosec, depguard, and the standard set), tests, and govulncheck. `make fix` applies the `go fix` and modernize changes, `make fmt` applies gofmt, and `make tidy` tidies both modules.
 2. A bug fix has a regression test that fails without the fix.
 3. A new or changed rule cites its primary source and has a fixture that triggers it and one that doesn't.
 4. A change that can alter findings reports a measured before and after on the corpus (see below).
@@ -38,6 +38,8 @@ A wrong "approved" is the worst outcome, because someone files it as compliance 
 - One binary, `fipsy`, with small commands, JSON by default, and `--format text` for people. People, CI, and agents use the same commands. The analyzer binary, `fipsy-vet`, is the one exception.
 - Settings live in `fipsy.hcl`. Every setting has a default, and a flag can override it.
 - Ask before adding a dependency. `golang.org/x/tools` (packages, SSA, call graphs) is expected; anything else needs a reason in the PR.
+- CI tools live in `.ci/tools/go.mod` as `tool` directives and run through `go tool -modfile=.ci/tools/go.mod`, so they never enter fipsy's own module graph. Add a tool there, not to `go.mod`.
+- Don't weaken `.golangci.yml` to pass. A suppression (`//nolint`, an exclusion, a removed depguard rule) names the finding and why it doesn't apply.
 - Prefer facts the Go toolchain already records (`debug/buildinfo`, `go list`, the symbol table) over re-deriving them.
 - A new scan kind (see "Other scans" in the design) reuses the same evidence model and inventory. It adds a policy, not a pipeline.
 

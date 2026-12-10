@@ -1,0 +1,44 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - depguard
+    - gosec
+  settings:
+    depguard:
+      rules:
+        main:
+          deny:
+            # fipsy has to pass its own scan. These are outside the Go
+            # Cryptographic Module (docs/design/research.md, section 3).
+            - pkg: crypto/des
+              desc: outside the Go Cryptographic Module
+            - pkg: crypto/dsa
+              desc: outside the Go Cryptographic Module
+            - pkg: crypto/md5
+              desc: outside the Go Cryptographic Module
+            - pkg: crypto/rc4
+              desc: outside the Go Cryptographic Module
+            - pkg: crypto/sha1
+              desc: outside the Go Cryptographic Module
+            - pkg: golang.org/x/crypto
+              desc: mostly outside the Go Cryptographic Module; use the standard library
+            # Older or third-party packages the standard library replaces.
+            - pkg: github.com/pkg/errors
+              desc: use errors and fmt.Errorf with %w
+            - pkg: golang.org/x/exp/maps
+              desc: use maps
+            - pkg: golang.org/x/exp/slices
+              desc: use slices
+            - pkg: io/ioutil
+              desc: use io and os
+            - pkg: math/rand$
+              desc: use math/rand/v2, or crypto/rand for anything secret
+            # Tests use the standard testing package only (AGENTS.md).
+            - pkg: github.com/onsi
+              desc: use the testing package
+            - pkg: github.com/stretchr/testify
+              desc: use the testing package
+            - pkg: gotest.tools
+              desc: use the testing package
