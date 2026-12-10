@@ -42,3 +42,11 @@ linters:
               desc: use the testing package
             - pkg: gotest.tools
               desc: use the testing package
+  exclusions:
+    rules:
+      # G204 (subprocess launched with a variable): tests run the go command to
+      # build fixtures into t.TempDir paths. Product code still gets G204.
+      - path: _test\.go$
+        linters:
+          - gosec
+        text: G204

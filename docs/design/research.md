@@ -56,8 +56,11 @@ The module is the `crypto/internal/fips140/...` tree of the standard library. Pu
 
 | Version | Frozen from | Available in | Certificates |
 |---|---|---|---|
-| v1.0.0 | Go 1.24 | Go 1.24.8, 1.25.2, 1.26 | CMVP #5247, CAVP A6650 |
+| v1.0.0 | Go 1.24 | Go 1.24.8, 1.25.2, 1.26 | CMVP #5247, CAVP A6650 and A8668 |
+| v1.0.1 | v1.0.0, for js/wasm | [geomys.org/fips140-wasm](https://geomys.org/fips140-wasm) | CMVP #5247 |
 | v1.26.0 | Go 1.26 | Go 1.26.12, 1.27.5, 1.28 | CMVP #5581, CAVP A8028, ESV E318 |
+
+Each Security Policy names the exact `GOFIPS140` value build info must show: `v1.0.0-c2097c7c`, `v1.0.1`, and `v1.26.0-cd900eea` ([SP 5247 §11.1][sp5247], [SP 5581 §11.1][sp5581]). Earlier Go releases ship earlier iterations of the same version with a different suffix, and those aren't the validated source. Table 2 of each policy lists the platforms with a tested module binary: darwin/arm64, freebsd/amd64, linux/amd64, arm, arm64, mips64, ppc64le, and s390x, and windows/amd64 and arm64. v1.0.1 adds js/wasm, which needs the module and its source passed to `run()` at startup. That is narrower than go.dev's statement that FIPS mode doesn't support Wasm. Building with `GOFIPS140` also adds a build tag, such as `fips140v1.26`, to `-tags` in build info.
 
 Older versions stay available until a newer version is certified, and are removed after that ([go.dev][godoc]). v1.26.0 is now certified, so v1.0.0 is due for removal.
 
@@ -208,4 +211,5 @@ The design combines them. Build settings and binary symbols are cheap and exact 
 [ir8547]: https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf
 [sp131ar2]: https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf
 [sp131ar3]: https://csrc.nist.gov/pubs/sp/800/131/a/r3/ipd
+[sp5247]: https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5247.pdf
 [sp5581]: https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf

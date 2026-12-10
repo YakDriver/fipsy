@@ -17,8 +17,9 @@ const usage = `fipsy gathers evidence about how a Go program uses cryptography a
 it with a FIPS 140-3 policy.
 
 Usage:
-  fipsy version [flags]    Show fipsy's version.
-  fipsy help               Show this help.
+  fipsy binary [flags] <file>    Check a built program's build settings.
+  fipsy version [flags]          Show fipsy's version.
+  fipsy help                     Show this help.
 
 Common flags:
   --format fmt    Output format: json (default) or text
@@ -63,6 +64,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return usageError(stderr, "no command")
 	}
 	switch args[0] {
+	case "binary":
+		return cmdBinary(args[1:], stdout, stderr)
 	case "version":
 		return cmdVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
