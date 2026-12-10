@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"debug/elf"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -16,32 +19,37 @@ import (
 // buildHello builds testdata/hello for linux/amd64 with GOFIPS140 set.
 func buildHello(t *testing.T, gofips140 string) string {
 	t.Helper()
-	return buildFixture(t, "hello", "linux/amd64", gofips140, "")
+	return buildFixture(t, "hello", map[string]string{"GOFIPS140": gofips140})
 }
 
+// fixtureEnv is the default build environment for fixtures: linux/amd64
+// without cgo, so results don't depend on the host. Fixtures are inspected,
+// never run.
+var fixtureEnv = map[string]string{"GOFIPS140": "v1.26.0", "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"}
+
 // buildFixture builds testdata/<name> in a subprocess, so the test process's
-// environment is never changed. It builds for platform without cgo, so
-// results don't depend on the host: the binary is inspected, never run.
-func buildFixture(t *testing.T, name, platform, gofips140, ldflags string) string {
+// environment is never changed. env overrides fixtureEnv, and args are extra
+// go build flags.
+func buildFixture(t *testing.T, name string, env map[string]string, args ...string) string {
 	t.Helper()
 
-	goos, goarch, _ := strings.Cut(platform, "/")
-	set := map[string]string{"GOFIPS140": gofips140, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"}
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	set := maps.Clone(fixtureEnv)
+	maps.Copy(set, env)
+	cmdEnv := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		_, ok := set[k]
 		return ok
 	})
 	for _, k := range slices.Sorted(maps.Keys(set)) {
-		env = append(env, k+"="+set[k])
+		cmdEnv = append(cmdEnv, k+"="+set[k])
 	}
 
 	out := filepath.Join(t.TempDir(), name)
-	cmd := exec.Command("go", "build", "-ldflags="+ldflags, "-o", out, ".")
+	cmd := exec.Command("go", append(append([]string{"build"}, args...), "-o", out, ".")...)
 	cmd.Dir = filepath.Join("testdata", name)
-	cmd.Env = env
+	cmd.Env = cmdEnv
 	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building %s for %s with GOFIPS140=%s: %v\n%s", name, platform, gofips140, err, b)
+		t.Fatalf("building %s with %v %q: %v\n%s", name, set, args, err, b)
 	}
 	return out
 }
@@ -166,14 +174,15 @@ func TestBinary_linked(t *testing.T) {
 	for _, tt := range tests {
 		for _, platform := range []string{"linux/amd64", "darwin/arm64", "windows/amd64"} {
 			for _, stripped := range []bool{false, true} {
-				ldflags := ""
+				var args []string
 				if stripped {
-					ldflags = "-s -w"
+					args = []string{"-ldflags=-s -w"}
 				}
 				t.Run(fmt.Sprintf("%s %s stripped=%t", tt.fixture, platform, stripped), func(t *testing.T) {
 					t.Parallel()
 
-					bin := buildFixture(t, tt.fixture, platform, "v1.26.0", ldflags)
+					goos, goarch, _ := strings.Cut(platform, "/")
+					bin := buildFixture(t, tt.fixture, map[string]string{"GOOS": goos, "GOARCH": goarch}, args...)
 					var stdout, stderr bytes.Buffer
 					if err := run([]string{"binary", bin}, &stdout, &stderr); err != nil {
 						t.Fatalf("run: %v\n%s", err, stderr.String())
@@ -201,7 +210,7 @@ func TestBinary_linked(t *testing.T) {
 func TestBinary_linkedText(t *testing.T) {
 	t.Parallel()
 
-	bin := buildFixture(t, "md5", "linux/amd64", "v1.26.0", "")
+	bin := buildFixture(t, "md5", nil)
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"binary", "--format", "text", bin}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
@@ -210,5 +219,72 @@ func TestBinary_linkedText(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
+	}
+}
+
+// TestBinary_externalPIE checks a cgo PIE binary from the system linker,
+// which can merge the pclntab into .data.rel.ro. It needs Linux and a C
+// compiler, which CI has.
+func TestBinary_externalPIE(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("external linking for linux needs a linux host")
+	}
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler")
+	}
+	for _, stripped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stripped=%t", stripped), func(t *testing.T) {
+			t.Parallel()
+
+			ldflags := "-ldflags=-linkmode=external"
+			if stripped {
+				ldflags += " -s -w"
+			}
+			env := map[string]string{"GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH, "CGO_ENABLED": "1"}
+			bin := buildFixture(t, "md5", env, "-buildmode=pie", ldflags)
+			if f, err := elf.Open(bin); err == nil {
+				t.Logf(".gopclntab section present: %t", f.Section(".gopclntab") != nil || f.Section(".data.rel.ro.gopclntab") != nil)
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stdout, stderr bytes.Buffer
+			if code := exitCode(run([]string{"binary", bin}, &stdout, &stderr), &stderr); code == 2 {
+				t.Fatalf("exit code 2\n%s", stderr.String())
+			}
+			var r binaryReport
+			if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+				t.Fatalf("stdout isn't JSON: %v", err)
+			}
+			if len(r.Linked) != 1 || r.Linked[0].Package != "crypto/md5" {
+				t.Errorf("linked = %+v, want crypto/md5", r.Linked)
+			}
+		})
+	}
+}
+
+func TestModuleVersions(t *testing.T) {
+	t.Parallel()
+
+	info := &debug.BuildInfo{
+		Main: debug.Module{Path: "github.com/cloudflare/circl", Version: "v1.6.5"},
+		Deps: []*debug.Module{
+			{Path: "example.com/plain", Version: "v1.0.0"},
+			{Path: "example.com/same", Version: "v1.0.0", Replace: &debug.Module{Path: "example.com/same", Version: "v1.2.0"}},
+			{Path: "golang.org/x/crypto", Version: "v0.59.0", Replace: &debug.Module{Path: "../crypto"}},
+			{Path: "example.com/forked", Version: "v1.0.0", Replace: &debug.Module{Path: "example.com/fork", Version: "v9.0.0"}},
+		},
+	}
+	want := map[string]string{
+		"github.com/cloudflare/circl": "v1.6.5",
+		"example.com/plain":           "v1.0.0",
+		"example.com/same":            "v1.2.0",
+		"golang.org/x/crypto":         "=> ../crypto",
+		"example.com/forked":          "=> example.com/fork v9.0.0",
+	}
+	if got := moduleVersions(info); !maps.Equal(got, want) {
+		t.Errorf("moduleVersions = %v, want %v", got, want)
 	}
 }

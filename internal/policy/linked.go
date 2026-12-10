@@ -36,17 +36,20 @@ type linkedRule struct {
 	pkg string
 	// fn, if set, limits the rule to functions whose name it accepts.
 	fn func(name string) bool
-	// wrapsFrom is the golang.org/x/crypto version from which the package
-	// forwards to the standard library. Older versions implement the
-	// algorithm themselves.
-	wrapsFrom string
-	reason    string
-	source    string
+	// forwards lists functions that call the standard library from the
+	// golang.org/x/crypto version forwardsFrom on. Older versions, and every
+	// other function in the package, implement the algorithm themselves.
+	forwards     []string
+	forwardsFrom string
+	reason       string
+	source       string
 }
 
+// matches reports whether the rule covers pkg. A rule ending in "/" covers
+// the package at that path and every package below it.
 func (r linkedRule) matches(pkg string) bool {
-	if strings.HasSuffix(r.pkg, "/") {
-		return strings.HasPrefix(pkg, r.pkg)
+	if root, ok := strings.CutSuffix(r.pkg, "/"); ok {
+		return pkg == root || strings.HasPrefix(pkg, r.pkg)
 	}
 	return pkg == r.pkg
 }
@@ -97,7 +100,6 @@ var linkedRules = []linkedRule{
 	{pkg: "golang.org/x/crypto/pkcs12/", reason: "PKCS #12 with its own RC2 and SHA-1 key derivation: outside the module", source: cert5581},
 	{pkg: "golang.org/x/crypto/poly1305", reason: "Poly1305: " + notApproved, source: cert5581},
 	{pkg: "golang.org/x/crypto/ripemd160", reason: "RIPEMD-160: " + notApproved, source: cert5581},
-	{pkg: "golang.org/x/crypto/salsa20", reason: "Salsa20: " + notApproved, source: cert5581},
 	{pkg: "golang.org/x/crypto/salsa20/", reason: "Salsa20: " + notApproved, source: cert5581},
 	{pkg: "golang.org/x/crypto/scrypt", reason: "scrypt: " + notApproved, source: cert5581},
 	{pkg: "golang.org/x/crypto/tea", reason: "TEA: " + notApproved, source: cert5581},
@@ -105,22 +107,31 @@ var linkedRules = []linkedRule{
 	{pkg: "golang.org/x/crypto/xtea", reason: "XTEA: " + notApproved, source: cert5581},
 	{pkg: "golang.org/x/crypto/xts", reason: "XTS: the module doesn't implement it", source: cert5581},
 	{
-		pkg:       "golang.org/x/crypto/hkdf",
-		wrapsFrom: "v0.51.0",
-		reason:    "HKDF implemented outside the module. From golang.org/x/crypto v0.51.0 it forwards to crypto/hkdf.",
-		source:    "https://github.com/golang/crypto/blob/v0.51.0/hkdf/hkdf.go",
+		pkg:          "golang.org/x/crypto/hkdf",
+		forwards:     []string{"Extract"},
+		forwardsFrom: "v0.51.0",
+		reason:       "HKDF implemented outside the module. From golang.org/x/crypto v0.51.0, Extract forwards to crypto/hkdf, but Expand and New still don't.",
+		source:       "https://github.com/golang/crypto/blob/v0.51.0/hkdf/hkdf.go",
 	},
 	{
-		pkg:       "golang.org/x/crypto/pbkdf2",
-		wrapsFrom: "v0.51.0",
-		reason:    "PBKDF2 implemented outside the module. From golang.org/x/crypto v0.51.0 it forwards to crypto/pbkdf2.",
-		source:    "https://github.com/golang/crypto/blob/v0.51.0/pbkdf2/pbkdf2.go",
+		pkg:          "golang.org/x/crypto/pbkdf2",
+		forwards:     []string{"Key"},
+		forwardsFrom: "v0.51.0",
+		reason:       "PBKDF2 implemented outside the module. From golang.org/x/crypto v0.51.0, Key forwards to crypto/pbkdf2.",
+		source:       "https://github.com/golang/crypto/blob/v0.51.0/pbkdf2/pbkdf2.go",
 	},
 	{
-		pkg:       "golang.org/x/crypto/sha3",
-		wrapsFrom: "v0.44.0",
-		reason:    "SHA-3 implemented outside the module. From golang.org/x/crypto v0.44.0 it forwards to crypto/sha3.",
-		source:    "https://github.com/golang/crypto/blob/v0.44.0/sha3/hashes.go",
+		pkg: "golang.org/x/crypto/sha3",
+		forwards: []string{
+			"New224", "New256", "New384", "New512",
+			"Sum224", "Sum256", "Sum384", "Sum512",
+			"NewShake128", "NewShake256", "NewCShake128", "NewCShake256",
+			"ShakeSum128", "ShakeSum256",
+			"(*shakeWrapper).Read", "(*shakeWrapper).Clone", "(*shakeWrapper).Size", "(*shakeWrapper).Sum",
+		},
+		forwardsFrom: "v0.44.0",
+		reason:       "SHA-3 or Keccak implemented outside the module. From golang.org/x/crypto v0.44.0, the SHA-3 and SHAKE functions forward to crypto/sha3, but the legacy Keccak hashes don't.",
+		source:       "https://github.com/golang/crypto/blob/v0.44.0/sha3/legacy_hash.go",
 	},
 	{pkg: "github.com/ProtonMail/go-crypto/", reason: "Part of a third-party cryptography module: outside the module", source: cert5581},
 	{pkg: "github.com/cloudflare/circl/", reason: "Part of a third-party cryptography module: outside the module", source: cert5581},
@@ -181,7 +192,7 @@ func ruleFor(pkg, fn string, deps map[string]string) (linkedRule, bool) {
 		if !r.matches(pkg) || r.fn != nil && !r.fn(fn) {
 			continue
 		}
-		if r.wrapsFrom != "" && !versionBefore(deps["golang.org/x/crypto"], r.wrapsFrom) {
+		if slices.Contains(r.forwards, fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom) {
 			return linkedRule{}, false
 		}
 		return r, true
@@ -192,11 +203,14 @@ func ruleFor(pkg, fn string, deps map[string]string) (linkedRule, bool) {
 // splitFunc splits a Go function name, such as "crypto/md5.(*digest).Write",
 // into its package and the rest. Compiler-generated names that don't start
 // with a package path, such as "type:.eq.crypto/md5.digest", aren't split.
+// Type arguments, as in "p/q.F[p/r.T]", can hold slashes, so the package
+// ends at the last slash before the first bracket, as in debug/gosym.
 func splitFunc(name string) (pkg, fn string, ok bool) {
 	if strings.HasPrefix(name, "type:") || strings.HasPrefix(name, "go:") {
 		return "", "", false
 	}
-	slash := strings.LastIndex(name, "/")
+	head, _, _ := strings.Cut(name, "[")
+	slash := strings.LastIndex(head, "/")
 	dot := strings.Index(name[slash+1:], ".")
 	if dot < 0 {
 		return "", "", false
@@ -220,6 +234,9 @@ func moduleOf(pkg string, deps map[string]string) string {
 	}
 	if best == "" {
 		return ""
+	}
+	if v := deps[best]; strings.HasPrefix(v, "=> ") {
+		return best + " " + v
 	}
 	return best + "@" + deps[best]
 }

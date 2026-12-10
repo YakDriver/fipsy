@@ -22,6 +22,9 @@ func TestClassifyLinked(t *testing.T) {
 		"golang.org/x/crypto/chacha20poly1305.New",
 		"golang.org/x/crypto/ssh.Dial",
 		"golang.org/x/crypto/nacl/box.Seal",
+		"golang.org/x/crypto/openpgp.Encrypt",
+		"golang.org/x/crypto/pkcs12.Decode",
+		"github.com/cloudflare/circl/sign/bls.KeyGen[github.com/cloudflare/circl/sign/bls.G1]",
 		"github.com/ProtonMail/go-crypto/openpgp.Encrypt",
 		"github.com/cloudflare/circl/kem/mlkem/mlkem768.(*PublicKey).EncryptTo",
 		"type:.eq.crypto/md5.digest",
@@ -51,8 +54,11 @@ func TestClassifyLinked(t *testing.T) {
 		{"crypto/md5", "std", []string{"(*digest).Write", "Sum"}},
 		{"github.com/ProtonMail/go-crypto/openpgp", "github.com/ProtonMail/go-crypto@v1.5.2", []string{"Encrypt"}},
 		{"github.com/cloudflare/circl/kem/mlkem/mlkem768", "github.com/cloudflare/circl@v1.6.5", []string{"(*PublicKey).EncryptTo"}},
+		{"github.com/cloudflare/circl/sign/bls", "github.com/cloudflare/circl@v1.6.5", []string{"KeyGen[github.com/cloudflare/circl/sign/bls.G1]"}},
 		{"golang.org/x/crypto/chacha20poly1305", "golang.org/x/crypto@v0.59.0", []string{"New"}},
 		{"golang.org/x/crypto/nacl/box", "golang.org/x/crypto@v0.59.0", []string{"Seal"}},
+		{"golang.org/x/crypto/openpgp", "golang.org/x/crypto@v0.59.0", []string{"Encrypt"}},
+		{"golang.org/x/crypto/pkcs12", "golang.org/x/crypto@v0.59.0", []string{"Decode"}},
 		{"vendor/golang.org/x/crypto/chacha20poly1305", "std", []string{"New"}},
 	}
 	if len(got) != len(want) {
@@ -98,17 +104,23 @@ func TestClassifyLinked_wrappers(t *testing.T) {
 		version string
 		want    bool
 	}{
-		{name: "hkdf before forwarding", fn: "golang.org/x/crypto/hkdf.Expand", version: "v0.50.0", want: true},
-		{name: "hkdf forwarding", fn: "golang.org/x/crypto/hkdf.Expand", version: "v0.51.0", want: false},
-		{name: "hkdf later", fn: "golang.org/x/crypto/hkdf.Expand", version: "v0.59.0", want: false},
-		{name: "hkdf prerelease of forwarding version", fn: "golang.org/x/crypto/hkdf.Expand", version: "v0.51.0-rc.1", want: true},
-		{name: "hkdf pseudo-version after forwarding", fn: "golang.org/x/crypto/hkdf.Expand", version: "v0.51.1-0.20261201000000-abcdefabcdef", want: false},
-		{name: "hkdf unknown version", fn: "golang.org/x/crypto/hkdf.Expand", version: "", want: true},
-		{name: "hkdf unparsable version", fn: "golang.org/x/crypto/hkdf.Expand", version: "devel", want: true},
+		{name: "hkdf Extract before forwarding", fn: "golang.org/x/crypto/hkdf.Extract", version: "v0.50.0", want: true},
+		{name: "hkdf Extract forwarding", fn: "golang.org/x/crypto/hkdf.Extract", version: "v0.51.0", want: false},
+		{name: "hkdf Extract later", fn: "golang.org/x/crypto/hkdf.Extract", version: "v0.59.0", want: false},
+		{name: "hkdf Expand never forwards", fn: "golang.org/x/crypto/hkdf.Expand", version: "v0.59.0", want: true},
+		{name: "hkdf reader never forwards", fn: "golang.org/x/crypto/hkdf.(*hkdfReader).Read", version: "v0.59.0", want: true},
+		{name: "hkdf prerelease of forwarding version", fn: "golang.org/x/crypto/hkdf.Extract", version: "v0.51.0-rc.1", want: true},
+		{name: "hkdf pseudo-version after forwarding", fn: "golang.org/x/crypto/hkdf.Extract", version: "v0.51.1-0.20261201000000-abcdefabcdef", want: false},
+		{name: "hkdf unknown version", fn: "golang.org/x/crypto/hkdf.Extract", version: "", want: true},
+		{name: "hkdf unparsable version", fn: "golang.org/x/crypto/hkdf.Extract", version: "devel", want: true},
+		{name: "hkdf local replacement", fn: "golang.org/x/crypto/hkdf.Extract", version: "=> ../crypto", want: true},
 		{name: "pbkdf2 before forwarding", fn: "golang.org/x/crypto/pbkdf2.Key", version: "v0.43.0", want: true},
 		{name: "pbkdf2 forwarding", fn: "golang.org/x/crypto/pbkdf2.Key", version: "v0.51.0", want: false},
 		{name: "sha3 before forwarding", fn: "golang.org/x/crypto/sha3.New256", version: "v0.43.0", want: true},
 		{name: "sha3 forwarding", fn: "golang.org/x/crypto/sha3.New256", version: "v0.44.0", want: false},
+		{name: "sha3 shake wrapper forwarding", fn: "golang.org/x/crypto/sha3.(*shakeWrapper).Read", version: "v0.59.0", want: false},
+		{name: "legacy Keccak never forwards", fn: "golang.org/x/crypto/sha3.NewLegacyKeccak256", version: "v0.59.0", want: true},
+		{name: "Keccak permutation never forwards", fn: "golang.org/x/crypto/sha3.(*state).permute", version: "v0.59.0", want: true},
 		{name: "major version above", fn: "golang.org/x/crypto/sha3.New256", version: "v1.0.0", want: false},
 	}
 	for _, tt := range tests {
@@ -121,5 +133,15 @@ func TestClassifyLinked_wrappers(t *testing.T) {
 				t.Errorf("ClassifyLinked(%s at %q) = %+v, want listed: %t", tt.fn, tt.version, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestClassifyLinked_replacedModule(t *testing.T) {
+	t.Parallel()
+
+	deps := map[string]string{"golang.org/x/crypto": "=> ../crypto"}
+	got := policy.ClassifyLinked([]string{"golang.org/x/crypto/hkdf.Extract"}, nil, deps)
+	if len(got) != 1 || got[0].Module != "golang.org/x/crypto => ../crypto" {
+		t.Errorf("ClassifyLinked = %+v, want hkdf in golang.org/x/crypto => ../crypto", got)
 	}
 }

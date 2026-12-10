@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -54,18 +55,11 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("reading symbols: %w", err)
 	}
-	deps := map[string]string{}
-	for _, d := range info.Deps {
-		deps[d.Path] = d.Version
-		if d.Replace != nil && d.Replace.Version != "" {
-			deps[d.Path] = d.Replace.Version
-		}
-	}
 	r := binaryReport{
 		File:   file,
 		Main:   strings.TrimSpace(info.Main.Path + " " + info.Main.Version),
 		Build:  policy.CheckBuild(policy.SettingsFromBuildInfo(info)),
-		Linked: policy.ClassifyLinked(funcs, cSyms, deps),
+		Linked: policy.ClassifyLinked(funcs, cSyms, moduleVersions(info)),
 	}
 	r.Notes = append(r.Notes, linkedNotes...)
 	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
@@ -75,6 +69,26 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 		return errFindings
 	}
 	return nil
+}
+
+// moduleVersions maps the main module and each dependency to the version
+// that was built. A replacement with the same path and a version uses that
+// version. Any other replacement, such as a local directory or a fork, gets
+// "=> path [version]", which isn't a version of the original module, so
+// version thresholds treat it as unknown.
+func moduleVersions(info *debug.BuildInfo) map[string]string {
+	m := map[string]string{info.Main.Path: info.Main.Version}
+	for _, d := range info.Deps {
+		switch r := d.Replace; {
+		case r == nil:
+			m[d.Path] = d.Version
+		case r.Path == d.Path && r.Version != "":
+			m[d.Path] = r.Version
+		default:
+			m[d.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
+		}
+	}
+	return m
 }
 
 func (r binaryReport) text(w io.Writer) error {
@@ -193,17 +207,6 @@ func elfObject(f *elf.File) (object, error) {
 	if s := f.Section(".text"); s != nil {
 		o.textStart = s.Addr
 	}
-	s := f.Section(".gopclntab")
-	if s == nil {
-		s = f.Section(".data.rel.ro.gopclntab") // PIE binaries
-	}
-	if s != nil {
-		data, err := s.Data()
-		if err != nil {
-			return o, err
-		}
-		o.pclntab = data
-	}
 	// Static binaries have no dynamic symbols, and stripped ones have no
 	// symbol table. Both are normal.
 	imports, err := f.ImportedSymbols()
@@ -217,8 +220,43 @@ func elfObject(f *elf.File) (object, error) {
 	if err != nil && !errors.Is(err, elf.ErrNoSymbols) {
 		return o, err
 	}
+	var start, end uint64
 	for _, s := range syms {
 		o.cSyms = append(o.cSyms, s.Name)
+		switch s.Name {
+		case "runtime.pclntab":
+			start = s.Value
+		case "runtime.epclntab":
+			end = s.Value
+		}
+	}
+
+	// The Go linker writes .gopclntab, or .data.rel.ro.gopclntab for PIE.
+	// An external linker can merge it into .data.rel.ro. Then the runtime
+	// symbols mark it, or, in a stripped binary, its header does.
+	for _, name := range []string{".gopclntab", ".data.rel.ro.gopclntab"} {
+		if s := f.Section(name); s != nil {
+			o.pclntab, err = s.Data()
+			return o, err
+		}
+	}
+	for _, s := range f.Sections {
+		if end <= start || start < s.Addr || end > s.Addr+s.Size {
+			continue
+		}
+		data, err := s.Data()
+		if err != nil {
+			return o, err
+		}
+		o.pclntab = data[start-s.Addr : end-s.Addr]
+		return o, nil
+	}
+	if s := f.Section(".data.rel.ro"); s != nil {
+		data, err := s.Data()
+		if err != nil {
+			return o, err
+		}
+		o.pclntab = findPclntab(data)
 	}
 	return o, nil
 }
@@ -260,6 +298,11 @@ func peObject(f *pe.File) (object, error) {
 		return o, err
 	}
 	o.cSyms = imports
+	// A statically linked C library leaves no imports, only COFF symbols in
+	// an unstripped binary.
+	for _, s := range f.Symbols {
+		o.cSyms = append(o.cSyms, s.Name)
+	}
 	return o, nil
 }
 
@@ -290,8 +333,18 @@ func pePclntab(f *pe.File) ([]byte, error) {
 	if end > start && int(end) <= len(data) {
 		return data[start:end], nil
 	}
-	// Magic numbers for Go 1.18-1.19 and 1.20 and later, little-endian,
-	// followed by two zero bytes.
+	if p := findPclntab(data); p != nil {
+		return p, nil
+	}
+	return nil, errors.New("no pclntab in .rdata")
+}
+
+// findPclntab searches data for the pclntab header that Go 1.18 and later
+// write and returns data from there, or nil. A candidate counts only if it
+// parses and holds runtime.main, so stray matching bytes are skipped.
+func findPclntab(data []byte) []byte {
+	// Magic numbers for Go 1.20 and later and Go 1.18-1.19, little-endian,
+	// then two zero bytes, the instruction size quantum, and the pointer size.
 	for _, magic := range [][]byte{{0xf1, 0xff, 0xff, 0xff, 0, 0}, {0xf0, 0xff, 0xff, 0xff, 0, 0}} {
 		for off := 0; ; {
 			i := bytes.Index(data[off:], magic)
@@ -299,11 +352,15 @@ func pePclntab(f *pe.File) ([]byte, error) {
 				break
 			}
 			cand := data[off+i:]
-			if len(cand) > 8 && slices.Contains([]byte{1, 2, 4}, cand[6]) && slices.Contains([]byte{4, 8}, cand[7]) {
-				return cand, nil
-			}
 			off += i + 1
+			if len(cand) <= 8 || !slices.Contains([]byte{1, 2, 4}, cand[6]) || !slices.Contains([]byte{4, 8}, cand[7]) {
+				continue
+			}
+			tab, err := gosym.NewTable(nil, gosym.NewLineTable(cand, 0))
+			if err == nil && tab.LookupFunc("runtime.main") != nil {
+				return cand
+			}
 		}
 	}
-	return nil, errors.New("no pclntab in .rdata")
+	return nil
 }
