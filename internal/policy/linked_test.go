@@ -73,8 +73,8 @@ func TestClassifyLinked(t *testing.T) {
 		if g.Package != w.pkg || g.Module != w.module || !slices.Equal(g.Functions, w.funcs) {
 			t.Errorf("linked[%d] = %s %s %q, want %s %s %q", i, g.Package, g.Module, g.Functions, w.pkg, w.module, w.funcs)
 		}
-		if g.Reason == "" || g.Source == "" || !slices.Equal(g.Evidence, []string{policy.EvidenceLinked}) {
-			t.Errorf("linked[%d] %s: reason %q, source %q, evidence %q", i, g.Package, g.Reason, g.Source, g.Evidence)
+		if g.Rule == "" || g.Reason == "" || g.Source == "" || !slices.Equal(g.Evidence, []string{policy.EvidenceLinked}) {
+			t.Errorf("linked[%d] %s: rule %q, reason %q, source %q, evidence %q", i, g.Package, g.Rule, g.Reason, g.Source, g.Evidence)
 		}
 	}
 
@@ -126,6 +126,12 @@ func TestClassifyLinked_wrappers(t *testing.T) {
 		{name: "legacy Keccak never forwards", fn: "golang.org/x/crypto/sha3.NewLegacyKeccak256", version: "v0.59.0", want: true},
 		{name: "Keccak permutation never forwards", fn: "golang.org/x/crypto/sha3.(*state).permute", version: "v0.59.0", want: true},
 		{name: "major version above", fn: "golang.org/x/crypto/sha3.New256", version: "v1.0.0", want: false},
+		{name: "ed25519 before forwarding", fn: "golang.org/x/crypto/ed25519.Sign", version: "v0.0.0-20190611184440-5c40567a22f8", want: true},
+		{name: "ed25519 internal package before forwarding", fn: "golang.org/x/crypto/ed25519/internal/edwards25519.GeAdd", version: "v0.0.0-20190611184440-5c40567a22f8", want: true},
+		{name: "ed25519 forwarding commit", fn: "golang.org/x/crypto/ed25519.Sign", version: "v0.0.0-20190618222545-ea8f1a30c443", want: false},
+		{name: "ed25519 later pseudo-version", fn: "golang.org/x/crypto/ed25519.Sign", version: "v0.0.0-20200622213623-75b288015ac9", want: false},
+		{name: "ed25519 release", fn: "golang.org/x/crypto/ed25519.Sign", version: "v0.1.0", want: false},
+		{name: "ed25519 unknown version", fn: "golang.org/x/crypto/ed25519.Sign", version: "", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

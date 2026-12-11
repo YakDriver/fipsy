@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -169,6 +170,8 @@ func TestScan_text(t *testing.T) {
 		"  fips140=off at off/main.go:3",
 		"  FAIL fips-mode-off (declared): ",
 		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
+		"Uses (evidence: referenced):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
+		"  lib/lib.go:18:9: UNKNOWN hash-unknown: (crypto.Hash).New with h: ",
 		"Note: GOFIPS140 can't be declared in source.",
 	} {
 		if !strings.Contains(stdout.String(), want) {
@@ -598,24 +601,280 @@ func TestScan_defaultGoDebug(t *testing.T) {
 }
 
 // TestScan_modfile checks that with -modfile in GOFLAGS, the godebug lines
-// come from the file the go command reads, not go.mod.
+// come from the file the go command reads, not go.mod, including with
+// quoted flags.
 //
 // Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
 func TestScan_modfile(t *testing.T) {
-	dir := writeTree(t, map[string]string{
-		"go.mod":  "module d\n\ngo 1.27.5\n\ngodebug fips140=on\n",
-		"alt.mod": "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
-		"main.go": "package main\n\nfunc main() {}\n",
-	})
-	t.Setenv("GOFLAGS", "-modfile=alt.mod")
-
-	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+	tests := []struct {
+		name, goflags, modfile string
+	}{
+		{name: "plain", goflags: "-modfile=alt.mod", modfile: "alt.mod"},
+		{name: "quoted modfile with a space", goflags: "'-modfile=alt file.mod'", modfile: "alt file.mod"},
+		{name: "another quoted flag", goflags: `-modfile=alt.mod "-ldflags=-s -w"`, modfile: "alt.mod"},
 	}
-	p := r.Packages[0]
-	want := []goDebugLine{{Key: "fips140", Value: "off", File: "alt.mod", Line: 5}}
-	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
-		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"go.mod":   "module d\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+				tt.modfile: "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
+				"main.go":  "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+			})
+			t.Setenv("GOFLAGS", tt.goflags)
+
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+			}
+			p := r.Packages[0]
+			want := []goDebugLine{{Key: "fips140", Value: "off", File: tt.modfile, Line: 5}}
+			if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
+				t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
+			}
+			if len(r.Uses) != 1 || r.Uses[0].Rule != "md5" {
+				t.Errorf("uses = %+v, want the md5 use", r.Uses)
+			}
+		})
+	}
+}
+
+func TestSplitQuoted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in      string
+		want    []string
+		wantErr bool
+	}{
+		{in: "", want: nil},
+		{in: "  -mod=mod\t-trimpath ", want: []string{"-mod=mod", "-trimpath"}},
+		{in: `'-ldflags=-s -w' "-gcflags=all=-N -l"`, want: []string{"-ldflags=-s -w", "-gcflags=all=-N -l"}},
+		{in: `-tags=a'b`, want: []string{"-tags=a'b"}},
+		{in: `'-ldflags=-X "a=b c"'`, want: []string{`-ldflags=-X "a=b c"`}},
+		{in: `'-ldflags=-s`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := splitQuoted(tt.in)
+			if (err != nil) != tt.wantErr || !slices.Equal(got, tt.want) {
+				t.Fatalf("splitQuoted(%q) = %q, %v; want %q, error %t", tt.in, got, err, tt.want, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			// Joining and splitting again gives the same flags.
+			joined, err := joinQuoted(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, err := splitQuoted(joined); err != nil || !slices.Equal(again, got) {
+				t.Errorf("round trip through %q = %q, %v; want %q", joined, again, err, got)
+			}
+		})
+	}
+	if _, err := joinQuoted([]string{`-ldflags=-X 'a' "b"`}); err == nil {
+		t.Error("joinQuoted accepted a flag with both quotes")
+	}
+}
+
+// TestScan_registerHash checks that crypto.RegisterHash in scanned code is
+// unknown: it changes what crypto.Hash.New returns for the whole program.
+func TestScan_registerHash(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module h\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto\"\n\t\"hash\"\n\t\"hash/crc32\"\n)\n\nfunc main() {\n\tcrypto.RegisterHash(crypto.SHA256, func() hash.Hash { return crc32.NewIEEE() })\n\tcrypto.SHA256.New()\n}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Rule != "register-hash" || r.Uses[0].Class != "unknown" {
+		t.Errorf("exit code = %d, uses = %+v; want 1 and one register-hash use\n%s", code, r.Uses, stderr)
+	}
+}
+
+// TestScan_uses checks the uses scan reports in the fixture's source, with
+// and without test files.
+func TestScan_uses(t *testing.T) {
+	t.Parallel()
+
+	type use struct {
+		rule, class, function, argument, file string
+		line                                  int
+	}
+	md5Sum := use{"md5", "outside-module", "crypto/md5.Sum", "", "lib/lib.go", 13}
+	hashNew := use{"hash-unknown", "unknown", "(crypto.Hash).New", "h", "lib/lib.go", 18}
+	sha1Sum := use{"sha1", "outside-module", "crypto/sha1.Sum", "", "lib/lib_test.go", 9}
+	tests := []struct {
+		name string
+		args []string
+		want []use
+	}{
+		{name: "default", want: []use{md5Sum, hashNew}},
+		{name: "with tests", args: []string{"--include-tests"}, want: []use{md5Sum, hashNew, sha1Sum}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", scanFixture, "--gofips140", "v1.26.0"}, validatedTarget, tt.args, []string{"./plain", "./lib"})...)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+			}
+			var got []use
+			for _, u := range r.Uses {
+				got = append(got, use{u.Rule, u.Class, u.Function, u.Argument, u.File, u.Line})
+				if u.Package != "scan/lib" || u.Message == "" || u.Source == "" || !slices.Equal(u.Evidence, []string{"referenced"}) {
+					t.Errorf("use %+v: package, message, source, or evidence", u)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("uses = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestScan_usesExitCode checks that a use alone fails the scan, with no
+// build-setting findings.
+func TestScan_usesExitCode(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module u\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport \"crypto/sha1\"\n\nfunc main() { sha1.Sum(nil) }\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || len(r.Packages[0].Findings) != 0 {
+		t.Errorf("exit code = %d, uses = %+v, findings = %+v; want 1, one use, no findings\n%s", code, r.Uses, r.Packages[0].Findings, stderr)
+	}
+}
+
+// TestScan_typeError checks that a package that doesn't type-check is an
+// error. The analyzer would skip it, and the report would look clean.
+func TestScan_typeError(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":     "module e\n\ngo 1.27.5\n",
+		"main.go":    "package main\n\nfunc main() {}\n",
+		"lib/lib.go": "package lib\n\nimport \"crypto/md5\"\n\nvar x int = md5.Sum(nil)\n",
+	})
+	_, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 2 || !strings.Contains(stderr, "lib") {
+		t.Errorf("exit code = %d, stderr = %q; want 2 and the package", code, stderr)
+	}
+}
+
+func TestScan_textNoUses(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget, []string{"./plain"})
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "No uses in the scanned packages.") {
+		t.Errorf("text output lacks the no-uses line:\n%s", stdout.String())
+	}
+}
+
+// TestScan_noUsesJSON checks that no uses is an empty list, not null.
+func TestScan_noUsesJSON(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0"}, validatedTarget, []string{"./plain"})
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"uses": [],`) {
+		t.Errorf("JSON lacks an empty uses list:\n%s", stdout.String())
+	}
+}
+
+// TestScan_testModulePath checks that a main package whose import path ends in
+// ".test" is still a program, with and without test files. Generated test
+// mains have such paths too.
+func TestScan_testModulePath(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":       "module example.test\n\ngo 1.27.5\n",
+		"main.go":      "package main\n\nfunc main() {}\n",
+		"main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n",
+	})
+	for _, args := range [][]string{nil, {"--include-tests"}} {
+		r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, args)...)
+		if code != 0 || len(r.Packages) != 1 || r.Packages[0].Package != "example.test" {
+			t.Errorf("args %q: exit code = %d, packages = %+v; want 0 and example.test\n%s", args, code, r.Packages, stderr)
+		}
+	}
+}
+
+// TestScan_registeredSHA3 checks crypto.SHA3_256.New() in a build with an
+// x/crypto/sha3 that registers its own SHA-3. x/crypto is replaced by a local
+// stub, whose version is unknown, so it counts as older than v0.44.0.
+func TestScan_registeredSHA3(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"go.mod":            "module r\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n\nreplace golang.org/x/crypto => ./xcrypto\n",
+		"xcrypto/go.mod":    "module golang.org/x/crypto\n\ngo 1.27.5\n",
+		"xcrypto/sha3/a.go": "package sha3\n",
+	}
+	tests := []struct {
+		name     string
+		main     string
+		wantRule string
+	}{
+		{
+			name:     "x/crypto/sha3 in the build",
+			main:     "package main\n\nimport (\n\t\"crypto\"\n\n\t_ \"golang.org/x/crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
+			wantRule: "hash-registered",
+		},
+		{
+			name: "x/crypto/sha3 not in the build",
+			main: "package main\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tree := maps.Clone(files)
+			tree["main.go"] = tt.main
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, tree), "--gofips140", "v1.26.0"}, validatedTarget, []string{"."})...)
+			if code == 2 {
+				t.Fatalf("exit code 2\n%s", stderr)
+			}
+			var rules []string
+			for _, u := range r.Uses {
+				rules = append(rules, u.Rule)
+			}
+			var want []string
+			if tt.wantRule != "" {
+				want = []string{tt.wantRule}
+			}
+			if !slices.Equal(rules, want) {
+				t.Errorf("uses = %q, want %q", rules, want)
+			}
+		})
+	}
+}
+
+// TestScan_lineDirective checks that a //line directive naming a test file
+// doesn't hide a program file's uses.
+func TestScan_lineDirective(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module l\n\ngo 1.27.5\n",
+		"main.go": "//line original_test.go:1\npackage main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Rule != "md5" {
+		t.Errorf("exit code = %d, uses = %+v; want 1 and the md5 use\n%s", code, r.Uses, stderr)
 	}
 }

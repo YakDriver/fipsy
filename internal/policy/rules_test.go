@@ -1,0 +1,123 @@
+package policy_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
+)
+
+// TestRules checks the table: unique IDs, a known class, a reason, a primary
+// source, and known module versions.
+func TestRules(t *testing.T) {
+	t.Parallel()
+
+	versions := []string{"v1.0.0", "v1.0.1", "v1.26.0"}
+	seen := map[string]bool{}
+	for _, r := range policy.Rules() {
+		if r.ID == "" || seen[r.ID] {
+			t.Errorf("rule ID %q is empty or repeated", r.ID)
+		}
+		seen[r.ID] = true
+		if !slices.Contains([]string{policy.ClassOutsideModule, policy.ClassUnknown}, r.Class) {
+			t.Errorf("%s: class %q", r.ID, r.Class)
+		}
+		if r.Reason == "" || !strings.HasPrefix(r.Source, "https://") {
+			t.Errorf("%s: reason %q, source %q", r.ID, r.Reason, r.Source)
+		}
+		if len(r.Modules) == 0 || slices.ContainsFunc(r.Modules, func(v string) bool { return !slices.Contains(versions, v) }) {
+			t.Errorf("%s: modules %q, want versions among %q", r.ID, r.Modules, versions)
+		}
+	}
+}
+
+func TestRuleFor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		pkg, fn string
+		want    string
+	}{
+		{pkg: "crypto/md5", fn: "Sum", want: "md5"},
+		{pkg: "crypto/rc4", fn: "(*Cipher).XORKeyStream", want: "rc4"},
+		{pkg: "crypto/ecdh", fn: "X25519", want: "ecdh-x25519"},
+		{pkg: "crypto/ecdh", fn: "P256", want: ""},
+		{pkg: "crypto/hpke", fn: "ChaCha20Poly1305", want: "hpke-chacha20poly1305"},
+		{pkg: "crypto/hpke", fn: "MLKEM768X25519", want: ""},
+		{pkg: "crypto/hpke", fn: "AES128GCM", want: ""},
+		{pkg: "crypto/rand", fn: "Prime", want: "rand-prime"},
+		{pkg: "crypto/rand", fn: "Read", want: ""},
+		{pkg: "crypto/sha256", fn: "Sum256", want: ""},
+		{pkg: "golang.org/x/crypto/nacl", fn: "F", want: "nacl"},
+		{pkg: "golang.org/x/crypto/nacl/box", fn: "Seal", want: "nacl"},
+		{pkg: "golang.org/x/crypto/naclx", fn: "F", want: ""},
+		// Without a version, x/crypto/ed25519 may predate forwarding.
+		{pkg: "golang.org/x/crypto/ed25519", fn: "Sign", want: "x-ed25519"},
+		{pkg: "golang.org/x/crypto/ssh", fn: "Dial", want: ""},
+		{pkg: "", fn: "F", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pkg+"."+tt.fn, func(t *testing.T) {
+			t.Parallel()
+
+			r, ok := policy.RuleFor(tt.pkg, tt.fn, nil)
+			if ok != (tt.want != "") || r.ID != tt.want {
+				t.Errorf("RuleFor(%q, %q) = %q, %t; want %q", tt.pkg, tt.fn, r.ID, ok, tt.want)
+			}
+		})
+	}
+}
+
+func TestHashRule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		deps map[string]string
+		pkgs map[string]bool
+		want string
+	}{
+		{name: "SHA256", want: ""},
+		{name: "SHA512_256", want: ""},
+		{name: "SHA3_512", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, want: ""},
+		{name: "MD5", want: "md5"},
+		{name: "MD5SHA1", want: "md5"},
+		{name: "SHA1", want: "sha1"},
+		{name: "MD4", want: "md4"},
+		{name: "RIPEMD160", want: "ripemd160"},
+		{name: "BLAKE2s_256", want: "blake2s"},
+		{name: "BLAKE2b_384", want: "blake2b"},
+		{name: "maxHash", want: "hash-unknown"},
+		{name: "", want: "hash-unknown"},
+	}
+	// SHA-3 depends on whether an older x/crypto/sha3 registers its own.
+	sha3 := map[string]bool{"golang.org/x/crypto/sha3": true}
+	old := map[string]string{"golang.org/x/crypto": "v0.43.0"}
+	current := map[string]string{"golang.org/x/crypto": "v0.44.0"}
+	tests = append(tests, []struct {
+		name string
+		deps map[string]string
+		pkgs map[string]bool
+		want string
+	}{
+		{name: "SHA3_256", deps: old, pkgs: map[string]bool{}, want: ""},
+		{name: "SHA3_256", deps: old, pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_512", deps: old, pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_256", deps: current, pkgs: sha3, want: ""},
+		{name: "SHA3_256", pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_256", deps: current, want: ""},
+		{name: "SHA3_256", want: "hash-registered"},
+		{name: "SHA256", deps: old, pkgs: sha3, want: ""},
+	}...)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, ok := policy.HashRule(tt.name, tt.deps, tt.pkgs)
+			if ok != (tt.want != "") || r.ID != tt.want {
+				t.Errorf("HashRule(%q, %v, %v) = %q, %t; want %q", tt.name, tt.deps, tt.pkgs, r.ID, ok, tt.want)
+			}
+		})
+	}
+}

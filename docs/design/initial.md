@@ -52,11 +52,12 @@ Each kind answers a different question. A finding lists every kind that supports
 |---|---|---|
 | `declared` | `debug/buildinfo`, `go.mod` `godebug` lines, `//go:debug` directives | Which module version, FIPS mode default, platform, cgo, `GOEXPERIMENT` |
 | `linked` | The binary's symbol table | Is this function in the shipped build for this platform and tag set? |
+| `referenced` | A package's syntax and types (the `go/analysis` analyzer) | Does this package's source call this function or use it as a value? |
 | `reachable` | Whole-program SSA call graph | Can `main` reach this call, by which path, with which arguments? |
 | `observed` | `go test -json` under `GODEBUG=fips140=only` | Did a run perform a non-approved operation, and where? |
 | `waived` | Waiver file or inline comment | Did someone decide about this use, and why? |
 
-`declared` and `linked` come from one artifact and are exact for it. `reachable` overapproximates: dynamic dispatch, function values, and reflection add edges that may never run. `observed` underapproximates. The report keeps them apart, so a reader can see that a use is linked and reachable but never observed, for example.
+`declared` and `linked` come from one artifact and are exact for it. `referenced` is exact for the source but says nothing about whether `main` reaches the reference. `reachable` overapproximates: dynamic dispatch, function values, and reflection add edges that may never run. `observed` underapproximates. The report keeps them apart, so a reader can see that a use is linked and reachable but never observed, for example.
 
 ### Inventory
 

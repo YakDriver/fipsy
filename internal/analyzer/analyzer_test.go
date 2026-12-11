@@ -1,0 +1,99 @@
+package analyzer_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/YakDriver/fipsy/internal/analyzer"
+	"github.com/YakDriver/fipsy/internal/policy"
+	"golang.org/x/tools/go/analysis/analysistest"
+)
+
+// fixtures are GOPATH-style packages under testdata/src. x/crypto and the
+// third-party modules are stubs, so the tests stay offline.
+var fixtures = []struct {
+	name         string
+	pkg          string
+	deps         map[string]string
+	pkgs         map[string]bool
+	includeTests bool
+}{
+	{name: "standard library", pkg: "stdlib"},
+	{name: "x/crypto and third-party modules", pkg: "xcrypto", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}},
+	{name: "x/crypto that forwards", pkg: "forwards", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}},
+	{name: "x/crypto at an unknown version", pkg: "noforwards"},
+	{name: "crypto.Hash", pkg: "hashes", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}},
+	{
+		name: "crypto.Hash with an old x/crypto/sha3 in the build", pkg: "sha3registered",
+		deps: map[string]string{"golang.org/x/crypto": "v0.43.0"},
+		pkgs: map[string]bool{"golang.org/x/crypto/sha3": true},
+	},
+	{name: "test files in scope", pkg: "tests", includeTests: true},
+	{name: "test files out of scope", pkg: "skiptests"},
+	{name: "a //line directive naming a test file", pkg: "linedirective"},
+}
+
+func TestAnalyzer(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range fixtures {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.deps, tt.pkgs, tt.includeTests), tt.pkg)
+		})
+	}
+}
+
+// TestAnalyzer_result checks the uses the analyzer returns, which scan
+// reports, for one fixture.
+func TestAnalyzer_result(t *testing.T) {
+	t.Parallel()
+
+	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(map[string]string{"golang.org/x/crypto": "v0.59.0"}, nil, false), "hashes")
+	uses := results[0].Result.([]policy.Use)
+	if len(uses) == 0 {
+		t.Fatal("no uses")
+	}
+	u := uses[0]
+	want := policy.Use{
+		Rule: "md5", Class: policy.ClassOutsideModule, Function: "(crypto.Hash).New", Argument: "crypto.MD5",
+		Package: "hashes", File: u.File, Line: 21, Column: 13,
+		Message: u.Message, Source: u.Source, Evidence: []string{policy.EvidenceReferenced},
+	}
+	if !slices.Equal(u.Evidence, want.Evidence) || u.Rule != want.Rule || u.Class != want.Class ||
+		u.Function != want.Function || u.Argument != want.Argument || u.Package != want.Package ||
+		u.Line != want.Line || u.Column != want.Column || u.Message == "" || u.Source == "" {
+		t.Errorf("uses[0] = %+v, want %+v", u, want)
+	}
+	for i := 1; i < len(uses); i++ {
+		if a, b := uses[i-1], uses[i]; a.Line > b.Line || a.Line == b.Line && a.Column >= b.Column {
+			t.Errorf("uses out of source order at %d: %d:%d then %d:%d", i, a.Line, a.Column, b.Line, b.Column)
+		}
+	}
+}
+
+// linkedOnly are rules for packages that source outside their module can't
+// import: the standard library's vendored x/crypto and x/crypto's internal
+// packages. Only fipsy binary sees them.
+var linkedOnly = []string{"tls-chacha20poly1305", "tls-chacha20", "tls-poly1305", "x-poly1305-internal"}
+
+// TestAnalyzer_coversRules checks that the fixtures trigger every rule the
+// analyzer can report.
+func TestAnalyzer_coversRules(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]bool{}
+	for _, tt := range fixtures {
+		for _, r := range analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.deps, tt.pkgs, tt.includeTests), tt.pkg) {
+			for _, d := range r.Diagnostics {
+				seen[d.Category] = true
+			}
+		}
+	}
+	for _, r := range policy.Rules() {
+		if !seen[r.ID] && !slices.Contains(linkedOnly, r.ID) {
+			t.Errorf("no fixture triggers rule %s", r.ID)
+		}
+	}
+}
