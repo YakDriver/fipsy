@@ -1,4 +1,6 @@
 // Package pbkdf2 is a stub for analyzer tests.
 package pbkdf2
 
-func Key() {}
+import "hash"
+
+func Key(password, salt []byte, iter, keyLen int, h func() hash.Hash) []byte { return nil }

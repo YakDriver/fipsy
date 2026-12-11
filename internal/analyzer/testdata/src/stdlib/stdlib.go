@@ -38,7 +38,7 @@ func outside(key []byte, r io.Reader) {
 func inside(key []byte, r io.Reader) {
 	aes.NewCipher(key)
 	sha256.Sum256(key)
-	hmac.New(sha256.New, key)
+	hmac.New(sha256.New, make([]byte, 32))
 	ecdh.P256().GenerateKey(r)
 	hpke.AES128GCM()
 	rand.Read(key)

@@ -1,8 +1,13 @@
 // Package hkdf is a stub for analyzer tests.
 package hkdf
 
-func Extract() {}
+import (
+	"hash"
+	"io"
+)
 
-func Expand() {}
+func Extract(hash func() hash.Hash, secret, salt []byte) []byte { return nil }
 
-func New() {}
+func Expand(hash func() hash.Hash, pseudorandomKey, info []byte) io.Reader { return nil }
+
+func New(hash func() hash.Hash, secret, salt, info []byte) io.Reader { return nil }

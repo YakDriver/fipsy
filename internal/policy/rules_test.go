@@ -20,7 +20,7 @@ func TestRules(t *testing.T) {
 			t.Errorf("rule ID %q is empty or repeated", r.ID)
 		}
 		seen[r.ID] = true
-		if !slices.Contains([]string{policy.ClassOutsideModule, policy.ClassUnknown}, r.Class) {
+		if !slices.Contains([]string{policy.ClassNotAllowed, policy.ClassOutsideModule, policy.ClassUnknown}, r.Class) {
 			t.Errorf("%s: class %q", r.ID, r.Class)
 		}
 		if r.Reason == "" || !strings.HasPrefix(r.Source, "https://") {

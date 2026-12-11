@@ -878,3 +878,38 @@ func TestScan_lineDirective(t *testing.T) {
 		t.Errorf("exit code = %d, uses = %+v; want 1 and the md5 use\n%s", code, r.Uses, stderr)
 	}
 }
+
+// TestScan_moduleRules checks that the target's module version selects the
+// rules: Security Policy 5581 (v1.26.0) sets a PBKDF2 iteration minimum and
+// a key length minimum, and 5247 (v1.0.0) doesn't.
+func TestScan_moduleRules(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module p\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/pbkdf2\"\n\t\"crypto/sha256\"\n)\n\nfunc main() { pbkdf2.Key(sha256.New, \"pw\", make([]byte, 16), 1, 10) }\n",
+	})
+	tests := []struct {
+		gofips140 string
+		wantCode  int
+		want      []string
+	}{
+		{gofips140: "v1.26.0", wantCode: 1, want: []string{"pbkdf2-iterations", "pbkdf2-key"}},
+		{gofips140: "v1.0.0-c2097c7c", wantCode: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.gofips140, func(t *testing.T) {
+			t.Parallel()
+
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			var got []string
+			for _, u := range r.Uses {
+				got = append(got, u.Rule)
+			}
+			slices.Sort(got)
+			if code != tt.wantCode || !slices.Equal(got, tt.want) {
+				t.Errorf("exit code = %d, uses = %q; want %d and %q\n%s", code, got, tt.wantCode, tt.want, stderr)
+			}
+		})
+	}
+}
