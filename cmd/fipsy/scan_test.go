@@ -863,3 +863,18 @@ func TestScan_registeredSHA3(t *testing.T) {
 		})
 	}
 }
+
+// TestScan_lineDirective checks that a //line directive naming a test file
+// doesn't hide a program file's uses.
+func TestScan_lineDirective(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module l\n\ngo 1.27.5\n",
+		"main.go": "//line original_test.go:1\npackage main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Rule != "md5" {
+		t.Errorf("exit code = %d, uses = %+v; want 1 and the md5 use\n%s", code, r.Uses, stderr)
+	}
+}

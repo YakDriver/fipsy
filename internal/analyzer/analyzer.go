@@ -57,7 +57,9 @@ func run(pass *analysis.Pass, deps map[string]string, pkgs map[string]bool, incl
 	}
 
 	for _, f := range pass.Files {
-		if !includeTests && strings.HasSuffix(pass.Fset.Position(f.Package).Filename, "_test.go") {
+		// The file's own name: a //line directive can name any file, so the
+		// adjusted name could pass a program file off as a test.
+		if !includeTests && strings.HasSuffix(pass.Fset.File(f.FileStart).Name(), "_test.go") {
 			continue
 		}
 		ast.Inspect(f, func(n ast.Node) bool {

@@ -30,6 +30,7 @@ var fixtures = []struct {
 	},
 	{name: "test files in scope", pkg: "tests", includeTests: true},
 	{name: "test files out of scope", pkg: "skiptests"},
+	{name: "a //line directive naming a test file", pkg: "linedirective"},
 }
 
 func TestAnalyzer(t *testing.T) {
