@@ -10,7 +10,8 @@ import (
 )
 
 // callFixtures exercise the argument rules: cipher modes, GCM nonces, ECB,
-// and the HMAC, HKDF, and PBKDF2 parameters. The forwards fixture in
+// the HMAC, HKDF, and PBKDF2 parameters, and the public-key parameters and
+// random sources. The forwards fixture in
 // fixtures covers the x/crypto functions that forward.
 var callFixtures = []struct {
 	name string
@@ -20,6 +21,9 @@ var callFixtures = []struct {
 	{name: "cipher modes", pkg: "modes"},
 	{name: "HMAC, HKDF, and PBKDF2", pkg: "kdfs", cfg: analyzer.Config{Module: "v1.26.0"}},
 	{name: "PBKDF2 under module v1.0.0", pkg: "kdfsv100", cfg: analyzer.Config{Module: "v1.0.0"}},
+	{name: "RSA, ECDSA, Ed25519, and ECDH", pkg: "pubkey", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkey": false}}},
+	{name: "random sources with cryptocustomrand=1", pkg: "pubkeyrand", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkeyrand": true}}},
+	{name: "random sources in no scanned program", pkg: "randunknown"},
 }
 
 func TestAnalyzer_calls(t *testing.T) {

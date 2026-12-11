@@ -32,6 +32,11 @@ type Config struct {
 	Module string
 	// IncludeTests checks files ending in _test.go too.
 	IncludeTests bool
+	// CustomRand maps package paths to whether a program that links the
+	// package has cryptocustomrand=1 in its DefaultGODEBUG, so crypto APIs
+	// use a caller's random io.Reader instead of ignoring it. A package
+	// that isn't in the map may be in either kind of program.
+	CustomRand map[string]bool
 }
 
 // New returns an analyzer whose result is the package's uses, a
@@ -146,7 +151,14 @@ func hashArgument(pass *analysis.Pass, sel *ast.SelectorExpr, fn *types.Func) (a
 	if tv.Value == nil {
 		return types.ExprString(sel.X), ""
 	}
-	scope := fn.Pkg().Scope()
+	return hashConst(fn.Pkg(), tv)
+}
+
+// hashConst names tv, a constant crypto.Hash, by its constant in crypto, the
+// package: "crypto.MD5" and "MD5". A value with no constant, such as
+// crypto.Hash(0), has an empty name.
+func hashConst(crypto *types.Package, tv types.TypeAndValue) (arg, name string) {
+	scope := crypto.Scope()
 	for _, n := range scope.Names() {
 		c, ok := scope.Lookup(n).(*types.Const)
 		if ok && types.Identical(c.Type(), tv.Type) && constant.Compare(c.Val(), token.EQL, tv.Value) {

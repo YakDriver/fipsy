@@ -913,3 +913,47 @@ func TestScan_moduleRules(t *testing.T) {
 		})
 	}
 }
+
+// TestScan_customRand checks that a random source other than
+// crypto/rand.Reader counts only in programs where cryptocustomrand=1 makes
+// Go use it, and is unknown in a package that no scanned program links.
+func TestScan_customRand(t *testing.T) {
+	t.Parallel()
+
+	const gen = "\n\nimport (\n\t\"bytes\"\n\t\"crypto/rsa\"\n)\n\nfunc Gen() { rsa.GenerateKey(bytes.NewReader(nil), 2048) }\n"
+	files := func(godebug string) map[string]string {
+		return map[string]string{
+			"go.mod":              "module c\n\ngo 1.27.5\n" + godebug,
+			"main.go":             "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
+			"lib/lib.go":          "package lib" + gen,
+			"other/other.go":      "package other" + gen,
+			"other/other_test.go": "//go:debug cryptocustomrand=1\n\npackage other\n\nimport \"testing\"\n\nfunc TestGen(t *testing.T) { Gen() }\n",
+		}
+	}
+	tests := []struct {
+		name    string
+		godebug string
+		args    []string
+		want    map[string]string
+	}{
+		{name: "default", want: map[string]string{"c/other": "rand-unknown"}},
+		{name: "cryptocustomrand=1", godebug: "\ngodebug cryptocustomrand=1\n", want: map[string]string{"c/lib": "rand-custom", "c/other": "rand-unknown"}},
+		// The //go:debug directive applies to other's test binary.
+		{name: "with tests", args: []string{"--include-tests"}, want: map[string]string{"c/other": "rand-custom"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, files(tt.godebug))
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
+			got := map[string]string{}
+			for _, u := range r.Uses {
+				got[u.Package] = u.Rule
+			}
+			if code != 1 || !maps.Equal(got, tt.want) {
+				t.Errorf("exit code = %d, uses = %v; want 1 and %v\n%s", code, got, tt.want, stderr)
+			}
+		})
+	}
+}

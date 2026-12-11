@@ -3,8 +3,11 @@
 package forwards
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 
+	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/crypto/sha3"
@@ -25,6 +28,8 @@ func forwardingArguments(password, secret []byte) {
 	hkdf.Extract(sha256.New, make([]byte, 10), nil)             // want `hkdf.Extract with secret: 10 bytes \(not-allowed\)`
 	pbkdf2.Key(password, make([]byte, 8), 4096, 32, sha256.New) // want `pbkdf2.Key with salt: 8 bytes \(not-allowed\)`
 	hkdf.Extract(sha256.New, secret, nil)                       // want `hkdf.Extract with secret: secret \(unknown\)`
+	ed25519.GenerateKey(rand.Reader)
+	ed25519.GenerateKey(bytes.NewReader(secret)) // want `x/crypto/ed25519.GenerateKey with random: bytes.NewReader\(secret\) \(not-allowed\)`
 }
 
 func notForwarding(key []byte) {

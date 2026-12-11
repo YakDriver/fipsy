@@ -224,10 +224,11 @@ var rules = []Rule{
 }
 
 const (
-	table8   = sp5581 + " Table 8"
-	sec27    = sp5581 + " §2.7"
-	ciphers  = "https://github.com/golang/go/blob/go1.27.5/src/crypto/cipher"
-	only1000 = "fips140=only accepts any iteration count. The Security Policy requires at least 1,000."
+	table8    = sp5581 + " Table 8"
+	sec27     = sp5581 + " §2.7"
+	ciphers   = "https://github.com/golang/go/blob/go1.27.5/src/crypto/cipher"
+	rsaSource = "https://github.com/golang/go/blob/go1.27.5/src/crypto/rsa/rsa.go"
+	only1000  = "fips140=only accepts any iteration count. The Security Policy requires at least 1,000."
 )
 
 // v126 covers v1.26.0 only. Security Policy 5247 (v1.0.0 and v1.0.1) has
@@ -291,6 +292,27 @@ var useRules = []Rule{
 		Only:   only1000,
 	},
 	unknown("pbkdf2-unknown", "A value that decides whether this PBKDF2 is allowed isn't known statically: the salt length (at least 16 bytes), the iteration count (at least 1,000), the key length (at least 14 bytes), or the hash (SHA-2 or SHA-3).", table8),
+	notAllowed("rsa-key-size", "RSA keys shorter than 2048 bits or with an odd bit length aren't allowed.", table8),
+	{
+		ID: "rsa-multi-prime", Class: ClassOutsideModule, Modules: allModules,
+		Reason: "RSA keys with other than two primes aren't FIPS 186-5 keys. crypto/rsa generates them outside the module.",
+		Source: rsaSource,
+	},
+	notAllowed("rsa-hash", "RSA signatures and OAEP with a hash other than SHA-2 or SHA-3, as the hash or as OAEP's mask (MGF1) hash, aren't allowed.", table8),
+	notAllowed("rsa-pss-salt", "RSA-PSS salts longer than the hash output aren't allowed.", table8),
+	notAllowed("rsa-pkcs1v15-encryption", "PKCS #1 v1.5 encryption isn't an approved scheme. crypto/rsa pads outside the module and uses the module's RSA operation without its padding, which isn't allowed.", table8),
+	unknown("rsa-unknown", "A value that decides whether this RSA operation is allowed isn't known statically: the key size (at least 2048 bits, and even), the hash (SHA-2 or SHA-3), the PSS salt length (at most the hash size), or the padding. fipsy can't see the size of a key parsed or loaded at run time.", table8),
+	{
+		ID: "ecdsa-hash", Class: ClassNotAllowed, Modules: allModules,
+		Reason: "ECDSA signatures with a hash other than SHA-2 or SHA-3 aren't allowed.",
+		Source: table8,
+		Only:   "fips140=only checks the hash only for deterministic signatures, when the random source is nil.",
+	},
+	unknown("ecdsa-unknown", "The signer options aren't known statically, so fipsy can't tell whether they name SHA-2 or SHA-3.", table8),
+	notAllowed("ed25519ctx", "Ed25519ctx, a context without Ed25519ph's SHA-512, isn't allowed for signing or verification.", table8),
+	unknown("ed25519-unknown", "The options aren't known statically, so fipsy can't tell whether they select Ed25519ctx: a context without a hash.", table8),
+	notAllowed("rand-custom", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides, and Go uses the caller's random source here.", table8),
+	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
 }
 
 // RuleByID returns the rule with the given ID, from the rules RuleFor
@@ -339,11 +361,22 @@ func RuleFor(pkg, fn string, deps map[string]string) (r Rule, ok bool) {
 	return Rule{}, false
 }
 
-// approvedHashes are the crypto.Hash constants that fips140=only allows.
-var approvedHashes = []string{
-	"SHA224", "SHA256", "SHA384", "SHA512",
-	"SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512",
-	"SHA512_224", "SHA512_256",
+// approvedHashes are the crypto.Hash constants that fips140=only allows,
+// with their output sizes in bytes.
+var approvedHashes = map[string]int{
+	"SHA224": 28, "SHA256": 32, "SHA384": 48, "SHA512": 64,
+	"SHA3_224": 28, "SHA3_256": 32, "SHA3_384": 48, "SHA3_512": 64,
+	"SHA512_224": 28, "SHA512_256": 32,
+}
+
+// MinApprovedHashSize is the smallest output, in bytes, of an approved hash.
+const MinApprovedHashSize = 28
+
+// ApprovedHash reports whether name, a crypto.Hash constant's name such as
+// "SHA256", is SHA-2 or SHA-3, and returns its output size in bytes.
+func ApprovedHash(name string) (size int, ok bool) {
+	size, ok = approvedHashes[name]
+	return size, ok
 }
 
 // hashPackages maps the other crypto.Hash constants to the package that
@@ -381,7 +414,7 @@ var hashRegistrars = []struct {
 // ok is false for an approved hash with no other registration. An empty or
 // unrecognized name gets the hash-unknown rule.
 func HashRule(name string, deps map[string]string, pkgs map[string]bool) (r Rule, ok bool) {
-	if slices.Contains(approvedHashes, name) {
+	if _, ok := approvedHashes[name]; ok {
 		for _, h := range hashRegistrars {
 			if slices.Contains(h.hashes, name) && (pkgs == nil || pkgs[h.pkg]) && versionBefore(deps["golang.org/x/crypto"], h.until) {
 				return ruleByID("hash-registered"), true
