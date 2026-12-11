@@ -921,7 +921,8 @@ func (k *checker) keyOrigin(e ast.Expr, depth int) (generated bool, origin strin
 // keyKept reports whether every use of v, a local variable holding an RSA
 // key, leaves the key as it was made. A kept use passes the key, &v.PublicKey,
 // v.PublicKey, or v.Public() to a cryptography function or method, returns
-// it, or copies it to a local variable whose uses are kept. Any other use,
+// it from the function that declares v, or copies it to a local variable
+// whose uses are kept. Any other use,
 // such as a write to a field or a call of another function, could change
 // the key.
 func (k *checker) keyKept(v *types.Var, depth int) bool {
@@ -997,7 +998,13 @@ climb:
 			return k.keyCopyKept(x.Names[i], depth)
 		}
 	case *ast.ReturnStmt:
-		return true
+		// A return from the function that declares the variable ends its
+		// uses. A function literal's return hands the key back to code that
+		// can still change it.
+		v := localVar(k.pass, c.Node().(*ast.Ident))
+		for f := range p.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
+			return v != nil && f.Node().Pos() <= v.Pos() && v.Pos() < f.Node().End()
+		}
 	}
 	return false
 }

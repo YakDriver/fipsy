@@ -174,6 +174,11 @@ func changedKeys(loaded *rsa.PrivateKey, digest []byte) {
 	get().(*rsa.PublicKey).E = 3
 	rsa.SignPKCS1v15(nil, escaped, crypto.SHA256, digest) // want `with key: escaped \(unknown\)`
 
+	closure, _ := rsa.GenerateKey(rand.Reader, 2048)
+	getKey := func() *rsa.PrivateKey { return closure }
+	getKey().E = 3
+	rsa.SignPKCS1v15(nil, closure, crypto.SHA256, digest) // want `with key: closure \(unknown\)`
+
 	passed, _ := rsa.GenerateKey(rand.Reader, 2048)
 	change(passed)
 	rsa.SignPKCS1v15(nil, passed, crypto.SHA256, digest) // want `with key: passed \(unknown\)`
@@ -188,6 +193,20 @@ func changedKeys(loaded *rsa.PrivateKey, digest []byte) {
 }
 
 func change(k *rsa.PrivateKey) { k.E = 3 }
+
+// Returning a key from the function that declares it keeps the key.
+func generated(digest []byte) *rsa.PrivateKey {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
+	rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest)
+	return priv
+}
+
+// So does returning one from a function literal that declares it.
+var generate = func(digest []byte) *rsa.PrivateKey {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
+	rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest)
+	return priv
+}
 
 // A reader from a call with several results is the first result.
 func readerResults() {
