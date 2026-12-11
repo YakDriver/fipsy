@@ -703,7 +703,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "(*crypto/ecdsa.PrivateKey).Sign":
 		// A nil random source makes a deterministic signature.
 		k.reader(&a, arg(0), false, true)
-		k.ecdsaOpts(&a, arg(2), arg(0) != nil && k.pass.TypesInfo.Types[arg(0)].IsNil())
+		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
@@ -727,6 +727,16 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	}
 	k.report(pos, fn, a)
 	return true
+}
+
+// mayBeNil reports whether the random source e may be nil at run time: nil,
+// an interface value fipsy can't follow, or a function value's argument.
+func (k *checker) mayBeNil(e ast.Expr) bool {
+	if e == nil {
+		return true
+	}
+	kind := k.readerKind(e, 0)
+	return kind == readerNil || kind == readerUnknown
 }
 
 // Kinds of a random source.
@@ -788,7 +798,13 @@ func (k *checker) readerKind(e ast.Expr, depth int) int {
 			}
 		}
 	}
-	if tv.Type != nil && !types.IsInterface(tv.Type) {
+	// A call with several results, followed from r, err := f(), has a
+	// tuple type, and the reader is the first.
+	t := tv.Type
+	if tuple, ok := t.(*types.Tuple); ok && tuple.Len() > 0 {
+		t = tuple.At(0).Type()
+	}
+	if t != nil && !types.IsInterface(t) {
 		return readerOther
 	}
 	return readerUnknown
@@ -953,9 +969,12 @@ climb:
 			return false
 		}
 		if s.Obj().Name() == "Public" {
+			// Public returns the key's public half. Called, its result is
+			// followed. As a method value, it can't be.
 			if call, ok := p.Parent().Node().(*ast.CallExpr); ok && call.Fun == x {
 				return k.keyUseKept(p.Parent(), depth+1)
 			}
+			return false
 		}
 		return true
 	case *ast.CallExpr:

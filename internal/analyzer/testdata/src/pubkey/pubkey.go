@@ -169,6 +169,11 @@ func changedKeys(loaded *rsa.PrivateKey, digest []byte) {
 	pub.E = 3
 	rsa.VerifyPKCS1v15(&field.PublicKey, crypto.SHA256, digest, nil) // want `crypto/rsa.VerifyPKCS1v15 with key: &field.PublicKey \(unknown\)`
 
+	escaped, _ := rsa.GenerateKey(rand.Reader, 2048)
+	get := escaped.Public
+	get().(*rsa.PublicKey).E = 3
+	rsa.SignPKCS1v15(nil, escaped, crypto.SHA256, digest) // want `with key: escaped \(unknown\)`
+
 	passed, _ := rsa.GenerateKey(rand.Reader, 2048)
 	change(passed)
 	rsa.SignPKCS1v15(nil, passed, crypto.SHA256, digest) // want `with key: passed \(unknown\)`
@@ -183,3 +188,14 @@ func changedKeys(loaded *rsa.PrivateKey, digest []byte) {
 }
 
 func change(k *rsa.PrivateKey) { k.E = 3 }
+
+// A reader from a call with several results is the first result.
+func readerResults() {
+	r, _ := readerAndError()
+	ed25519.GenerateKey(r) // want `crypto/ed25519.GenerateKey with random: r \(unknown\)`
+	b, _ := bufferAndError()
+	ed25519.GenerateKey(b) // want `crypto/ed25519.GenerateKey with random: b \(not-allowed\)`
+}
+
+func readerAndError() (io.Reader, error)     { return rand.Reader, nil }
+func bufferAndError() (*bytes.Buffer, error) { return new(bytes.Buffer), nil }
