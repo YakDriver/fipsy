@@ -18,6 +18,7 @@ it with a FIPS 140-3 policy.
 
 Usage:
   fipsy binary [flags] <file>    Check a built program's build settings.
+  fipsy scan [flags] [packages]  Check the build settings main packages declare.
   fipsy version [flags]          Show fipsy's version.
   fipsy help                     Show this help.
 
@@ -66,6 +67,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch args[0] {
 	case "binary":
 		return cmdBinary(args[1:], stdout, stderr)
+	case "scan":
+		return cmdScan(args[1:], stdout, stderr)
 	case "version":
 		return cmdVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

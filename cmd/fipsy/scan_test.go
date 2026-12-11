@@ -1,0 +1,621 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+var scanFixture = filepath.Join("testdata", "scan")
+
+// validatedTarget pins the target to a validated platform, so results don't
+// depend on the host. A later --goos or --goarch overrides it.
+var validatedTarget = []string{"--goos", "linux", "--goarch", "amd64"}
+
+func TestScan(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		// want maps each package to its rule:level findings, in order.
+		want         map[string][]string
+		wantSnapshot string
+	}{
+		{
+			name:     "GOFIPS140 off",
+			args:     []string{"--gofips140", "off"},
+			wantCode: 1,
+			want: map[string][]string{
+				"scan/off":   {"gofips140-unset:fail", "fips-mode-off:fail", "custom-rand:warn"},
+				"scan/plain": {"gofips140-unset:fail", "fips-mode-off:fail", "custom-rand:warn"},
+			},
+		},
+		{
+			name:     "v1.26.0",
+			args:     []string{"--gofips140", "v1.26.0"},
+			wantCode: 1,
+			want: map[string][]string{
+				"scan/off":   {"fips-mode-off:fail", "custom-rand:warn"},
+				"scan/plain": {"custom-rand:warn"},
+			},
+			wantSnapshot: "v1.26.0-cd900eea",
+		},
+		{
+			name:     "v1.26.0, one package",
+			args:     []string{"--gofips140", "v1.26.0", "./plain"},
+			wantCode: 0,
+			want: map[string][]string{
+				"scan/plain": {"custom-rand:warn"},
+			},
+			wantSnapshot: "v1.26.0-cd900eea",
+		},
+		{
+			name:     "latest",
+			args:     []string{"--gofips140", "latest", "./plain"},
+			wantCode: 1,
+			want: map[string][]string{
+				"scan/plain": {"gofips140-latest:fail", "custom-rand:warn"},
+			},
+			wantSnapshot: "latest",
+		},
+		{
+			name:     "untested platform",
+			args:     []string{"--gofips140", "v1.26.0", "--goos", "linux", "--goarch", "riscv64", "./plain"},
+			wantCode: 1,
+			want: map[string][]string{
+				"scan/plain": {"custom-rand:warn", "platform:fail"},
+			},
+			wantSnapshot: "v1.26.0-cd900eea",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			args := slices.Concat([]string{"scan", "-C", scanFixture}, validatedTarget, tt.args)
+			var stdout, stderr bytes.Buffer
+			if code := exitCode(run(args, &stdout, &stderr), &stderr); code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d\nstderr: %s", code, tt.wantCode, stderr.String())
+			}
+			var r scanReport
+			if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+				t.Fatalf("stdout isn't JSON: %v\n%s", err, stdout.String())
+			}
+			got := map[string][]string{}
+			for _, p := range r.Packages {
+				got[p.Package] = []string{}
+				for _, f := range p.Findings {
+					got[p.Package] = append(got[p.Package], f.Rule+":"+f.Level)
+				}
+			}
+			if len(got) != len(tt.want) {
+				t.Errorf("packages = %v, want %v", got, tt.want)
+			}
+			for pkg, want := range tt.want {
+				if !slices.Equal(got[pkg], want) {
+					t.Errorf("%s findings = %q, want %q", pkg, got[pkg], want)
+				}
+			}
+			if r.Target.GOFIPS140 != tt.wantSnapshot {
+				t.Errorf("target GOFIPS140 = %q, want %q", r.Target.GOFIPS140, tt.wantSnapshot)
+			}
+		})
+	}
+}
+
+// TestScan_sources checks where each declared setting comes from. The test
+// file's //go:debug directive must not appear: it affects only test binaries.
+func TestScan_sources(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "./off"}, &stdout, &stderr); err == nil {
+		t.Fatal("run succeeded, want findings")
+	}
+	var r scanReport
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		t.Fatalf("stdout isn't JSON: %v", err)
+	}
+	if len(r.Packages) != 1 {
+		t.Fatalf("packages = %+v, want scan/off", r.Packages)
+	}
+	p := r.Packages[0]
+	want := []goDebugLine{
+		{Key: "cryptocustomrand", Value: "1", File: "go.mod", Line: 6},
+		{Key: "fips140", Value: "off", File: "off/main.go", Line: 3},
+	}
+	if !slices.Equal(p.GoDebug, want) {
+		t.Errorf("godebug = %+v, want %+v", p.GoDebug, want)
+	}
+	if p.DefaultGODEBUG != "cryptocustomrand=1,fips140=off" {
+		t.Errorf("DefaultGODEBUG = %q", p.DefaultGODEBUG)
+	}
+}
+
+func TestScan_certified(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", scanFixture, "--gofips140", "certified"}, validatedTarget, []string{"./plain"})
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 0 {
+		t.Fatalf("exit code = %d\n%s", code, stderr.String())
+	}
+	var r scanReport
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		t.Fatalf("stdout isn't JSON: %v", err)
+	}
+	// Which snapshot "certified" selects depends on the Go toolchain.
+	if r.Module == nil || r.Target.GOFIPS140 != r.Module.Snapshot {
+		t.Errorf("certified resolved to %q, module %+v; want a known snapshot", r.Target.GOFIPS140, r.Module)
+	}
+}
+
+func TestScan_text(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
+		t.Fatal("run succeeded, want findings")
+	}
+	for _, want := range []string{
+		"GOFIPS140=v1.26.0-cd900eea",
+		"scan/off: DefaultGODEBUG=cryptocustomrand=1,fips140=off",
+		"  fips140=off at off/main.go:3",
+		"  FAIL fips-mode-off (declared): ",
+		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
+		"Note: GOFIPS140 can't be declared in source.",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestScan_errors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantStderr string
+	}{
+		{name: "no main packages", args: []string{"scan", "-C", scanFixture, "./lib"}, wantStderr: "no main packages"},
+		{name: "unknown GOFIPS140", args: []string{"scan", "-C", scanFixture, "--gofips140", "v9.9.9", "./plain"}, wantStderr: "GOFIPS140"},
+		{name: "no such package", args: []string{"scan", "-C", scanFixture, "./nope"}, wantStderr: "go list"},
+		{name: "pattern is not a flag", args: []string{"scan", "-C", scanFixture, "--", "-toolexec=x"}, wantStderr: "go list"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+			if code := exitCode(run(tt.args, &stdout, &stderr), &stderr); code != 2 {
+				t.Errorf("exit code = %d, want 2", code)
+			}
+			if !strings.Contains(stderr.String(), tt.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
+			}
+		})
+	}
+}
+
+func TestGoModGoDebug(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		gomod string
+		want  []goDebugLine
+	}{
+		{
+			name:  "one line",
+			gomod: "module m\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+			want:  []goDebugLine{{Key: "fips140", Value: "on", Line: 5}},
+		},
+		{
+			name:  "block with comments",
+			gomod: "module m\n\ngodebug (\n\t// a comment\n\tfips140=off // why\n\tcryptocustomrand=1\n)\n\nrequire example.com/x v1.0.0\n",
+			want:  []goDebugLine{{Key: "fips140", Value: "off", Line: 5}, {Key: "cryptocustomrand", Value: "1", Line: 6}},
+		},
+		{
+			name:  "block entries outside a block don't count",
+			gomod: "module m\n\nrequire (\n\texample.com/x v1.0.0\n)\n\nfips140=off\n",
+			want:  nil,
+		},
+		{
+			name:  "commented-out godebug",
+			gomod: "module m\n\n// godebug fips140=off\n",
+			want:  nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gomod := filepath.Join(t.TempDir(), "go.mod")
+			if err := os.WriteFile(gomod, []byte(tt.gomod), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := goModGoDebug(gomod)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range tt.want {
+				tt.want[i].File = gomod
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("goModGoDebug = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFileGoDebug(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		src     string
+		want    []goDebugLine
+		wantErr string
+	}{
+		{
+			name: "directives before the package clause",
+			src: `// Copyright notice.
+
+//go:debug fips140=off
+//go:debug	cryptocustomrand=1
+//go:debugging
+//go:build linux
+
+package main
+
+//go:debug after=package
+`,
+			want: []goDebugLine{
+				{Key: "fips140", Value: "off", File: "main.go", Line: 3},
+				{Key: "cryptocustomrand", Value: "1", File: "main.go", Line: 4},
+			},
+		},
+		{
+			// The go command splits at the first space, so it applies this.
+			name: "suffix after go:debug",
+			src:  "//go:debugx fips140=off\npackage main\n",
+			want: []goDebugLine{{Key: "fips140", Value: "off", File: "main.go", Line: 1}},
+		},
+		{
+			name:    "missing key=value",
+			src:     "//go:debug\npackage main\n",
+			wantErr: "main.go:1: invalid //go:debug: missing key=value",
+		},
+		{
+			name:    "no equals sign",
+			src:     "// doc\n//go:debug fips140\npackage main\n",
+			wantErr: "main.go:2: invalid //go:debug: missing key=value",
+		},
+		{
+			name:    "comma in value",
+			src:     "//go:debug fips140=off,tlsmlkem=0\npackage main\n",
+			wantErr: "value \"off,tlsmlkem=0\" contains a space or comma",
+		},
+		{
+			name:    "space around equals",
+			src:     "//go:debug fips140 = off\npackage main\n",
+			wantErr: "key \"fips140 \" contains a space or comma",
+		},
+		{
+			name: "package clause text in a block comment",
+			src: `/*
+Example:
+
+package main
+*/
+
+//go:debug fips140=off
+package main
+`,
+			want: []goDebugLine{{Key: "fips140", Value: "off", File: "main.go", Line: 7}},
+		},
+		{
+			name: "physical line despite a //line directive",
+			src:  "//line generated.go:100\n//go:debug fips140=off\npackage main\n",
+			want: []goDebugLine{{Key: "fips140", Value: "off", File: "main.go", Line: 2}},
+		},
+		{
+			name: "directive text in a block comment",
+			src: `/*
+//go:debug fips140=off
+*/
+package main
+`,
+			want: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := fileGoDebug([]byte(tt.src), "main.go")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("fileGoDebug error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("fileGoDebug = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// writeTree writes files, keyed by slash-separated path, under a new
+// temporary directory and returns it.
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	for name, data := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// scanJSON runs fipsy scan and decodes its report.
+func scanJSON(t *testing.T, args ...string) (scanReport, int, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+	code := exitCode(run(slices.Concat([]string{"scan"}, args), &stdout, &stderr), &stderr)
+	var r scanReport
+	if code != 2 {
+		if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+			t.Fatalf("stdout isn't JSON: %v\n%s", err, stdout.String())
+		}
+	}
+	return r, code, stderr.String()
+}
+
+// TestScan_workspace checks that in workspace mode the go.work godebug lines
+// are reported and the module's go.mod lines, which the go command ignores,
+// aren't.
+func TestScan_workspace(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.work":   "go 1.27.5\n\nuse ./m\n\ngodebug fips140=off\n",
+		"m/go.mod":  "module m\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+		"m/main.go": "package main\n\nfunc main() {}\n",
+	})
+	r, code, stderr := scanJSON(t, "-C", filepath.Join(dir, "m"), "--gofips140", "v1.26.0")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	p := r.Packages[0]
+	// go.work is outside the scanned module, so its path stays absolute,
+	// with symlinks resolved as the go command reports it.
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []goDebugLine{{Key: "fips140", Value: "off", File: filepath.Join(resolved, "go.work"), Line: 5}}
+	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
+		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
+	}
+}
+
+// TestScan_cgo checks that a //go:debug directive in a file importing "C"
+// counts. go list reports such files as CgoFiles, not GoFiles.
+func TestScan_cgo(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module c\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+		"cgo.go":  "//go:debug fips140=off\npackage main\n\nimport \"C\"\n",
+	})
+	r, code, stderr := scanJSON(t, "-C", dir, "--gofips140", "v1.26.0")
+	if code == 2 {
+		t.Fatalf("exit code 2\n%s", stderr)
+	}
+	if r.Target.CGOEnabled != "1" {
+		t.Skip("cgo is disabled, so the go command ignores cgo.go")
+	}
+	p := r.Packages[0]
+	want := []goDebugLine{{Key: "fips140", Value: "off", File: "cgo.go", Line: 1}}
+	if !slices.Equal(p.GoDebug, want) {
+		t.Errorf("godebug = %+v, want %+v", p.GoDebug, want)
+	}
+}
+
+// TestScan_offline checks that scan won't download a toolchain: a module
+// that needs a newer Go fails instead.
+func TestScan_offline(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module n\n\ngo 1.99.0\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+	_, code, stderr := scanJSON(t, "-C", dir)
+	if code != 2 || !strings.Contains(stderr, "GOTOOLCHAIN=local") {
+		t.Errorf("exit code = %d, stderr = %q; want 2 and a GOTOOLCHAIN=local error", code, stderr)
+	}
+}
+
+func TestGoEnvOverrides(t *testing.T) {
+	t.Parallel()
+
+	env := goEnvOverrides{"GOFIPS140": "v1.26.0", "GOOS": ""}.environ()
+	for _, want := range []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFIPS140=v1.26.0"} {
+		if n := slices.Index(env, want); n < 0 {
+			t.Errorf("environ lacks %s", want)
+		}
+	}
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if n := slices.IndexFunc(env, func(o string) bool { return strings.HasPrefix(o, k+"=") }); env[n] != kv {
+			t.Errorf("environ has %s more than once", k)
+		}
+	}
+}
+
+func TestResolveGOFIPS140(t *testing.T) {
+	t.Parallel()
+
+	goroot := t.TempDir()
+	lib := filepath.Join(goroot, "lib", "fips140")
+	if err := os.MkdirAll(lib, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"v1.26.0-cd900eea.zip": "",
+		"v1.26.0.txt":          "v1.26.0-cd900eea\n",
+		"inprocess.txt":        "v1.26.0-cd900eea\n",
+		"broken.txt":           "v9.9.9-00000000\n",
+	} {
+		if err := os.WriteFile(filepath.Join(lib, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		in, want string
+		wantErr  bool
+	}{
+		{in: "", want: ""},
+		{in: "off", want: ""},
+		{in: "latest", want: "latest"},
+		{in: "v1.26.0", want: "v1.26.0-cd900eea"},
+		{in: "inprocess", want: "v1.26.0-cd900eea"},
+		{in: "v1.26.0-cd900eea", want: "v1.26.0-cd900eea"},
+		{in: "broken", wantErr: true},
+		{in: "v9.9.9", wantErr: true},
+		{in: "../etc/passwd", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := resolveGOFIPS140(goroot, tt.in)
+			if (err != nil) != tt.wantErr || got != tt.want {
+				t.Errorf("resolveGOFIPS140(%q) = %q, %v; want %q, error %t", tt.in, got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestScan_offlinePrivate checks that a module matching GOPRIVATE isn't
+// fetched directly, which GOPROXY=off alone allows.
+//
+// Not parallel: t.Setenv sets GOPRIVATE, GOFLAGS, and an empty GOMODCACHE
+// for the go command that scan runs.
+func TestScan_offlinePrivate(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module p\n\ngo 1.27.5\n\nrequire example.com/private/never v1.0.0\n",
+		"main.go": "package main\n\nimport _ \"example.com/private/never\"\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOPRIVATE", "example.com/private")
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOMODCACHE", t.TempDir())
+
+	_, code, stderr := scanJSON(t, "-C", dir)
+	if code != 2 || !strings.Contains(stderr, "module lookup disabled by GOPROXY=off") {
+		t.Errorf("exit code = %d, stderr = %q; want 2 and a lookup-disabled error", code, stderr)
+	}
+}
+
+// TestScan_invalidGoDebug checks that scan fails on //go:debug directives
+// that go list accepts but go build rejects, instead of reporting settings the
+// build doesn't apply.
+func TestScan_invalidGoDebug(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		files      map[string]string
+		wantStderr string
+	}{
+		{
+			name:       "unknown setting",
+			files:      map[string]string{"main.go": "//go:debug nosuchkey=1\npackage main\n\nfunc main() {}\n"},
+			wantStderr: `main.go:1: invalid //go:debug: unknown setting "nosuchkey"`,
+		},
+		{
+			name: "repeated key",
+			files: map[string]string{
+				"a.go": "//go:debug fips140=off\npackage main\n\nfunc main() {}\n",
+				"b.go": "//go:debug fips140=on\npackage main\n",
+			},
+			wantStderr: `b.go:1: invalid //go:debug: repeated key "fips140"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.files["go.mod"] = "module i\n\ngo 1.27.5\n"
+			_, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, tt.files), "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code != 2 || !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("exit code = %d, stderr = %q; want 2 and %q", code, stderr, tt.wantStderr)
+			}
+		})
+	}
+}
+
+// TestScan_defaultGoDebug checks that default=goVERSION, which go list leaves
+// out of DefaultGODEBUG, isn't reported as unknown.
+func TestScan_defaultGoDebug(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module d\n\ngo 1.27.5\n",
+		"main.go": "//go:debug default=go1.26\npackage main\n\nfunc main() {}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code == 2 {
+		t.Fatalf("exit code 2\n%s", stderr)
+	}
+	want := []goDebugLine{{Key: "default", Value: "go1.26", File: "main.go", Line: 1}}
+	if !slices.Equal(r.Packages[0].GoDebug, want) {
+		t.Errorf("godebug = %+v, want %+v", r.Packages[0].GoDebug, want)
+	}
+}
+
+// TestScan_modfile checks that with -modfile in GOFLAGS, the godebug lines
+// come from the file the go command reads, not go.mod.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_modfile(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module d\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+		"alt.mod": "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOFLAGS", "-modfile=alt.mod")
+
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	p := r.Packages[0]
+	want := []goDebugLine{{Key: "fips140", Value: "off", File: "alt.mod", Line: 5}}
+	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
+		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
+	}
+}
