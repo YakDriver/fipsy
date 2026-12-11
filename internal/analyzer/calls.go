@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/YakDriver/fipsy/internal/policy"
 	"golang.org/x/tools/go/analysis"
@@ -171,26 +172,49 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) {
 		k.block(pos, fn, arg(0), "")
 		k.gcm(callCursor, call, pos, fn)
 	case "(crypto/cipher.Block).Encrypt", "(crypto/cipher.Block).Decrypt":
-		direction := "encrypt"
-		if strings.HasSuffix(name, "Decrypt") {
-			direction = "decrypt"
-		}
-		// The receiver: x in x.Encrypt, or the first argument of the
-		// method expression cipher.Block.Encrypt(x, ...).
-		var b ast.Expr
-		if sel, ok := c.Parent().Node().(*ast.SelectorExpr); ok && sel.Sel == id {
-			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodVal {
-				b = sel.X
-			} else {
-				b = arg(0)
-			}
-		}
-		k.ecb(pos, fn, b, direction)
+		k.blockMethod(c, id, fn, pos, arg)
 	default:
 		if check, ok := policy.ParamCheckFor(name); ok {
 			k.params(pos, fn, call, check)
+			return
+		}
+		// An interface the program declares can hold an AES block too,
+		// such as interface{ Encrypt(dst, src []byte) }.
+		if isBlockMethod(fn) {
+			k.blockMethod(c, id, fn, pos, arg)
 		}
 	}
+}
+
+// isBlockMethod reports whether fn is an interface method with the name
+// and signature of cipher.Block's Encrypt or Decrypt.
+func isBlockMethod(fn *types.Func) bool {
+	if !isInterfaceMethod(fn) || fn.Name() != "Encrypt" && fn.Name() != "Decrypt" {
+		return false
+	}
+	sig := fn.Signature()
+	bytes := types.NewSlice(types.Typ[types.Byte])
+	return sig.Results().Len() == 0 && sig.Params().Len() == 2 && !sig.Variadic() &&
+		types.Identical(sig.Params().At(0).Type(), bytes) && types.Identical(sig.Params().At(1).Type(), bytes)
+}
+
+// blockMethod checks Encrypt or Decrypt on a block: ECB on an AES block.
+func (k *checker) blockMethod(c inspector.Cursor, id *ast.Ident, fn *types.Func, pos token.Pos, arg func(int) ast.Expr) {
+	direction := "encrypt"
+	if fn.Name() == "Decrypt" {
+		direction = "decrypt"
+	}
+	// The receiver: x in x.Encrypt, or the first argument of the method
+	// expression cipher.Block.Encrypt(x, ...).
+	var b ast.Expr
+	if sel, ok := c.Parent().Node().(*ast.SelectorExpr); ok && sel.Sel == id {
+		if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodVal {
+			b = sel.X
+		} else {
+			b = arg(0)
+		}
+	}
+	k.ecb(pos, fn, b, direction)
 }
 
 // valueArg describes the arguments of a function value.
@@ -247,6 +271,11 @@ func (k *checker) blockOrigin(e ast.Expr, depth int) string {
 	}
 	switch e := e.(type) {
 	case *ast.CallExpr:
+		// A conversion to an interface, such as encrypter(b), keeps the
+		// block.
+		if k.pass.TypesInfo.Types[e.Fun].IsType() && len(e.Args) == 1 {
+			return k.blockOrigin(e.Args[0], depth+1)
+		}
 		fn, ok := typeutil.Callee(k.pass.TypesInfo, e).(*types.Func)
 		if !ok || fn.Pkg() == nil {
 			return ""
@@ -430,7 +459,7 @@ func (k *checker) hashFunc(fn *types.Func) int {
 	return hashUnknown
 }
 
-// byteLen returns the length of a byte slice or array, when it's known
+// byteLen returns len of a slice or array, when it's known
 // statically: a [N]byte, make([]byte, N), []byte("..."), a slice
 // literal, a constant slice of one of these, nil, or a local variable
 // assigned one of these once.
@@ -458,10 +487,7 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 		}
 	case *ast.CallExpr:
 		if k.pass.TypesInfo.Types[e.Fun].IsType() && len(e.Args) == 1 {
-			if c := k.pass.TypesInfo.Types[e.Args[0]].Value; c != nil && c.Kind() == constant.String {
-				return len(constant.StringVal(c)), true
-			}
-			return k.byteLen(e.Args[0], depth+1)
+			return k.conversionLen(tv.Type, e.Args[0], depth)
 		}
 		if b, ok := typeutil.Callee(k.pass.TypesInfo, e).(*types.Builtin); ok && b.Name() == "make" && len(e.Args) >= 2 {
 			return k.intValue(e.Args[1], depth+1)
@@ -491,6 +517,31 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 			return 0, false
 		}
 		return hi - lo, true
+	}
+	return 0, false
+}
+
+// conversionLen returns the length of the conversion of x to type t. A
+// constant string has its length in bytes as []byte and in runes as
+// []rune. A slice converted to a slice of the same element type keeps its
+// length. Other conversions are unknown.
+func (k *checker) conversionLen(t types.Type, x ast.Expr, depth int) (int, bool) {
+	to, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return 0, false
+	}
+	elem, _ := to.Elem().Underlying().(*types.Basic)
+	if c := k.pass.TypesInfo.Types[x].Value; c != nil && c.Kind() == constant.String && elem != nil {
+		switch elem.Kind() {
+		case types.Byte:
+			return len(constant.StringVal(c)), true
+		case types.Rune:
+			return utf8.RuneCountInString(constant.StringVal(c)), true
+		}
+		return 0, false
+	}
+	if from, ok := k.pass.TypesInfo.TypeOf(x).Underlying().(*types.Slice); ok && types.Identical(from.Elem(), to.Elem()) {
+		return k.byteLen(x, depth+1)
 	}
 	return 0, false
 }

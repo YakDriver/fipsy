@@ -91,4 +91,15 @@ func unknown(key []byte, h func() hash.Hash, iter int, password string) {
 
 func set(*int) {}
 
+// Conversions keep their element counts. A []rune has as many elements as
+// the string has runes, not bytes.
+func conversions(rs []rune) {
+	hmac.New(sha256.New, make([]byte, len([]rune("世界世界世"))))    // want `with key: 5 bytes \(not-allowed\)`
+	hmac.New(sha256.New, make([]byte, len("世界世界世")))            // 15 bytes
+	hmac.New(sha256.New, make([]byte, len([]rune(string(rs))))) // want `with key: make\(\[\]byte, len\(\[\]rune\(string\(rs\)\)\)\) \(unknown\)`
+	type key []byte
+	hmac.New(sha256.New, []byte(key(make([]byte, 32))))
+	hmac.New(sha256.New, []byte(key("short"))) // want `with key: 5 bytes \(not-allowed\)`
+}
+
 func newHash() hash.Hash { return sha256.New() }

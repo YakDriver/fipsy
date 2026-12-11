@@ -102,3 +102,34 @@ func sealsAndEscapes(key, nonce, dst, src []byte) cipher.AEAD {
 	g.Seal(dst, nonce, src, nil)
 	return g
 }
+
+// encrypter is an interface the program declares. It can hold an AES block.
+type encrypter interface {
+	Encrypt(dst, src []byte)
+}
+
+// block declares all three cipher.Block methods itself.
+type block interface {
+	BlockSize() int
+	Encrypt(dst, src []byte)
+	Decrypt(dst, src []byte)
+}
+
+// encoder has an Encrypt method with another signature, so it isn't a block.
+type encoder interface {
+	Encrypt(s string) string
+}
+
+func ownInterfaces(key, dst, src []byte, unknownEnc encrypter, enc encoder) {
+	b, _ := aes.NewCipher(key)
+	var e encrypter = b
+	e.Encrypt(dst, src) // want `\(modes.encrypter\).Encrypt with block: e \(not-allowed\): Calling Encrypt or Decrypt on an AES block directly is ECB`
+	var full block = b
+	full.Decrypt(dst, src)         // want `\(modes.block\).Decrypt with block: full \(not-allowed\)`
+	encrypter(b).Encrypt(dst, src) // want `\(modes.encrypter\).Encrypt with block: encrypter\(b\) \(not-allowed\)`
+	unknownEnc.Encrypt(dst, src)   // want `\(modes.encrypter\).Encrypt with block: unknownEnc \(unknown\)`
+	enc.Encrypt("text")
+	d, _ := des.NewCipher(key) // want `crypto/des.NewCipher`
+	var de encrypter = d
+	de.Encrypt(dst, src)
+}
