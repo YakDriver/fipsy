@@ -273,7 +273,12 @@ var useRules = []Rule{
 		Source: ciphers,
 	},
 	unknown("block-unknown", "fipsy can't tell whether the cipher.Block is AES from crypto/aes.NewCipher. Over another block, the mode runs outside the module, and Encrypt and Decrypt on an AES block are ECB.", table8),
-	notAllowed("ecb", "Calling Encrypt or Decrypt on an AES block directly is ECB, which isn't allowed for encryption or decryption.", table8),
+	{
+		ID: "ecb", Class: ClassNotAllowed, Modules: allModules,
+		Reason: "Calling Encrypt or Decrypt on an AES block directly is ECB, which isn't allowed for encryption or decryption.",
+		Source: table8,
+		Only:   "fips140=only allows Encrypt and Decrypt on an AES block. Only the Security Policy rejects ECB.",
+	},
 	notAllowed("hmac-key", "HMAC keys shorter than 112 bits (14 bytes) aren't allowed.", table8),
 	notAllowed("hmac-hash", "HMAC with a hash other than SHA-2 or SHA-3 isn't allowed.", table8),
 	unknown("hmac-unknown", "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3).", table8),
