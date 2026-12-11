@@ -146,7 +146,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
-	if r.Uses, err = sourceUses(*dir, env, patterns, deps, paths, *includeTests); err != nil {
+	if r.Uses, err = sourceUses(*dir, env, patterns, deps, paths, moduleVersion(base.Module), *includeTests); err != nil {
 		return err
 	}
 	for i := range r.Uses {
@@ -449,7 +449,8 @@ func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTes
 // their uses, sorted by position. A package that doesn't load or type-check
 // is an error, because the analyzer would skip it and the report would look
 // clean.
-func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[string]string, paths map[string]bool, includeTests bool) ([]policy.Use, error) {
+// module is the target's module version, or empty when GOFIPS140 names none.
+func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[string]string, paths map[string]bool, module string, includeTests bool) ([]policy.Use, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
@@ -495,7 +496,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[stri
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
-	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(deps, paths, includeTests)}, pkgs, nil)
+	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(analyzer.Config{Deps: deps, Packages: paths, Module: module, IncludeTests: includeTests})}, pkgs, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -510,6 +511,13 @@ func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[stri
 	// same use can come twice.
 	slices.SortFunc(uses, compareUses)
 	return slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 }), nil
+}
+
+func moduleVersion(m *policy.Module) string {
+	if m == nil {
+		return ""
+	}
+	return m.Version
 }
 
 func isModfileFlag(f string) bool {

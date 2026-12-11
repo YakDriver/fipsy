@@ -10,42 +10,56 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/YakDriver/fipsy/internal/policy"
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ast/inspector"
 )
+
+// Config describes the build the analyzer checks.
+type Config struct {
+	// Deps maps module paths to versions, as for policy.RuleFor. Without a
+	// version, an x/crypto function that forwards to the standard library in
+	// later versions counts as implementing the algorithm itself.
+	Deps map[string]string
+	// Packages holds the build's package paths, as for policy.HashRule, or
+	// is nil when they aren't known.
+	Packages map[string]bool
+	// Module is the target's module version, such as "v1.26.0", or empty
+	// when it isn't known. Rules that don't cover it don't apply.
+	Module string
+	// IncludeTests checks files ending in _test.go too.
+	IncludeTests bool
+}
 
 // New returns an analyzer whose result is the package's uses, a
 // []policy.Use, in source order. It also reports each use as a diagnostic
 // with the rule ID as its category.
-//
-// deps maps module paths to versions, as for policy.RuleFor. Without a
-// version, an x/crypto function that forwards to the standard library in
-// later versions counts as implementing the algorithm itself. pkgs holds
-// the package paths in the build, as for policy.HashRule, or is nil when
-// they aren't known. Files ending in _test.go are skipped unless
-// includeTests is set.
-func New(deps map[string]string, pkgs map[string]bool, includeTests bool) *analysis.Analyzer {
+func New(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       "fipsy",
-		Doc:        "report uses of cryptography outside the Go Cryptographic Module",
+		Doc:        "report uses of cryptography outside the Go Cryptographic Module, and module algorithms used in ways the Security Policy doesn't allow",
 		URL:        "https://github.com/YakDriver/fipsy",
 		ResultType: reflect.TypeFor[[]policy.Use](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			return run(pass, deps, pkgs, includeTests), nil
+			return run(pass, cfg), nil
 		},
 	}
 }
 
-func run(pass *analysis.Pass, deps map[string]string, pkgs map[string]bool, includeTests bool) []policy.Use {
+func run(pass *analysis.Pass, cfg Config) []policy.Use {
 	var uses []policy.Use
-	add := func(pos token.Pos, fn *types.Func, arg string, r policy.Rule) {
+	add := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule) {
+		if !r.Covers(cfg.Module) {
+			return
+		}
 		// The adjusted position, so a cgo file's use points into the .go file
 		// rather than the generated one the compiler sees.
 		p := pass.Fset.Position(pos)
 		uses = append(uses, policy.Use{
-			Rule: r.ID, Class: r.Class, Function: fn.FullName(), Argument: arg,
+			Rule: r.ID, Class: r.Class, Function: fn.FullName(), Argument: arg, Direction: direction,
 			Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
 			Message: r.Reason, Source: r.Source, Evidence: []string{policy.EvidenceReferenced},
 		})
@@ -56,39 +70,43 @@ func run(pass *analysis.Pass, deps map[string]string, pkgs map[string]bool, incl
 		pass.Report(analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: r.Source})
 	}
 
-	for _, f := range pass.Files {
-		// The file's own name: a //line directive can name any file, so the
-		// adjusted name could pass a program file off as a test.
-		if !includeTests && strings.HasSuffix(pass.Fset.File(f.FileStart).Name(), "_test.go") {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.SelectorExpr:
-				// A method is always referred to through a selector, so
-				// (crypto.Hash).New is handled here, with its receiver.
-				if fn := funcOf(pass, n.Sel); fn != nil && fn.FullName() == hashNew {
-					arg, name := hashArgument(pass, n, fn)
-					if r, ok := policy.HashRule(name, deps, pkgs); ok {
-						add(n.Sel.Pos(), fn, arg, r)
-					}
-				}
-			case *ast.Ident:
-				fn := funcOf(pass, n)
-				switch {
-				case fn == nil || fn.FullName() == hashNew:
-				case fn.FullName() == "crypto.RegisterHash":
-					add(n.Pos(), fn, "", policy.RegisterHashRule())
-				// A call through an interface doesn't choose an algorithm.
-				// The call that made the value did, and it's a use itself.
-				case !isInterfaceMethod(fn):
-					if r, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), deps); ok {
-						add(n.Pos(), fn, "", r)
-					}
+	// The file's own name: a //line directive can name any file, so the
+	// adjusted name could pass a program file off as a test.
+	files := slices.DeleteFunc(slices.Clone(pass.Files), func(f *ast.File) bool {
+		return !cfg.IncludeTests && strings.HasSuffix(pass.Fset.File(f.FileStart).Name(), "_test.go")
+	})
+	in := inspector.New(files)
+	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
+	for c := range in.Root().Preorder((*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
+		switch n := c.Node().(type) {
+		case *ast.SelectorExpr:
+			// A method is always referred to through a selector, so
+			// (crypto.Hash).New is handled here, with its receiver.
+			if fn := funcOf(pass, n.Sel); fn != nil && fn.FullName() == hashNew {
+				arg, name := hashArgument(pass, n, fn)
+				if r, ok := policy.HashRule(name, cfg.Deps, cfg.Packages); ok {
+					add(n.Sel.Pos(), fn, arg, "", r)
 				}
 			}
-			return true
-		})
+		case *ast.Ident:
+			fn := funcOf(pass, n)
+			if fn == nil || fn.FullName() == hashNew {
+				continue
+			}
+			if call, ok := callAt(c); ok {
+				k.call(call, call.Node().(*ast.CallExpr), fn)
+			}
+			switch {
+			case fn.FullName() == "crypto.RegisterHash":
+				add(n.Pos(), fn, "", "", policy.RegisterHashRule())
+			// A call through an interface doesn't choose an algorithm. The
+			// call that made the value did, and it's a use itself.
+			case !isInterfaceMethod(fn):
+				if r, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), cfg.Deps); ok {
+					add(n.Pos(), fn, "", "", r)
+				}
+			}
+		}
 	}
 	return uses
 }

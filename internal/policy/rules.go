@@ -37,10 +37,13 @@ type Use struct {
 	// Function is the full name, such as "crypto/md5.Sum" or
 	// "(crypto.Hash).New".
 	Function string `json:"function"`
-	// Argument is the argument that decides the rule, such as "crypto.MD5",
-	// or the expression fipsy couldn't resolve. It's empty when no argument
-	// decides.
+	// Argument is the argument that decides the rule, such as "crypto.MD5"
+	// or "key: 10 bytes", or the expression fipsy couldn't resolve, such as
+	// "key: k". It's empty when no argument decides.
 	Argument string `json:"argument,omitempty"`
+	// Direction is "encrypt" or "decrypt" when the use's direction decides
+	// or limits the rule, and empty otherwise.
+	Direction string `json:"direction,omitempty"`
 	// Package is the package with the reference.
 	Package  string   `json:"package"`
 	File     string   `json:"file"`
@@ -55,13 +58,15 @@ type Use struct {
 type Rule struct {
 	ID    string `json:"id"`
 	Class string `json:"class"`
-	// Modules are the module versions the rule covers. Every rule so far
-	// covers every version, so nothing filters by the target's version yet.
+	// Modules are the module versions the rule covers.
 	Modules []string `json:"modules"`
 	// Package is a package path, or a path prefix ending in "/".
 	Package string `json:"package"`
 	Reason  string `json:"reason"`
 	Source  string `json:"source"`
+	// Only says how GODEBUG=fips140=only treats the uses differently, for
+	// the differential test. Empty means it agrees.
+	Only string `json:"only,omitempty"`
 
 	// fn, if set, limits the rule to functions whose name it accepts.
 	fn func(name string) bool
@@ -87,6 +92,12 @@ func (r Rule) forwardsFn(fn string) bool {
 		}
 		return fn == f || strings.HasPrefix(fn, f+".func")
 	})
+}
+
+// Covers reports whether the rule applies to module version v. An empty v,
+// when the target's module isn't known, gets every rule.
+func (r Rule) Covers(v string) bool {
+	return v == "" || slices.Contains(r.Modules, v)
 }
 
 // matches reports whether the rule covers pkg. A rule ending in "/" covers
@@ -205,9 +216,91 @@ var rules = []Rule{
 	},
 }
 
-// Rules returns the rules in the order they're checked.
+const (
+	table8   = sp5581 + " Table 8"
+	sec27    = sp5581 + " §2.7"
+	ciphers  = "https://github.com/golang/go/blob/go1.27.5/src/crypto/cipher"
+	only1000 = "fips140=only accepts any iteration count. The Security Policy requires at least 1,000."
+)
+
+// v126 covers v1.26.0 only. Security Policy 5247 (v1.0.0 and v1.0.1) has
+// the same Table 8, but its §2.7 has none of 5581's numeric PBKDF2 rules.
+var v126 = []string{"v1.26.0"}
+
+func notAllowed(id, reason, source string) Rule {
+	return Rule{ID: id, Class: ClassNotAllowed, Modules: allModules, Reason: reason, Source: source}
+}
+
+func unknown(id, reason, source string) Rule {
+	return Rule{ID: id, Class: ClassUnknown, Modules: allModules, Reason: reason, Source: source}
+}
+
+// useRules classify how module functions are called, rather than which
+// functions are called. The analyzer finds the uses, and RuleByID looks
+// them up. RuleFor never matches them.
+var useRules = []Rule{
+	{
+		ID: "gcm-nonce", Class: ClassNotAllowed, Modules: allModules,
+		Reason: "AES-GCM encryption with nonces the caller chooses isn't allowed. Use cipher.NewGCMWithRandomNonce, which generates them.",
+		Source: table8,
+		Only:   "fips140=only rejects these constructors even when the AEAD only decrypts, which the Security Policy allows.",
+	},
+	unknown("gcm-unknown", "The AEAD has caller-chosen nonces, which aren't allowed for encryption. fipsy can't tell whether it only decrypts, because it leaves the function or is used other than by Seal and Open.", table8),
+	{
+		ID: "cfb", Class: ClassOutsideModule, Modules: allModules,
+		Reason: "CFB mode isn't an approved mode of the module. crypto/cipher implements it outside the module.",
+		Source: cert5581,
+	},
+	{
+		ID: "ofb", Class: ClassOutsideModule, Modules: allModules,
+		Reason: "OFB mode isn't an approved mode of the module. crypto/cipher implements it outside the module.",
+		Source: cert5581,
+	},
+	{
+		ID: "mode-non-aes", Class: ClassOutsideModule, Modules: allModules,
+		Reason: "The block isn't AES, so crypto/cipher runs the mode outside the module. The module provides CBC, CTR, and GCM only over AES.",
+		Source: ciphers,
+	},
+	unknown("block-unknown", "fipsy can't tell whether the cipher.Block is AES from crypto/aes.NewCipher. Over another block, the mode runs outside the module, and Encrypt and Decrypt on an AES block are ECB.", table8),
+	notAllowed("ecb", "Calling Encrypt or Decrypt on an AES block directly is ECB, which isn't allowed for encryption or decryption.", table8),
+	notAllowed("hmac-key", "HMAC keys shorter than 112 bits (14 bytes) aren't allowed.", table8),
+	notAllowed("hmac-hash", "HMAC with a hash other than SHA-2 or SHA-3 isn't allowed.", table8),
+	unknown("hmac-unknown", "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3).", table8),
+	notAllowed("hkdf-secret", "HKDF secrets shorter than 112 bits (14 bytes) aren't allowed.", table8),
+	notAllowed("hkdf-hash", "HKDF with a hash other than SHA-2 or SHA-3 isn't allowed.", table8),
+	unknown("hkdf-unknown", "A value that decides whether this HKDF is allowed isn't known statically: the secret length (at least 14 bytes) or the hash (SHA-2 or SHA-3).", table8),
+	notAllowed("pbkdf2-salt", "PBKDF2 salts shorter than 128 bits (16 bytes) aren't allowed.", table8),
+	notAllowed("pbkdf2-hash", "PBKDF2 with a hash other than SHA-2 or SHA-3 isn't allowed.", table8),
+	{
+		ID: "pbkdf2-key", Class: ClassNotAllowed, Modules: v126,
+		Reason: "PBKDF2 derived keys shorter than 112 bits (14 bytes) aren't allowed.",
+		Source: sec27,
+		Only:   "fips140=only rejects keys under 14 bytes with every module version. Only Security Policy 5581 requires it.",
+	},
+	{
+		ID: "pbkdf2-iterations", Class: ClassNotAllowed, Modules: v126,
+		Reason: "PBKDF2 with fewer than 1,000 iterations isn't allowed.",
+		Source: sec27,
+		Only:   only1000,
+	},
+	unknown("pbkdf2-unknown", "A value that decides whether this PBKDF2 is allowed isn't known statically: the salt length (at least 16 bytes), the iteration count (at least 1,000), the key length (at least 14 bytes), or the hash (SHA-2 or SHA-3).", table8),
+}
+
+// RuleByID returns the rule with the given ID, from the rules RuleFor
+// checks and the use rules.
+func RuleByID(id string) (Rule, bool) {
+	for _, r := range slices.Concat(rules, useRules) {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Rule{}, false
+}
+
+// Rules returns every rule: those RuleFor checks, in order, then the use
+// rules.
 func Rules() []Rule {
-	return slices.Clone(rules)
+	return slices.Concat(rules, useRules)
 }
 
 func withFn(r Rule, fn func(string) bool) Rule {
@@ -303,6 +396,111 @@ func RegisterHashRule() Rule {
 }
 
 func ruleByID(id string) Rule {
-	i := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == id })
-	return rules[i]
+	r, _ := RuleByID(id)
+	return r
+}
+
+// Covering returns the params whose rules cover module version v.
+func (c ParamCheck) Covering(v string) []Param {
+	return slices.DeleteFunc(slices.Clone(c.Params), func(p Param) bool {
+		r, _ := RuleByID(p.Rule)
+		return !r.Covers(v)
+	})
+}
+
+// Kinds of a deciding parameter.
+const (
+	ParamHash  = "hash"  // a hash constructor, such as sha256.New
+	ParamBytes = "bytes" // a byte slice whose length decides
+	ParamInt   = "int"   // an integer value
+)
+
+// Param is an argument of a module function that decides whether a call is
+// allowed (Security Policy Table 8 and §2.7).
+type Param struct {
+	// Index is the argument's position.
+	Index int
+	Name  string
+	Kind  string
+	// Min is the smallest allowed length in bytes or value. Hashes have
+	// none.
+	Min int
+	// Rule is the rule ID for a value below Min or a hash that isn't
+	// approved.
+	Rule string
+}
+
+// ParamCheck lists the deciding parameters of a function.
+type ParamCheck struct {
+	// Function is the full name, such as "crypto/hmac.New".
+	Function string
+	Params   []Param
+	// Unknown is the rule ID for a deciding value fipsy can't resolve.
+	Unknown string
+	// Forwards is set for golang.org/x/crypto functions that forward to the
+	// standard library. They're checked only when RuleFor doesn't report
+	// them, at versions that forward.
+	Forwards bool
+}
+
+// paramChecks are the HMAC, HKDF, and PBKDF2 functions with argument rules.
+// 112 bits is 14 bytes, and 128 bits is 16.
+var paramChecks = []ParamCheck{
+	{Function: "crypto/hmac.New", Unknown: "hmac-unknown", Params: []Param{
+		{Index: 0, Name: "hash", Kind: ParamHash, Rule: "hmac-hash"},
+		{Index: 1, Name: "key", Kind: ParamBytes, Min: 14, Rule: "hmac-key"},
+	}},
+	{Function: "crypto/hkdf.Key", Unknown: "hkdf-unknown", Params: []Param{
+		{Index: 0, Name: "hash", Kind: ParamHash, Rule: "hkdf-hash"},
+		{Index: 1, Name: "secret", Kind: ParamBytes, Min: 14, Rule: "hkdf-secret"},
+	}},
+	{Function: "crypto/hkdf.Extract", Unknown: "hkdf-unknown", Params: []Param{
+		{Index: 0, Name: "hash", Kind: ParamHash, Rule: "hkdf-hash"},
+		{Index: 1, Name: "secret", Kind: ParamBytes, Min: 14, Rule: "hkdf-secret"},
+	}},
+	{Function: "crypto/hkdf.Expand", Unknown: "hkdf-unknown", Params: []Param{
+		{Index: 0, Name: "hash", Kind: ParamHash, Rule: "hkdf-hash"},
+		{Index: 1, Name: "pseudorandom key", Kind: ParamBytes, Min: 14, Rule: "hkdf-secret"},
+	}},
+	{Function: "crypto/pbkdf2.Key", Unknown: "pbkdf2-unknown", Params: []Param{
+		{Index: 0, Name: "hash", Kind: ParamHash, Rule: "pbkdf2-hash"},
+		{Index: 2, Name: "salt", Kind: ParamBytes, Min: 16, Rule: "pbkdf2-salt"},
+		{Index: 3, Name: "iterations", Kind: ParamInt, Min: 1000, Rule: "pbkdf2-iterations"},
+		{Index: 4, Name: "key length", Kind: ParamInt, Min: 14, Rule: "pbkdf2-key"},
+	}},
+	{Function: "golang.org/x/crypto/hkdf.Extract", Unknown: "hkdf-unknown", Forwards: true, Params: []Param{
+		{Index: 0, Name: "hash", Kind: ParamHash, Rule: "hkdf-hash"},
+		{Index: 1, Name: "secret", Kind: ParamBytes, Min: 14, Rule: "hkdf-secret"},
+	}},
+	{Function: "golang.org/x/crypto/pbkdf2.Key", Unknown: "pbkdf2-unknown", Forwards: true, Params: []Param{
+		{Index: 1, Name: "salt", Kind: ParamBytes, Min: 16, Rule: "pbkdf2-salt"},
+		{Index: 2, Name: "iterations", Kind: ParamInt, Min: 1000, Rule: "pbkdf2-iterations"},
+		{Index: 3, Name: "key length", Kind: ParamInt, Min: 14, Rule: "pbkdf2-key"},
+		{Index: 4, Name: "hash", Kind: ParamHash, Rule: "pbkdf2-hash"},
+	}},
+}
+
+// ParamCheckFor returns the argument rules for a function, by full name.
+func ParamCheckFor(function string) (ParamCheck, bool) {
+	i := slices.IndexFunc(paramChecks, func(c ParamCheck) bool { return c.Function == function })
+	if i < 0 {
+		return ParamCheck{}, false
+	}
+	return paramChecks[i], true
+}
+
+// approvedHashFuncs are hash constructors of SHA-2 and SHA-3, the hashes
+// fips140only.ApprovedHash accepts. golang.org/x/crypto/sha3 forwards to
+// crypto/sha3 at the versions where RuleFor doesn't report it.
+var approvedHashFuncs = []string{
+	"crypto/sha256.New", "crypto/sha256.New224",
+	"crypto/sha512.New", "crypto/sha512.New384", "crypto/sha512.New512_224", "crypto/sha512.New512_256",
+	"crypto/sha3.New224", "crypto/sha3.New256", "crypto/sha3.New384", "crypto/sha3.New512",
+	"golang.org/x/crypto/sha3.New224", "golang.org/x/crypto/sha3.New256", "golang.org/x/crypto/sha3.New384", "golang.org/x/crypto/sha3.New512",
+}
+
+// ApprovedHashFunc reports whether function, by full name, constructs an
+// approved hash.
+func ApprovedHashFunc(function string) bool {
+	return slices.Contains(approvedHashFuncs, function)
 }
