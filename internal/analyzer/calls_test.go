@@ -24,6 +24,14 @@ var callFixtures = []struct {
 	{name: "RSA, ECDSA, Ed25519, and ECDH", pkg: "pubkey", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkey": false}}},
 	{name: "random sources with cryptocustomrand=1", pkg: "pubkeyrand", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkeyrand": true}}},
 	{name: "random sources in no scanned program", pkg: "randunknown"},
+	{
+		name: "SHA-3 with an old x/crypto/sha3 in the build", pkg: "pubkeysha3",
+		cfg: analyzer.Config{
+			Deps:       map[string]string{"golang.org/x/crypto": "v0.43.0"},
+			Packages:   map[string]bool{"golang.org/x/crypto/sha3": true},
+			CustomRand: map[string]bool{"pubkeysha3": false},
+		},
+	},
 }
 
 func TestAnalyzer_calls(t *testing.T) {

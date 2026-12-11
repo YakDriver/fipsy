@@ -30,7 +30,8 @@ func approved(digest, msg []byte) {
 	rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest, &rsa.PSSOptions{SaltLength: 32})
 	opts := &rsa.PSSOptions{SaltLength: 48, Hash: crypto.SHA384}
 	rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest, opts)
-	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA512, digest, msg, nil)
+	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA512, digest, msg, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA512, digest, msg, &rsa.PSSOptions{SaltLength: 64})
 	rsa.EncryptOAEP(sha256.New(), rand.Reader, &priv.PublicKey, msg, nil)
 	h := crypto.SHA256.New()
 	rsa.DecryptOAEP(h, nil, priv, msg, nil)
@@ -40,6 +41,8 @@ func approved(digest, msg []byte) {
 	priv.Decrypt(nil, msg, &rsa.OAEPOptions{Hash: crypto.SHA256})
 	pub := priv.Public().(*rsa.PublicKey)
 	rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, msg)
+	exprPub := (*rsa.PrivateKey).Public(priv).(*rsa.PublicKey)
+	rsa.VerifyPKCS1v15(exprPub, crypto.SHA256, digest, msg)
 
 	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	ecdsa.SignASN1(rand.Reader, ek, digest)
@@ -119,7 +122,7 @@ func unknown(key *rsa.PrivateKey, der []byte, n int, h crypto.Hash, opts crypto.
 	pssOpts := &rsa.PSSOptions{}
 	pssOpts.Hash = crypto.SHA1
 	rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest, pssOpts) // want `with opts: pssOpts \(unknown\)`
-	rsa.VerifyPSS(&priv.PublicKey, h, digest, msg, nil)            // want `crypto/rsa.VerifyPSS with hash: h \(unknown\)`
+	rsa.VerifyPSS(&priv.PublicKey, h, digest, msg, nil)            // want `crypto/rsa.VerifyPSS with hash: h, salt length: automatic \(unknown\)`
 	rsa.EncryptOAEP(crypto.SHA256.New(), rand.Reader, &priv.PublicKey, msg, nil)
 	// A hash another rule reports isn't reported again.
 	rsa.DecryptOAEP(h.New(), nil, priv, msg, nil) // want `\(crypto.Hash\).New with h \(unknown\)`
@@ -140,4 +143,43 @@ func unknown(key *rsa.PrivateKey, der []byte, n int, h crypto.Hash, opts crypto.
 	ed25519.VerifyWithOptions(nil, msg, digest, &ed25519.Options{Hash: h, Context: "c"}) // want `with hash: h \(unknown\)`
 
 	ecdh.X25519().GenerateKey(nil) // want `crypto/ecdh.X25519 \(outside-module\)`
+
+	// Verification takes an automatic salt length from the signature.
+	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, msg, nil)                      // want `crypto/rsa.VerifyPSS with salt length: automatic \(unknown\)`
+	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, msg, &rsa.PSSOptions{Hash: h}) // want `with salt length: automatic \(unknown\)`
 }
+
+// A generated key that may have changed since has an unknown size.
+func changedKeys(loaded *rsa.PrivateKey, digest []byte) {
+	written, _ := rsa.GenerateKey(rand.Reader, 2048)
+	written.PublicKey = loaded.PublicKey
+	rsa.SignPKCS1v15(nil, written, crypto.SHA256, digest) // want `crypto/rsa.SignPKCS1v15 with key: written \(unknown\)`
+
+	replaced, _ := rsa.GenerateKey(rand.Reader, 2048)
+	*replaced = *loaded
+	rsa.SignPKCS1v15(nil, replaced, crypto.SHA256, digest) // want `with key: replaced \(unknown\)`
+
+	aliased, _ := rsa.GenerateKey(rand.Reader, 2048)
+	alias := aliased
+	alias.N = loaded.N
+	rsa.SignPKCS1v15(nil, aliased, crypto.SHA256, digest) // want `with key: aliased \(unknown\)`
+
+	field, _ := rsa.GenerateKey(rand.Reader, 2048)
+	pub := &field.PublicKey
+	pub.E = 3
+	rsa.VerifyPKCS1v15(&field.PublicKey, crypto.SHA256, digest, nil) // want `crypto/rsa.VerifyPKCS1v15 with key: &field.PublicKey \(unknown\)`
+
+	passed, _ := rsa.GenerateKey(rand.Reader, 2048)
+	change(passed)
+	rsa.SignPKCS1v15(nil, passed, crypto.SHA256, digest) // want `with key: passed \(unknown\)`
+
+	// Cryptography functions, methods, copies, and returns keep the key.
+	kept, _ := rsa.GenerateKey(rand.Reader, 2048)
+	kept.Precompute()
+	copied := kept
+	_, _ = x509.MarshalPKCS8PrivateKey(copied)
+	rsa.SignPKCS1v15(nil, kept, crypto.SHA256, digest)
+	rsa.SignPKCS1v15(nil, copied, crypto.SHA256, digest)
+}
+
+func change(k *rsa.PrivateKey) { k.E = 3 }
