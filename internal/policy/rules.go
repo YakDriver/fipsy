@@ -21,6 +21,9 @@ const (
 // Security Policy forbids.
 const ClassNotAllowed = "not-allowed"
 
+// Classes lists the classes of a use.
+var Classes = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown}
+
 // DefaultFailOn lists the classes that fail a scan by default.
 var DefaultFailOn = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown}
 
