@@ -151,7 +151,7 @@ func CheckBuild(s Settings) Build {
 			"FIPS 140-3 mode is off by default: DefaultGODEBUG has fips140=%s.", mode)
 	}
 
-	if v, ok := godebug(s.DefaultGODEBUG, "cryptocustomrand"); ok && v == "1" {
+	if CustomRand(s.DefaultGODEBUG) {
 		add("custom-rand", LevelWarn, goDebugDoc,
 			"DefaultGODEBUG has cryptocustomrand=1, so crypto APIs use a caller's random io.Reader instead of ignoring it. Rules about non-approved random sources then apply.")
 	}
@@ -175,6 +175,13 @@ func CheckBuild(s Settings) Build {
 		}
 	}
 	return b
+}
+
+// CustomRand reports whether a DefaultGODEBUG has cryptocustomrand=1, so
+// crypto APIs use a caller's random io.Reader instead of ignoring it.
+func CustomRand(defaultGODEBUG string) bool {
+	v, ok := godebug(defaultGODEBUG, "cryptocustomrand")
+	return ok && v == "1"
 }
 
 // godebug returns the value of key in a comma-separated GODEBUG list.

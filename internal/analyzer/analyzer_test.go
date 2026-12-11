@@ -16,7 +16,7 @@ var fixtures = []struct {
 	pkg  string
 	cfg  analyzer.Config
 }{
-	{name: "standard library", pkg: "stdlib"},
+	{name: "standard library", pkg: "stdlib", cfg: analyzer.Config{CustomRand: map[string]bool{"stdlib": false}}},
 	{name: "x/crypto and third-party modules", pkg: "xcrypto", cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}},
 	{name: "x/crypto that forwards", pkg: "forwards", cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}},
 	{name: "x/crypto at an unknown version", pkg: "noforwards"},

@@ -87,7 +87,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pkgs, deps, paths, err := buildPackages(*dir, env, patterns, *includeTests)
+	pkgs, cfg, err := buildPackages(*dir, env, patterns, *includeTests)
 	if err != nil {
 		return err
 	}
@@ -146,7 +146,8 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
-	if r.Uses, err = sourceUses(*dir, env, patterns, deps, paths, moduleVersion(base.Module), *includeTests); err != nil {
+	cfg.Module = moduleVersion(base.Module)
+	if r.Uses, err = sourceUses(*dir, env, patterns, cfg); err != nil {
 		return err
 	}
 	for i := range r.Uses {
@@ -352,6 +353,7 @@ type listedPackage struct {
 	DepOnly        bool
 	GoFiles        []string
 	CgoFiles       []string
+	Imports        []string
 	DefaultGODEBUG string
 	Module         *listedModule
 	Error          *listError
@@ -374,7 +376,7 @@ type listError struct {
 // test packages too when test is set. A package that fails to load is an
 // error.
 func goList(dir string, env goEnvOverrides, patterns []string, test bool) ([]listedPackage, error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,GoFiles,CgoFiles,DefaultGODEBUG,Module,Error,DepsErrors"}
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}
@@ -402,15 +404,17 @@ func goList(dir string, env goEnvOverrides, patterns []string, test bool) ([]lis
 }
 
 // buildPackages lists what scan needs from go list: the main packages
-// matching patterns, the version of every module that provides a package,
-// and the set of package paths. Versions are as policy.RuleFor wants: the
-// replacement's version for a replacement with the same path, or
-// "=> path version" for any other replacement. With includeTests, versions
-// and paths include test dependencies.
-func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTests bool) (mains []listedPackage, deps map[string]string, paths map[string]bool, err error) {
+// matching patterns, and the analyzer's view of the build. That's the
+// version of every module that provides a package, the set of package
+// paths, and whether each package is in a program with cryptocustomrand=1.
+// Versions are as policy.RuleFor wants: the replacement's version for a
+// replacement with the same path, or "=> path version" for any other
+// replacement. With includeTests, the view includes test binaries and their
+// dependencies.
+func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTests bool) (mains []listedPackage, cfg analyzer.Config, err error) {
 	pkgs, err := goList(dir, env, patterns, false)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, cfg, err
 	}
 	// Mains come from this listing: with -test, generated test mains are
 	// named main too, and only their import paths tell them apart.
@@ -421,10 +425,10 @@ func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTes
 	}
 	if includeTests {
 		if pkgs, err = goList(dir, env, patterns, true); err != nil {
-			return nil, nil, nil, err
+			return nil, cfg, err
 		}
 	}
-	deps, paths = map[string]string{}, map[string]bool{}
+	deps, paths := map[string]string{}, map[string]bool{}
 	for _, p := range pkgs {
 		// A test variant is "path [path.test]".
 		path, _, _ := strings.Cut(p.ImportPath, " ")
@@ -442,21 +446,62 @@ func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTes
 			deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
 		}
 	}
-	return mains, deps, paths, nil
+	cfg = analyzer.Config{Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs)}
+	return mains, cfg, nil
 }
 
-// sourceUses runs the analyzer on the packages matching patterns and returns
-// their uses, sorted by position. A package that doesn't load or type-check
-// is an error, because the analyzer would skip it and the report would look
-// clean.
-// module is the target's module version, or empty when GOFIPS140 names none.
-func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[string]string, paths map[string]bool, module string, includeTests bool) ([]policy.Use, error) {
+// customRand maps each package that a program in pkgs links to whether one
+// of those programs has cryptocustomrand=1. A program is a main package,
+// including a test binary in a -test listing, and it links what it imports,
+// directly or not. Keys are package paths without a test variant's suffix.
+func customRand(pkgs []listedPackage) map[string]bool {
+	byID := map[string]listedPackage{}
+	var customMains, otherMains []string
+	for _, p := range pkgs {
+		byID[p.ImportPath] = p
+		switch {
+		case p.Name != "main":
+		case policy.CustomRand(p.DefaultGODEBUG):
+			customMains = append(customMains, p.ImportPath)
+		default:
+			otherMains = append(otherMains, p.ImportPath)
+		}
+	}
+	m := map[string]bool{}
+	mark := func(roots []string, custom bool) {
+		seen := map[string]bool{}
+		for queue := roots; len(queue) > 0; {
+			id := queue[0]
+			queue = queue[1:]
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			path, _, _ := strings.Cut(id, " ")
+			if _, ok := m[path]; !ok {
+				m[path] = custom
+			}
+			queue = append(queue, byID[id].Imports...)
+		}
+	}
+	// Programs with cryptocustomrand=1 first, so a package in both kinds
+	// keeps true.
+	mark(customMains, true)
+	mark(otherMains, false)
+	return m
+}
+
+// sourceUses runs the analyzer, with acfg, on the packages matching patterns
+// and returns their uses, sorted by position. A package that doesn't load or
+// type-check is an error, because the analyzer would skip it and the report
+// would look clean.
+func sourceUses(dir string, env goEnvOverrides, patterns []string, acfg analyzer.Config) ([]policy.Use, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
 		Dir:   dir,
 		Env:   env.environ(),
-		Tests: includeTests,
+		Tests: acfg.IncludeTests,
 	}
 	// go/packages runs one go list in GOPATH mode, which rejects -modfile in
 	// GOFLAGS, so pass -modfile as a build flag instead. go env GOFLAGS
@@ -496,7 +541,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[stri
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
-	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(analyzer.Config{Deps: deps, Packages: paths, Module: module, IncludeTests: includeTests})}, pkgs, nil)
+	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, pkgs, nil)
 	if err != nil {
 		return nil, err
 	}

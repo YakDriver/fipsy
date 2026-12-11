@@ -3,6 +3,7 @@
 package noforwards
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/hkdf"
@@ -16,4 +17,6 @@ func unknownVersion(key []byte) {
 	sha3.New256()                              // want `sha3.New256 \(outside-module\)`
 	sha3.NewCShake128(nil, nil)                // want `sha3.NewCShake128 \(outside-module\)`
 	ed25519.Sign()                             // want `x/crypto/ed25519.Sign \(outside-module\): Ed25519 implemented outside the module`
+	// Reported once, as outside the module, whatever its random source.
+	ed25519.GenerateKey(bytes.NewReader(key)) // want `x/crypto/ed25519.GenerateKey \(outside-module\)`
 }

@@ -31,15 +31,26 @@ type locals struct {
 	// escapes is set when the variable is used other than as the receiver
 	// of a method call, such as passed to a function or returned.
 	escapes map[*types.Var]bool
+	// reads counts the variable's uses other than assignments to it.
+	reads map[*types.Var]int
+	// uses holds every identifier that uses the variable, including
+	// assignments to it.
+	uses map[*types.Var][]inspector.Cursor
 }
 
 func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
-	l := &locals{assigns: map[*types.Var][]ast.Expr{}, methods: map[*types.Var][]string{}, escapes: map[*types.Var]bool{}}
+	l := &locals{
+		assigns: map[*types.Var][]ast.Expr{}, methods: map[*types.Var][]string{},
+		escapes: map[*types.Var]bool{}, reads: map[*types.Var]int{}, uses: map[*types.Var][]inspector.Cursor{},
+	}
 	for c := range in.Root().Preorder((*ast.Ident)(nil)) {
 		id := c.Node().(*ast.Ident)
 		v := localVar(pass, id)
 		if v == nil {
 			continue
+		}
+		if _, ok := pass.TypesInfo.Uses[id]; ok {
+			l.uses[v] = append(l.uses[v], c)
 		}
 		// Parentheses don't change a write: (n) = 1, (n)++, and &(n).
 		var n ast.Node = id
@@ -83,6 +94,7 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 		case *ast.SelectorExpr:
 			if call, ok := pc.Parent().Node().(*ast.CallExpr); ok && p.X == n && call.Fun == p {
 				l.methods[v] = append(l.methods[v], p.Sel.Name)
+				l.reads[v]++
 				continue
 			}
 		}
@@ -92,6 +104,7 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 			continue
 		}
 		l.escapes[v] = true
+		l.reads[v]++
 	}
 	return l
 }
@@ -153,12 +166,7 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) {
 		call = callCursor.Node().(*ast.CallExpr)
 		pos = funPos(call)
 	}
-	arg := func(i int) ast.Expr {
-		if call != nil && i < len(call.Args) {
-			return call.Args[i]
-		}
-		return nil
-	}
+	recv, arg := k.operands(c, id, call)
 	switch name := fn.FullName(); name {
 	case "crypto/cipher.NewCFBEncrypter":
 		k.add(pos, fn, "", "encrypt", k.rule("cfb"))
@@ -174,17 +182,50 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) {
 		k.block(pos, fn, arg(0), "")
 		k.gcm(callCursor, call, pos, fn)
 	case "(crypto/cipher.Block).Encrypt", "(crypto/cipher.Block).Decrypt":
-		k.blockMethod(c, id, fn, pos, arg)
+		k.ecb(pos, fn, recv, blockDirection(fn))
 	default:
 		if check, ok := policy.ParamCheckFor(name); ok {
 			k.params(pos, fn, call, check)
 			return
 		}
+		if k.publicKey(pos, fn, recv, arg) {
+			return
+		}
 		// An interface the program declares can hold an AES block too,
 		// such as interface{ Encrypt(dst, src []byte) }.
 		if isBlockMethod(fn) {
-			k.blockMethod(c, id, fn, pos, arg)
+			k.ecb(pos, fn, recv, blockDirection(fn))
 		}
+	}
+}
+
+// operands returns the receiver and arguments of the use of fn at the
+// identifier id at cursor c. For a method expression, such as
+// cipher.Block.Encrypt(b, dst, src), the receiver is the first argument. A
+// function value has no arguments: arg returns nil, as it does past the
+// last argument.
+func (k *checker) operands(c inspector.Cursor, id *ast.Ident, call *ast.CallExpr) (recv ast.Expr, arg func(int) ast.Expr) {
+	var args []ast.Expr
+	if call != nil {
+		args = call.Args
+	}
+	if sel, ok := c.Parent().Node().(*ast.SelectorExpr); ok && sel.Sel == id {
+		if s, ok := k.pass.TypesInfo.Selections[sel]; ok {
+			switch s.Kind() {
+			case types.MethodVal:
+				recv = sel.X
+			case types.MethodExpr:
+				if len(args) > 0 {
+					recv, args = args[0], args[1:]
+				}
+			}
+		}
+	}
+	return recv, func(i int) ast.Expr {
+		if i < len(args) {
+			return args[i]
+		}
+		return nil
 	}
 }
 
@@ -200,23 +241,11 @@ func isBlockMethod(fn *types.Func) bool {
 		types.Identical(sig.Params().At(0).Type(), bytes) && types.Identical(sig.Params().At(1).Type(), bytes)
 }
 
-// blockMethod checks Encrypt or Decrypt on a block: ECB on an AES block.
-func (k *checker) blockMethod(c inspector.Cursor, id *ast.Ident, fn *types.Func, pos token.Pos, arg func(int) ast.Expr) {
-	direction := "encrypt"
+func blockDirection(fn *types.Func) string {
 	if fn.Name() == "Decrypt" {
-		direction = "decrypt"
+		return "decrypt"
 	}
-	// The receiver: x in x.Encrypt, or the first argument of the method
-	// expression cipher.Block.Encrypt(x, ...).
-	var b ast.Expr
-	if sel, ok := c.Parent().Node().(*ast.SelectorExpr); ok && sel.Sel == id {
-		if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodVal {
-			b = sel.X
-		} else {
-			b = arg(0)
-		}
-	}
-	k.ecb(pos, fn, b, direction)
+	return "encrypt"
 }
 
 // valueArg describes the arguments of a function value.
@@ -572,6 +601,788 @@ func (k *checker) intValue(e ast.Expr, depth int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// argFindings collects what a call's deciding arguments show: values that
+// aren't allowed, each under its rule, and values fipsy can't resolve, under
+// the unknown rule for that kind of value.
+type argFindings struct {
+	bad, unknown []argFinding
+}
+
+type argFinding struct{ rule, arg string }
+
+func (a *argFindings) notAllowed(rule, arg string) {
+	a.bad = append(a.bad, argFinding{rule, arg})
+}
+
+func (a *argFindings) notKnown(rule, arg string) {
+	a.unknown = append(a.unknown, argFinding{rule, arg})
+}
+
+// report adds a use for each value that isn't allowed. When there are none,
+// it adds one use for each unknown rule, with that rule's values together.
+func (k *checker) report(pos token.Pos, fn *types.Func, a argFindings) {
+	for _, f := range a.bad {
+		k.add(pos, fn, f.arg, "", k.rule(f.rule))
+	}
+	if len(a.bad) > 0 {
+		return
+	}
+	var rules []string
+	args := map[string][]string{}
+	for _, f := range a.unknown {
+		if !slices.Contains(rules, f.rule) {
+			rules = append(rules, f.rule)
+		}
+		if !slices.Contains(args[f.rule], f.arg) {
+			args[f.rule] = append(args[f.rule], f.arg)
+		}
+	}
+	for _, r := range rules {
+		k.add(pos, fn, strings.Join(args[r], ", "), "", k.rule(r))
+	}
+}
+
+// publicKey checks the deciding arguments of RSA, ECDSA, Ed25519, and ECDH
+// functions (Security Policy Table 8), and reports whether fn is one. recv
+// and arg are as from operands.
+//
+// ECDSA's SignASN1, Sign, and VerifyASN1 take a digest without naming its
+// hash, so only the random source decides. The hash that made the digest
+// is a use of its own.
+func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg func(int) ast.Expr) bool {
+	var a argFindings
+	switch fn.FullName() {
+	case "crypto/rsa.GenerateKey":
+		k.reader(&a, arg(0), false, false)
+		k.rsaBits(&a, arg(1))
+	case "crypto/rsa.GenerateMultiPrimeKey":
+		k.reader(&a, arg(0), false, false)
+		if k.rsaPrimes(&a, arg(1)) {
+			k.rsaBits(&a, arg(2))
+		}
+	case "crypto/rsa.SignPKCS1v15":
+		// The random source is ignored.
+		k.rsaKey(&a, arg(1))
+		k.cryptoHash(&a, arg(2), "hash", "rsa-hash", "rsa-unknown", false)
+	case "crypto/rsa.VerifyPKCS1v15":
+		k.rsaKey(&a, arg(0))
+		k.cryptoHash(&a, arg(1), "hash", "rsa-hash", "rsa-unknown", false)
+	case "crypto/rsa.SignPSS":
+		// PSS uses the caller's random source whatever cryptocustomrand is.
+		k.reader(&a, arg(0), true, false)
+		k.rsaKey(&a, arg(1))
+		k.pss(&a, arg(2), arg(4), pssSign)
+	case "crypto/rsa.VerifyPSS":
+		k.rsaKey(&a, arg(0))
+		k.pss(&a, arg(1), arg(4), pssVerify)
+	case "crypto/rsa.EncryptOAEP":
+		k.hashValue(&a, arg(0))
+		k.reader(&a, arg(1), true, false)
+		k.rsaKey(&a, arg(2))
+	case "crypto/rsa.EncryptOAEPWithOptions":
+		k.reader(&a, arg(0), true, false)
+		k.rsaKey(&a, arg(1))
+		k.oaep(&a, arg(3))
+	case "crypto/rsa.DecryptOAEP":
+		k.hashValue(&a, arg(0))
+		k.rsaKey(&a, arg(2))
+	case "crypto/rsa.EncryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15SessionKey":
+		a.notAllowed("rsa-pkcs1v15-encryption", "")
+	case "(*crypto/rsa.PrivateKey).Sign":
+		k.rsaKey(&a, recv)
+		k.rsaSignerOpts(&a, arg(0), arg(2))
+	case "(*crypto/rsa.PrivateKey).Decrypt":
+		k.rsaKey(&a, recv)
+		k.rsaDecrypterOpts(&a, arg(2))
+	case "crypto/ecdsa.GenerateKey":
+		k.reader(&a, arg(1), false, false)
+	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
+		k.reader(&a, arg(0), false, false)
+	case "(*crypto/ecdsa.PrivateKey).Sign":
+		// A nil random source makes a deterministic signature.
+		k.reader(&a, arg(0), false, true)
+		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
+	case "crypto/ed25519.GenerateKey":
+		// Ed25519 uses the caller's random source whatever cryptocustomrand
+		// is. nil means crypto/rand.Reader.
+		k.reader(&a, arg(0), true, true)
+	case "golang.org/x/crypto/ed25519.GenerateKey":
+		if _, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); ok {
+			return true // Not forwarding at this version, so it's reported already.
+		}
+		k.reader(&a, arg(0), true, true)
+	case "(crypto/ed25519.PrivateKey).Sign":
+		k.ed25519Opts(&a, arg(2))
+	case "crypto/ed25519.VerifyWithOptions":
+		k.ed25519Opts(&a, arg(3))
+	case "(crypto/ecdh.Curve).GenerateKey":
+		if k.reportedCall(recv, 0) {
+			return true // A curve outside the module, such as X25519.
+		}
+		k.reader(&a, arg(0), false, false)
+	default:
+		return false
+	}
+	k.report(pos, fn, a)
+	return true
+}
+
+// mayBeNil reports whether the random source e may be nil at run time: nil,
+// an interface value fipsy can't follow, or a function value's argument.
+func (k *checker) mayBeNil(e ast.Expr) bool {
+	if e == nil {
+		return true
+	}
+	kind := k.readerKind(e, 0)
+	return kind == readerNil || kind == readerUnknown
+}
+
+// Kinds of a random source.
+const (
+	readerDefault = iota // crypto/rand.Reader
+	readerNil
+	// readerOther is a value of a concrete type, which can't be
+	// crypto/rand.Reader: its type is internal to the standard library.
+	readerOther
+	readerUnknown
+)
+
+// reader checks a random source. Unless always is set, Go uses it only
+// with cryptocustomrand=1, and ignores it otherwise. nilOK accepts nil,
+// which some functions treat as crypto/rand.Reader or as deterministic.
+func (k *checker) reader(a *argFindings, e ast.Expr, always, nilOK bool) {
+	custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]
+	if !always && known && !custom {
+		return
+	}
+	if e == nil {
+		a.notKnown("rand-unknown", valueArg)
+		return
+	}
+	desc := "random: " + types.ExprString(e)
+	switch kind := k.readerKind(e, 0); {
+	case kind == readerDefault, kind == readerNil && nilOK:
+	case kind == readerUnknown, !always && !known:
+		a.notKnown("rand-unknown", desc)
+	default:
+		a.notAllowed("rand-custom", desc)
+	}
+}
+
+func (k *checker) readerKind(e ast.Expr, depth int) int {
+	if depth > maxDepth {
+		return readerUnknown
+	}
+	e = ast.Unparen(e)
+	tv := k.pass.TypesInfo.Types[e]
+	if tv.IsNil() {
+		return readerNil
+	}
+	var id *ast.Ident
+	switch x := e.(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+	}
+	if id != nil {
+		if v, ok := k.pass.TypesInfo.Uses[id].(*types.Var); ok && v.Pkg() != nil &&
+			v.Pkg().Path() == "crypto/rand" && v.Name() == "Reader" && v.Parent() == v.Pkg().Scope() {
+			return readerDefault
+		}
+		if v := localVar(k.pass, id); v != nil && id == e {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.readerKind(rhs, depth+1)
+			}
+		}
+	}
+	// A call with several results, followed from r, err := f(), has a
+	// tuple type, and the reader is the first.
+	t := tv.Type
+	if tuple, ok := t.(*types.Tuple); ok && tuple.Len() > 0 {
+		t = tuple.At(0).Type()
+	}
+	if t != nil && !types.IsInterface(t) {
+		return readerOther
+	}
+	return readerUnknown
+}
+
+// rsaBits checks the size of an RSA key to generate.
+func (k *checker) rsaBits(a *argFindings, e ast.Expr) {
+	if e == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	switch n, ok := k.intValue(e, 0); {
+	case !ok:
+		a.notKnown("rsa-unknown", "bits: "+types.ExprString(e))
+	case n < 2048 || n%2 != 0:
+		a.notAllowed("rsa-key-size", "bits: "+strconv.Itoa(n))
+	}
+}
+
+// rsaPrimes checks the number of primes of an RSA key to generate. It
+// reports false when it isn't two, and the key size then doesn't matter.
+func (k *checker) rsaPrimes(a *argFindings, e ast.Expr) bool {
+	if e == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return true
+	}
+	switch n, ok := k.intValue(e, 0); {
+	case !ok:
+		a.notKnown("rsa-unknown", "primes: "+types.ExprString(e))
+	case n != 2:
+		a.notAllowed("rsa-multi-prime", "primes: "+strconv.Itoa(n))
+		return false
+	}
+	return true
+}
+
+// rsaKey checks an RSA key's size. A key from crypto/rsa.GenerateKey is
+// checked there, as a use of its own. Any other key's size is unknown,
+// such as one that crypto/x509 parsed, and the argument names the function
+// that returned it when fipsy can follow the key to one.
+func (k *checker) rsaKey(a *argFindings, e ast.Expr) {
+	if e == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	generated, origin := k.keyOrigin(e, 0)
+	if generated {
+		return
+	}
+	desc := "key: " + types.ExprString(e)
+	if origin != "" {
+		desc += " from " + origin
+	}
+	a.notKnown("rsa-unknown", desc)
+}
+
+// keyOrigin follows an RSA key through local variables, &, *, type
+// assertions, the PublicKey field, and (*rsa.PrivateKey).Public. generated
+// is set for a key from crypto/rsa.GenerateKey or GenerateMultiPrimeKey.
+// Otherwise origin is the full name of the function that returned the key,
+// or empty. A variable is followed only when keyKept says its uses leave
+// the key as it was made.
+func (k *checker) keyOrigin(e ast.Expr, depth int) (generated bool, origin string) {
+	if depth > maxDepth {
+		return false, ""
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		if v := localVar(k.pass, x); v != nil && k.keyKept(v, depth) {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.keyOrigin(rhs, depth+1)
+			}
+		}
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return k.keyOrigin(x.X, depth+1)
+		}
+	case *ast.StarExpr:
+		return k.keyOrigin(x.X, depth+1)
+	case *ast.TypeAssertExpr:
+		return k.keyOrigin(x.X, depth+1)
+	case *ast.SelectorExpr:
+		if s, ok := k.pass.TypesInfo.Selections[x]; ok && s.Kind() == types.FieldVal && x.Sel.Name == "PublicKey" {
+			return k.keyOrigin(x.X, depth+1)
+		}
+	case *ast.CallExpr:
+		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			return false, ""
+		}
+		switch fn.FullName() {
+		case "crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey":
+			return true, ""
+		case "(*crypto/rsa.PrivateKey).Public":
+			sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			// priv.Public(), or the method expression
+			// (*rsa.PrivateKey).Public(priv).
+			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodExpr {
+				if len(x.Args) == 1 {
+					return k.keyOrigin(x.Args[0], depth+1)
+				}
+				break
+			}
+			return k.keyOrigin(sel.X, depth+1)
+		}
+		return false, fn.Origin().FullName()
+	}
+	return false, ""
+}
+
+// keyKept reports whether every use of v, a local variable holding an RSA
+// key, leaves the key as it was made. A kept use passes the key, &v.PublicKey,
+// v.PublicKey, or v.Public() to a cryptography function or method, returns
+// it from the function that declares v, or copies it to a local variable
+// whose uses are kept. Any other use,
+// such as a write to a field or a call of another function, could change
+// the key.
+func (k *checker) keyKept(v *types.Var, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	for _, c := range k.locals.uses[v] {
+		if !k.keyUseKept(c, depth) {
+			return false
+		}
+	}
+	return true
+}
+
+// keyUseKept reports whether the key expression at c is kept, as for
+// keyKept.
+func (k *checker) keyUseKept(c inspector.Cursor, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	n, p := c.Node(), c.Parent()
+climb:
+	for {
+		switch x := p.Node().(type) {
+		case *ast.ParenExpr, *ast.StarExpr, *ast.TypeAssertExpr:
+		case *ast.UnaryExpr:
+			if x.Op != token.AND {
+				return false
+			}
+		case *ast.SelectorExpr:
+			s, ok := k.pass.TypesInfo.Selections[x]
+			if !ok || x.X != n || s.Kind() != types.FieldVal || x.Sel.Name != "PublicKey" {
+				break climb
+			}
+		default:
+			break climb
+		}
+		n, p = p.Node(), p.Parent()
+	}
+	switch x := p.Node().(type) {
+	case *ast.SelectorExpr:
+		// A method of the key, such as priv.Sign.
+		s, ok := k.pass.TypesInfo.Selections[x]
+		if !ok || x.X != n || s.Kind() != types.MethodVal || !isCryptoPkg(s.Obj().Pkg()) {
+			return false
+		}
+		if s.Obj().Name() == "Public" {
+			// Public returns the key's public half. Called, its result is
+			// followed. As a method value, it can't be.
+			if call, ok := p.Parent().Node().(*ast.CallExpr); ok && call.Fun == x {
+				return k.keyUseKept(p.Parent(), depth+1)
+			}
+			return false
+		}
+		return true
+	case *ast.CallExpr:
+		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
+		if !ok || !slices.Contains(x.Args, n.(ast.Expr)) || !isCryptoPkg(fn.Pkg()) {
+			return false
+		}
+		if fn.FullName() == "(*crypto/rsa.PrivateKey).Public" {
+			return k.keyUseKept(p, depth+1)
+		}
+		return true
+	case *ast.AssignStmt:
+		if i := slices.Index(x.Rhs, n.(ast.Expr)); i >= 0 && len(x.Lhs) == len(x.Rhs) {
+			return k.keyCopyKept(x.Lhs[i], depth)
+		}
+		// An assignment to the variable itself, which locals counts.
+		return n == c.Node() && slices.Contains(x.Lhs, n.(ast.Expr))
+	case *ast.ValueSpec:
+		if i := slices.Index(x.Values, n.(ast.Expr)); i >= 0 && len(x.Names) == len(x.Values) {
+			return k.keyCopyKept(x.Names[i], depth)
+		}
+	case *ast.ReturnStmt:
+		// A return from the function that declares the variable ends its
+		// uses. A function literal's return hands the key back to code that
+		// can still change it.
+		v := localVar(k.pass, c.Node().(*ast.Ident))
+		for f := range p.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
+			return v != nil && f.Node().Pos() <= v.Pos() && v.Pos() < f.Node().End()
+		}
+	}
+	return false
+}
+
+// keyCopyKept reports whether a key assigned to lhs is kept: lhs is _ or
+// a local variable whose uses are kept.
+func (k *checker) keyCopyKept(lhs ast.Expr, depth int) bool {
+	id, ok := lhs.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if id.Name == "_" {
+		return true
+	}
+	v := localVar(k.pass, id)
+	return v != nil && k.keyKept(v, depth+1)
+}
+
+// isCryptoPkg reports whether pkg is the standard library's or
+// golang.org/x/crypto's cryptography, which doesn't change a key it's given.
+func isCryptoPkg(pkg *types.Package) bool {
+	if pkg == nil {
+		return false
+	}
+	p := pkg.Path()
+	return p == "crypto" || strings.HasPrefix(p, "crypto/") || strings.HasPrefix(p, "golang.org/x/crypto/")
+}
+
+// cryptoHash checks a crypto.Hash argument, reporting a value other than
+// SHA-2 or SHA-3 under the rule bad and one it can't resolve under the rule
+// unknown. When the function runs the hash, through (crypto.Hash).New, an
+// approved hash can still get policy.HashRule's rule, because another
+// implementation may be registered for it. It returns the hash's size in
+// bytes when it's approved, and 0 otherwise.
+func (k *checker) cryptoHash(a *argFindings, e ast.Expr, label, bad, unknown string, instantiates bool) int {
+	if e == nil {
+		a.notKnown(unknown, valueArg)
+		return 0
+	}
+	tv, ok := k.constValue(e, 0)
+	if !ok {
+		a.notKnown(unknown, label+": "+types.ExprString(e))
+		return 0
+	}
+	n, ok := types.Unalias(tv.Type).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		a.notKnown(unknown, label+": "+types.ExprString(e))
+		return 0
+	}
+	arg, name := hashConst(n.Obj().Pkg(), tv)
+	size, ok := policy.ApprovedHash(name)
+	if !ok {
+		a.notAllowed(bad, label+": "+arg)
+		return 0
+	}
+	if r, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok && instantiates {
+		a.notKnown(r.ID, label+": "+arg)
+	}
+	return size
+}
+
+// constValue returns e's constant value, directly or through a local
+// variable assigned once.
+func (k *checker) constValue(e ast.Expr, depth int) (types.TypeAndValue, bool) {
+	if depth > maxDepth {
+		return types.TypeAndValue{}, false
+	}
+	e = ast.Unparen(e)
+	if tv := k.pass.TypesInfo.Types[e]; tv.Value != nil {
+		return tv, true
+	}
+	if id, ok := e.(*ast.Ident); ok {
+		if v := localVar(k.pass, id); v != nil {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.constValue(rhs, depth+1)
+			}
+		}
+	}
+	return types.TypeAndValue{}, false
+}
+
+// isZero reports whether e is a constant zero, such as crypto.Hash(0).
+func (k *checker) isZero(e ast.Expr) bool {
+	tv, ok := k.constValue(e, 0)
+	return ok && constant.Sign(tv.Value) == 0
+}
+
+// hashValue checks a hash.Hash argument for RSA-OAEP, such as sha256.New().
+// A hash another rule reports, such as sha1.New(), isn't reported again.
+func (k *checker) hashValue(a *argFindings, e ast.Expr) {
+	if e == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	switch k.hashValueKind(e, 0) {
+	case hashNotApproved:
+		a.notAllowed("rsa-hash", "hash: "+types.ExprString(e))
+	case hashUnknown:
+		a.notKnown("rsa-unknown", "hash: "+types.ExprString(e))
+	}
+}
+
+// hashValueKind classifies a hash.Hash: a call of a hash constructor that
+// hashKind classifies, or a local variable holding one.
+func (k *checker) hashValueKind(e ast.Expr, depth int) int {
+	if depth > maxDepth {
+		return hashUnknown
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		if len(x.Args) == 0 {
+			return k.hashKind(x.Fun, depth+1)
+		}
+	case *ast.Ident:
+		if v := localVar(k.pass, x); v != nil {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.hashValueKind(rhs, depth+1)
+			}
+		}
+	}
+	return hashUnknown
+}
+
+// Ways a function takes RSA-PSS options.
+const (
+	pssSign   = iota // SignPSS: a nonzero opts.Hash overrides the hash.
+	pssVerify        // VerifyPSS: opts.Hash is ignored.
+	pssSigner        // (*rsa.PrivateKey).Sign: only opts.Hash names the hash.
+)
+
+// pss checks an RSA-PSS hash and the salt length in opts, a *rsa.PSSOptions.
+func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) {
+	if opts == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	fields, ok := k.literal(opts, "crypto/rsa.PSSOptions", 0)
+	if !ok {
+		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		if mode == pssVerify {
+			k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
+		}
+		return
+	}
+	var size int
+	switch h := fields["Hash"]; {
+	case mode == pssSigner && h == nil:
+		a.notAllowed("rsa-hash", "hash: crypto.Hash(0)")
+	case mode == pssSigner, mode == pssSign && h != nil && !k.isZero(h):
+		// In SignPSS, a non-constant opts.Hash may override the hash, and
+		// cryptoHash reports it as unknown.
+		size = k.cryptoHash(a, h, "opts.Hash", "rsa-hash", "rsa-unknown", true)
+	default:
+		size = k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
+	}
+	salt := fields["SaltLength"]
+	n, ok := 0, true
+	if salt != nil {
+		n, ok = k.intValue(salt, 0)
+	}
+	switch {
+	case !ok:
+		a.notKnown("rsa-unknown", "salt length: "+types.ExprString(salt))
+	case n == 0 && mode == pssVerify:
+		// rsa.PSSSaltLengthAuto. Verification takes the salt length from the
+		// signature, and the module accepts one longer than the hash,
+		// marking the operation non-approved rather than failing, even with
+		// fips140=only.
+		a.notKnown("rsa-unknown", "salt length: automatic")
+	case n <= 0:
+		// PSSSaltLengthAuto or PSSSaltLengthEqualsHash. When signing in
+		// FIPS 140-3 mode, Go caps the automatic length at the hash size.
+	case size > 0 && n > size:
+		a.notAllowed("rsa-pss-salt", "salt length: "+strconv.Itoa(n))
+	case size == 0 && n > policy.MinApprovedHashSize:
+		a.notKnown("rsa-unknown", "salt length: "+strconv.Itoa(n))
+	}
+}
+
+// oaep checks the hashes in opts, a *rsa.OAEPOptions. A zero MGFHash
+// means Hash.
+func (k *checker) oaep(a *argFindings, opts ast.Expr) {
+	if opts == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	fields, ok := k.literal(opts, "crypto/rsa.OAEPOptions", 0)
+	if !ok {
+		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		return
+	}
+	if h := fields["Hash"]; h != nil {
+		k.cryptoHash(a, h, "hash", "rsa-hash", "rsa-unknown", true)
+	} else {
+		a.notAllowed("rsa-hash", "hash: crypto.Hash(0)")
+	}
+	if m := fields["MGFHash"]; m != nil && !k.isZero(m) {
+		k.cryptoHash(a, m, "MGF hash", "rsa-hash", "rsa-unknown", true)
+	}
+}
+
+// rsaSignerOpts checks the crypto.SignerOpts of (*rsa.PrivateKey).Sign: a
+// crypto.Hash for PKCS #1 v1.5, which ignores the random source, or a
+// *rsa.PSSOptions for PSS, which uses it.
+func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) {
+	if opts == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	switch t := k.pass.TypesInfo.TypeOf(opts); {
+	case isNamed(t, "crypto.Hash"):
+		k.cryptoHash(a, opts, "hash", "rsa-hash", "rsa-unknown", false)
+	case isNamed(t, "crypto/rsa.PSSOptions"):
+		k.reader(a, random, true, false)
+		k.pss(a, nil, opts, pssSigner)
+	default:
+		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+	}
+}
+
+// rsaDecrypterOpts checks the crypto.DecrypterOpts of
+// (*rsa.PrivateKey).Decrypt: nil or a *rsa.PKCS1v15DecryptOptions for
+// PKCS #1 v1.5, or a *rsa.OAEPOptions for OAEP.
+func (k *checker) rsaDecrypterOpts(a *argFindings, opts ast.Expr) {
+	if opts == nil {
+		a.notKnown("rsa-unknown", valueArg)
+		return
+	}
+	switch t := k.pass.TypesInfo.TypeOf(opts); {
+	case k.pass.TypesInfo.Types[opts].IsNil(), isNamed(t, "crypto/rsa.PKCS1v15DecryptOptions"):
+		a.notAllowed("rsa-pkcs1v15-encryption", "opts: "+types.ExprString(opts))
+	case isNamed(t, "crypto/rsa.OAEPOptions"):
+		k.oaep(a, opts)
+	default:
+		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+	}
+}
+
+// ecdsaOpts checks the hash that the crypto.SignerOpts of
+// (*ecdsa.PrivateKey).Sign names. nil names none. A deterministic signature,
+// with a nil random source, runs the hash.
+func (k *checker) ecdsaOpts(a *argFindings, opts ast.Expr, deterministic bool) {
+	if opts == nil {
+		a.notKnown("ecdsa-unknown", valueArg)
+		return
+	}
+	if k.pass.TypesInfo.Types[opts].IsNil() {
+		return
+	}
+	if isNamed(k.pass.TypesInfo.TypeOf(opts), "crypto.Hash") {
+		k.cryptoHash(a, opts, "hash", "ecdsa-hash", "ecdsa-unknown", deterministic)
+		return
+	}
+	a.notKnown("ecdsa-unknown", "opts: "+types.ExprString(opts))
+}
+
+// ed25519Opts checks Ed25519 options for Ed25519ctx: a context with a zero
+// hash. A crypto.Hash has no context, and with crypto.SHA512 the context is
+// Ed25519ph's.
+func (k *checker) ed25519Opts(a *argFindings, opts ast.Expr) {
+	if opts == nil {
+		a.notKnown("ed25519-unknown", valueArg)
+		return
+	}
+	if k.pass.TypesInfo.Types[opts].IsNil() || isNamed(k.pass.TypesInfo.TypeOf(opts), "crypto.Hash") {
+		return
+	}
+	fields, ok := k.literal(opts, "crypto/ed25519.Options", 0)
+	if !ok {
+		a.notKnown("ed25519-unknown", "opts: "+types.ExprString(opts))
+		return
+	}
+	ctx := fields["Context"]
+	if ctx == nil {
+		return
+	}
+	c, ctxKnown := k.constValue(ctx, 0)
+	if ctxKnown && constant.StringVal(c.Value) == "" {
+		return
+	}
+	if h := fields["Hash"]; h != nil && !k.isZero(h) {
+		if _, ok := k.constValue(h, 0); ok {
+			return // Ed25519ph, or a hash Sign rejects.
+		}
+		a.notKnown("ed25519-unknown", "hash: "+types.ExprString(h))
+		return
+	}
+	if !ctxKnown {
+		a.notKnown("ed25519-unknown", "context: "+types.ExprString(ctx))
+		return
+	}
+	a.notAllowed("ed25519ctx", "context: "+types.ExprString(ctx))
+}
+
+// literal returns the fields that e sets, where e is a composite literal of
+// the struct type name, such as "crypto/rsa.PSSOptions", or its address,
+// directly or through a local variable assigned once and read only here.
+// A nil e sets none. ok is false when fipsy can't tell.
+func (k *checker) literal(e ast.Expr, name string, depth int) (fields map[string]ast.Expr, ok bool) {
+	if depth > maxDepth {
+		return nil, false
+	}
+	e = ast.Unparen(e)
+	if k.pass.TypesInfo.Types[e].IsNil() {
+		return nil, true
+	}
+	var lit *ast.CompositeLit
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		lit = x
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			lit, _ = ast.Unparen(x.X).(*ast.CompositeLit)
+		}
+	case *ast.Ident:
+		// A variable read elsewhere could be changed there, as by
+		// opts.Hash = crypto.SHA1.
+		if v := localVar(k.pass, x); v != nil && k.locals.reads[v] == 1 {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.literal(rhs, name, depth+1)
+			}
+		}
+	}
+	if lit == nil {
+		return nil, false
+	}
+	t := k.pass.TypesInfo.TypeOf(lit)
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok || !isNamed(t, name) {
+		return nil, false
+	}
+	fields = map[string]ast.Expr{}
+	for i, elt := range lit.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if id, ok := kv.Key.(*ast.Ident); ok {
+				fields[id.Name] = kv.Value
+			}
+			continue
+		}
+		if i < st.NumFields() {
+			fields[st.Field(i).Name()] = elt
+		}
+	}
+	return fields, true
+}
+
+// isNamed reports whether t, or the type t points to, is the named type
+// name, such as "crypto.Hash".
+func isNamed(t types.Type, name string) bool {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path()+"."+n.Obj().Name() == name
+}
+
+// reportedCall reports whether e, through local variables, is a call of a
+// function that RuleFor reports, such as crypto/ecdh.X25519.
+func (k *checker) reportedCall(e ast.Expr, depth int) bool {
+	if e == nil || depth > maxDepth {
+		return false
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			return false
+		}
+		_, reported := policy.RuleFor(fn.Pkg().Path(), symbolName(fn.Origin()), k.cfg.Deps)
+		return reported
+	case *ast.Ident:
+		if v := localVar(k.pass, x); v != nil {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.reportedCall(rhs, depth+1)
+			}
+		}
+	}
+	return false
 }
 
 // funPos returns the position of the called function's name.
