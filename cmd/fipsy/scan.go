@@ -115,7 +115,12 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 	failOn := conf.Policy.FailOn
 	if set["fail-on"] {
-		failOn = slices.DeleteFunc(strings.Split(*failOnFlag, ","), func(c string) bool { return c == "" })
+		// Only an empty value means no class. Every listed class has to be
+		// valid, so a typo such as "," can't clear the policy.
+		failOn = []string{}
+		if *failOnFlag != "" {
+			failOn = strings.Split(*failOnFlag, ",")
+		}
 		if err := config.CheckClasses(failOn); err != nil {
 			return fmt.Errorf("--fail-on: %w", err)
 		}

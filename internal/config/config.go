@@ -209,7 +209,17 @@ func once(blocks hcl.Blocks, b *hcl.Block) hcl.Diagnostics {
 	}}
 }
 
+// decode decodes an attribute's value into v. null is an error: it would
+// decode to a zero value, and so could quietly replace a default, such as
+// fail_on's.
 func decode(a *hcl.Attribute, v any) hcl.Diagnostics {
+	val, diags := a.Expr.Value(nil)
+	if diags.HasErrors() {
+		return diags
+	}
+	if val.IsNull() {
+		return invalid(a, "%s can't be null. Leave it out for the default.", a.Name)
+	}
 	return gohcl.DecodeExpression(a.Expr, nil, v)
 }
 

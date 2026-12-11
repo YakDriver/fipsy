@@ -1069,6 +1069,9 @@ func TestScan_configErrors(t *testing.T) {
 	}{
 		{name: "invalid file", hcl: "policy {\n  fail_on = [\"approved\"]\n}\n", wantStderr: "fipsy.hcl:2,13-25: Invalid fail_on"},
 		{name: "invalid --fail-on", args: []string{"--fail-on", "outside-module,approved"}, wantStderr: `--fail-on: "approved" isn't a class`},
+		{name: "--fail-on with only commas", args: []string{"--fail-on", ","}, wantStderr: `--fail-on: "" isn't a class`},
+		{name: "--fail-on with an empty class", args: []string{"--fail-on", "unknown,"}, wantStderr: `--fail-on: "" isn't a class`},
+		{name: "null fail_on", hcl: "policy {\n  fail_on = null\n}\n", wantStderr: "fipsy.hcl:2,13-17: Invalid fail_on"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
