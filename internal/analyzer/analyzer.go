@@ -22,21 +22,23 @@ import (
 //
 // deps maps module paths to versions, as for policy.RuleFor. Without a
 // version, an x/crypto function that forwards to the standard library in
-// later versions counts as implementing the algorithm itself. Files ending
-// in _test.go are skipped unless includeTests is set.
-func New(deps map[string]string, includeTests bool) *analysis.Analyzer {
+// later versions counts as implementing the algorithm itself. pkgs holds
+// the package paths in the build, as for policy.HashRule, or is nil when
+// they aren't known. Files ending in _test.go are skipped unless
+// includeTests is set.
+func New(deps map[string]string, pkgs map[string]bool, includeTests bool) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       "fipsy",
 		Doc:        "report uses of cryptography outside the Go Cryptographic Module",
 		URL:        "https://github.com/YakDriver/fipsy",
 		ResultType: reflect.TypeFor[[]policy.Use](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			return run(pass, deps, includeTests), nil
+			return run(pass, deps, pkgs, includeTests), nil
 		},
 	}
 }
 
-func run(pass *analysis.Pass, deps map[string]string, includeTests bool) []policy.Use {
+func run(pass *analysis.Pass, deps map[string]string, pkgs map[string]bool, includeTests bool) []policy.Use {
 	var uses []policy.Use
 	add := func(pos token.Pos, fn *types.Func, arg string, r policy.Rule) {
 		// The adjusted position, so a cgo file's use points into the .go file
@@ -65,7 +67,7 @@ func run(pass *analysis.Pass, deps map[string]string, includeTests bool) []polic
 				// (crypto.Hash).New is handled here, with its receiver.
 				if fn := funcOf(pass, n.Sel); fn != nil && fn.FullName() == hashNew {
 					arg, name := hashArgument(pass, n, fn)
-					if r, ok := policy.HashRule(name); ok {
+					if r, ok := policy.HashRule(name, deps, pkgs); ok {
 						add(n.Sel.Pos(), fn, arg, r)
 					}
 				}

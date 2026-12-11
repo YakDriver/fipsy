@@ -73,11 +73,13 @@ func TestHashRule(t *testing.T) {
 
 	tests := []struct {
 		name string
+		deps map[string]string
+		pkgs map[string]bool
 		want string
 	}{
 		{name: "SHA256", want: ""},
 		{name: "SHA512_256", want: ""},
-		{name: "SHA3_512", want: ""},
+		{name: "SHA3_512", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, want: ""},
 		{name: "MD5", want: "md5"},
 		{name: "MD5SHA1", want: "md5"},
 		{name: "SHA1", want: "sha1"},
@@ -88,13 +90,32 @@ func TestHashRule(t *testing.T) {
 		{name: "maxHash", want: "hash-unknown"},
 		{name: "", want: "hash-unknown"},
 	}
+	// SHA-3 depends on whether an older x/crypto/sha3 registers its own.
+	sha3 := map[string]bool{"golang.org/x/crypto/sha3": true}
+	old := map[string]string{"golang.org/x/crypto": "v0.43.0"}
+	current := map[string]string{"golang.org/x/crypto": "v0.44.0"}
+	tests = append(tests, []struct {
+		name string
+		deps map[string]string
+		pkgs map[string]bool
+		want string
+	}{
+		{name: "SHA3_256", deps: old, pkgs: map[string]bool{}, want: ""},
+		{name: "SHA3_256", deps: old, pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_512", deps: old, pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_256", deps: current, pkgs: sha3, want: ""},
+		{name: "SHA3_256", pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_256", deps: current, want: ""},
+		{name: "SHA3_256", want: "hash-registered"},
+		{name: "SHA256", deps: old, pkgs: sha3, want: ""},
+	}...)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			r, ok := policy.HashRule(tt.name)
+			r, ok := policy.HashRule(tt.name, tt.deps, tt.pkgs)
 			if ok != (tt.want != "") || r.ID != tt.want {
-				t.Errorf("HashRule(%q) = %q, %t; want %q", tt.name, r.ID, ok, tt.want)
+				t.Errorf("HashRule(%q, %v, %v) = %q, %t; want %q", tt.name, tt.deps, tt.pkgs, r.ID, ok, tt.want)
 			}
 		})
 	}

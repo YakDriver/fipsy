@@ -15,13 +15,19 @@ var fixtures = []struct {
 	name         string
 	pkg          string
 	deps         map[string]string
+	pkgs         map[string]bool
 	includeTests bool
 }{
 	{name: "standard library", pkg: "stdlib"},
 	{name: "x/crypto and third-party modules", pkg: "xcrypto", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}},
 	{name: "x/crypto that forwards", pkg: "forwards", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}},
 	{name: "x/crypto at an unknown version", pkg: "noforwards"},
-	{name: "crypto.Hash", pkg: "hashes"},
+	{name: "crypto.Hash", pkg: "hashes", deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}},
+	{
+		name: "crypto.Hash with an old x/crypto/sha3 in the build", pkg: "sha3registered",
+		deps: map[string]string{"golang.org/x/crypto": "v0.43.0"},
+		pkgs: map[string]bool{"golang.org/x/crypto/sha3": true},
+	},
 	{name: "test files in scope", pkg: "tests", includeTests: true},
 	{name: "test files out of scope", pkg: "skiptests"},
 }
@@ -33,7 +39,7 @@ func TestAnalyzer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.deps, tt.includeTests), tt.pkg)
+			analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.deps, tt.pkgs, tt.includeTests), tt.pkg)
 		})
 	}
 }
@@ -43,7 +49,7 @@ func TestAnalyzer(t *testing.T) {
 func TestAnalyzer_result(t *testing.T) {
 	t.Parallel()
 
-	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(nil, false), "hashes")
+	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(map[string]string{"golang.org/x/crypto": "v0.59.0"}, nil, false), "hashes")
 	uses := results[0].Result.([]policy.Use)
 	if len(uses) == 0 {
 		t.Fatal("no uses")
@@ -78,7 +84,7 @@ func TestAnalyzer_coversRules(t *testing.T) {
 
 	seen := map[string]bool{}
 	for _, tt := range fixtures {
-		for _, r := range analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.deps, tt.includeTests), tt.pkg) {
+		for _, r := range analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.deps, tt.pkgs, tt.includeTests), tt.pkg) {
 			for _, d := range r.Diagnostics {
 				seen[d.Category] = true
 			}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -719,5 +720,75 @@ func TestScan_noUsesJSON(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"uses": [],`) {
 		t.Errorf("JSON lacks an empty uses list:\n%s", stdout.String())
+	}
+}
+
+// TestScan_testModulePath checks that a main package whose import path ends in
+// ".test" is still a program, with and without test files. Generated test
+// mains have such paths too.
+func TestScan_testModulePath(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":       "module example.test\n\ngo 1.27.5\n",
+		"main.go":      "package main\n\nfunc main() {}\n",
+		"main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n",
+	})
+	for _, args := range [][]string{nil, {"--include-tests"}} {
+		r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, args)...)
+		if code != 0 || len(r.Packages) != 1 || r.Packages[0].Package != "example.test" {
+			t.Errorf("args %q: exit code = %d, packages = %+v; want 0 and example.test\n%s", args, code, r.Packages, stderr)
+		}
+	}
+}
+
+// TestScan_registeredSHA3 checks crypto.SHA3_256.New() in a build with an
+// x/crypto/sha3 that registers its own SHA-3. x/crypto is replaced by a local
+// stub, whose version is unknown, so it counts as older than v0.44.0.
+func TestScan_registeredSHA3(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"go.mod":            "module r\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n\nreplace golang.org/x/crypto => ./xcrypto\n",
+		"xcrypto/go.mod":    "module golang.org/x/crypto\n\ngo 1.27.5\n",
+		"xcrypto/sha3/a.go": "package sha3\n",
+	}
+	tests := []struct {
+		name     string
+		main     string
+		wantRule string
+	}{
+		{
+			name:     "x/crypto/sha3 in the build",
+			main:     "package main\n\nimport (\n\t\"crypto\"\n\n\t_ \"golang.org/x/crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
+			wantRule: "hash-registered",
+		},
+		{
+			name: "x/crypto/sha3 not in the build",
+			main: "package main\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tree := maps.Clone(files)
+			tree["main.go"] = tt.main
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, tree), "--gofips140", "v1.26.0"}, validatedTarget, []string{"."})...)
+			if code == 2 {
+				t.Fatalf("exit code 2\n%s", stderr)
+			}
+			var rules []string
+			for _, u := range r.Uses {
+				rules = append(rules, u.Rule)
+			}
+			var want []string
+			if tt.wantRule != "" {
+				want = []string{tt.wantRule}
+			}
+			if !slices.Equal(rules, want) {
+				t.Errorf("uses = %q, want %q", rules, want)
+			}
+		})
 	}
 }

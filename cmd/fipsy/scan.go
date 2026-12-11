@@ -87,7 +87,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pkgs, deps, err := listPackages(*dir, env, patterns, *includeTests)
+	pkgs, deps, paths, err := buildPackages(*dir, env, patterns, *includeTests)
 	if err != nil {
 		return err
 	}
@@ -146,7 +146,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
-	if r.Uses, err = sourceUses(*dir, env, patterns, deps, *includeTests); err != nil {
+	if r.Uses, err = sourceUses(*dir, env, patterns, deps, paths, *includeTests); err != nil {
 		return err
 	}
 	for i := range r.Uses {
@@ -349,7 +349,6 @@ type listedPackage struct {
 	ImportPath     string
 	Name           string
 	Dir            string
-	ForTest        string
 	DepOnly        bool
 	GoFiles        []string
 	CgoFiles       []string
@@ -371,58 +370,86 @@ type listError struct {
 	Err string
 }
 
-// listPackages lists the main packages matching patterns. It also returns
-// the version of every module that provides a package to them, as
-// policy.RuleFor wants: the replacement's version for a replacement with
-// the same path, or "=> path version" for any other replacement. With
-// includeTests, the modules of test dependencies count too.
-func listPackages(dir string, env goEnvOverrides, patterns []string, includeTests bool) (mains []listedPackage, deps map[string]string, err error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,ForTest,DepOnly,GoFiles,CgoFiles,DefaultGODEBUG,Module,Error,DepsErrors"}
-	if includeTests {
+// goList lists the packages matching patterns and their dependencies, with
+// test packages too when test is set. A package that fails to load is an
+// error.
+func goList(dir string, env goEnvOverrides, patterns []string, test bool) ([]listedPackage, error) {
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,GoFiles,CgoFiles,DefaultGODEBUG,Module,Error,DepsErrors"}
+	if test {
 		args = append(args, "-test")
 	}
 	out, err := goCommand(dir, env, slices.Concat(args, []string{"--"}, patterns)...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	deps = map[string]string{}
+	var pkgs []listedPackage
 	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
 		var p listedPackage
 		if err := dec.Decode(&p); err != nil {
-			return nil, nil, fmt.Errorf("reading go list: %w", err)
+			return nil, fmt.Errorf("reading go list: %w", err)
 		}
 		// go list exits 0 when a package or a dependency fails to load,
 		// such as a module that isn't local. Don't report on a partial load.
 		if p.Error != nil {
-			return nil, nil, fmt.Errorf("go list: %s: %s", p.ImportPath, p.Error.Err)
+			return nil, fmt.Errorf("go list: %s: %s", p.ImportPath, p.Error.Err)
 		}
 		if len(p.DepsErrors) > 0 {
-			return nil, nil, fmt.Errorf("go list: %s: dependency: %s", p.ImportPath, p.DepsErrors[0].Err)
+			return nil, fmt.Errorf("go list: %s: dependency: %s", p.ImportPath, p.DepsErrors[0].Err)
 		}
-		if m := p.Module; m != nil {
-			switch r := m.Replace; {
-			case r == nil:
-				deps[m.Path] = m.Version
-			case r.Path == m.Path && r.Version != "":
-				deps[m.Path] = r.Version
-			default:
-				deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
-			}
-		}
-		// -test adds test variants and generated test mains, which are
-		// named main too. Build settings apply only to the programs.
-		if p.Name == "main" && !p.DepOnly && p.ForTest == "" && !strings.HasSuffix(p.ImportPath, ".test") {
+		pkgs = append(pkgs, p)
+	}
+	return pkgs, nil
+}
+
+// buildPackages lists what scan needs from go list: the main packages
+// matching patterns, the version of every module that provides a package,
+// and the set of package paths. Versions are as policy.RuleFor wants: the
+// replacement's version for a replacement with the same path, or
+// "=> path version" for any other replacement. With includeTests, versions
+// and paths include test dependencies.
+func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTests bool) (mains []listedPackage, deps map[string]string, paths map[string]bool, err error) {
+	pkgs, err := goList(dir, env, patterns, false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// Mains come from this listing: with -test, generated test mains are
+	// named main too, and only their import paths tell them apart.
+	for _, p := range pkgs {
+		if p.Name == "main" && !p.DepOnly {
 			mains = append(mains, p)
 		}
 	}
-	return mains, deps, nil
+	if includeTests {
+		if pkgs, err = goList(dir, env, patterns, true); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	deps, paths = map[string]string{}, map[string]bool{}
+	for _, p := range pkgs {
+		// A test variant is "path [path.test]".
+		path, _, _ := strings.Cut(p.ImportPath, " ")
+		paths[path] = true
+		m := p.Module
+		if m == nil {
+			continue
+		}
+		switch r := m.Replace; {
+		case r == nil:
+			deps[m.Path] = m.Version
+		case r.Path == m.Path && r.Version != "":
+			deps[m.Path] = r.Version
+		default:
+			deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
+		}
+	}
+	return mains, deps, paths, nil
 }
 
 // sourceUses runs the analyzer on the packages matching patterns and returns
 // their uses, sorted by position. A package that doesn't load or type-check
 // is an error, because the analyzer would skip it and the report would look
 // clean.
-func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[string]string, includeTests bool) ([]policy.Use, error) {
+func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[string]string, paths map[string]bool, includeTests bool) ([]policy.Use, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
@@ -463,7 +490,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[stri
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
-	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(deps, includeTests)}, pkgs, nil)
+	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(deps, paths, includeTests)}, pkgs, nil)
 	if err != nil {
 		return nil, err
 	}

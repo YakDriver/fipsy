@@ -185,6 +185,11 @@ var rules = []Rule{
 		Reason: "The crypto.Hash isn't a known constant, so fipsy can't tell whether it's an approved hash.",
 		Source: fips140onlyTest,
 	},
+	{
+		ID: "hash-registered", Class: ClassUnknown, Modules: allModules,
+		Reason: "(crypto.Hash).New returns the implementation registered last, and golang.org/x/crypto/sha3 before v0.44.0 may be in the build: its init registers its own SHA-3 for this hash.",
+		Source: "https://github.com/golang/crypto/blob/v0.43.0/sha3/hashes.go",
+	},
 }
 
 // Rules returns the rules in the order they're checked.
@@ -243,11 +248,32 @@ var hashPackages = map[string]string{
 	"BLAKE2b_512": "golang.org/x/crypto/blake2b",
 }
 
+// hashRegistrars are packages outside the module that register their own
+// implementation of a hash the module provides, before the x/crypto version
+// from which they stopped. The rest of x/crypto registers only hashes the
+// module doesn't provide (MD4, RIPEMD-160, BLAKE2), which are findings anyway.
+var hashRegistrars = []struct {
+	pkg, until string
+	hashes     []string
+}{
+	{pkg: "golang.org/x/crypto/sha3", until: "v0.44.0", hashes: []string{"SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512"}},
+}
+
 // HashRule returns the rule for (crypto.Hash).New on the crypto.Hash constant
-// name, such as "MD5". ok is false for an approved hash. An empty or
+// name, such as "MD5". New returns the implementation registered last, so an
+// approved hash gets the hash-registered rule when a package that registers
+// its own may be in the build. pkgs holds the build's package paths, or is
+// nil when the build isn't known. deps is as for RuleFor.
+//
+// ok is false for an approved hash with no other registration. An empty or
 // unrecognized name gets the hash-unknown rule.
-func HashRule(name string) (r Rule, ok bool) {
+func HashRule(name string, deps map[string]string, pkgs map[string]bool) (r Rule, ok bool) {
 	if slices.Contains(approvedHashes, name) {
+		for _, h := range hashRegistrars {
+			if slices.Contains(h.hashes, name) && (pkgs == nil || pkgs[h.pkg]) && versionBefore(deps["golang.org/x/crypto"], h.until) {
+				return ruleByID("hash-registered"), true
+			}
+		}
 		return Rule{}, false
 	}
 	if pkg, found := hashPackages[name]; found {
