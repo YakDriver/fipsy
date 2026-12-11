@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/YakDriver/fipsy/internal/analyzer"
+	"github.com/YakDriver/fipsy/internal/config"
 	"github.com/YakDriver/fipsy/internal/policy"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/checker"
@@ -29,8 +30,12 @@ type scanReport struct {
 	// Target is the build the scan assumes. DefaultGODEBUG is per package.
 	Target policy.Settings `json:"target"`
 	// Module is the module version the target's GOFIPS140 names, or nil.
-	Module   *policy.Module `json:"module"`
-	Packages []scanPackage  `json:"packages"`
+	Module *policy.Module `json:"module"`
+	// Config is the fipsy.hcl the scan loaded, or empty for the defaults.
+	Config string `json:"config"`
+	// FailOn lists the classes of use that fail the scan.
+	FailOn   []string      `json:"fail_on"`
+	Packages []scanPackage `json:"packages"`
 	// Uses are references in the scanned packages' source to cryptography
 	// that a rule covers, sorted by position.
 	Uses  []policy.Use `json:"uses"`
@@ -73,21 +78,59 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	gofips140 := fs.String("gofips140", "", "GOFIPS140 of the target build (default: go env GOFIPS140)")
 	goos := fs.String("goos", "", "GOOS of the target build (default: go env GOOS)")
 	goarch := fs.String("goarch", "", "GOARCH of the target build (default: go env GOARCH)")
+	tagsFlag := fs.String("tags", "", "comma-separated build `tags` of the target build")
 	includeTests := fs.Bool("include-tests", false, "report uses in test files too")
+	failOnFlag := fs.String("fail-on", "", "comma-separated `classes` of use that fail the scan (default "+strings.Join(policy.DefaultFailOn, ",")+")")
 	if help, err := parse(fs, args, stderr); help || err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	// Flags override fipsy.hcl, which overrides the defaults.
+	conf, err := loadConfig(*dir)
+	if err != nil {
 		return err
 	}
 	patterns := fs.Args()
 	if len(patterns) == 0 {
+		if patterns, err = conf.Patterns(cmp.Or(*dir, ".")); err != nil {
+			return err
+		}
+	}
+	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
+	tags := conf.Target.Tags
+	if set["tags"] {
+		tags = slices.DeleteFunc(strings.Split(*tagsFlag, ","), func(t string) bool { return t == "" })
+	}
+	var buildFlags []string
+	if len(tags) > 0 {
+		buildFlags = []string{"-tags=" + strings.Join(tags, ",")}
+	}
+	if !set["include-tests"] {
+		*includeTests = conf.Policy.IncludeTests
+	}
+	failOn := conf.Policy.FailOn
+	if set["fail-on"] {
+		failOn = slices.DeleteFunc(strings.Split(*failOnFlag, ","), func(c string) bool { return c == "" })
+		if err := config.CheckClasses(failOn); err != nil {
+			return fmt.Errorf("--fail-on: %w", err)
+		}
+	}
 
-	env := goEnvOverrides{"GOFIPS140": *gofips140, "GOOS": *goos, "GOARCH": *goarch}
+	env := goEnvOverrides{
+		"GOFIPS140": cmp.Or(*gofips140, conf.Target.GOFIPS140),
+		"GOOS":      cmp.Or(*goos, conf.Target.GOOS),
+		"GOARCH":    cmp.Or(*goarch, conf.Target.GOARCH),
+	}
 	target, goDebugFile, err := scanTarget(*dir, env)
 	if err != nil {
 		return err
 	}
-	pkgs, cfg, err := buildPackages(*dir, env, patterns, *includeTests)
+	target.Tags = strings.Join(tags, ",")
+	pkgs, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
 	if err != nil {
 		return err
 	}
@@ -119,11 +162,15 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if *includeTests {
 		testsNote = withTestsNote
 	}
-	r := scanReport{Target: target, Module: base.Module, Notes: slices.Concat(scanNotes, []string{testsNote}, base.Notes)}
+	r := scanReport{
+		Target: target, Module: base.Module, Config: relPath(root, conf.File), FailOn: failOn,
+		Notes: slices.Concat(scanNotes, []string{testsNote}, base.Notes),
+	}
 	for _, p := range pkgs {
 		s := target
 		s.DefaultGODEBUG = p.DefaultGODEBUG
 		b := policy.CheckBuild(s)
+		b.RequireModule(conf.Policy.Module, r.Config)
 
 		lines, err := sourceGoDebug(p)
 		if err != nil {
@@ -147,7 +194,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
-	if r.Uses, err = sourceUses(*dir, env, patterns, cfg); err != nil {
+	if r.Uses, err = sourceUses(*dir, env, patterns, buildFlags, cfg); err != nil {
 		return err
 	}
 	for i := range r.Uses {
@@ -162,7 +209,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 			return errFindings
 		}
 	}
-	if slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return slices.Contains(policy.DefaultFailOn, u.Class) }) {
+	if slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return slices.Contains(failOn, u.Class) }) {
 		return errFindings
 	}
 	return nil
@@ -176,6 +223,7 @@ func (r scanReport) text(w io.Writer) error {
 		fmt.Fprintf(&b, ", GOEXPERIMENT=%s", t.GOEXPERIMENT)
 	}
 	b.WriteString("\n")
+	fmt.Fprintf(&b, "Policy: fail on %s (config: %s)\n", cmp.Or(strings.Join(r.FailOn, ", "), "no class of use"), cmp.Or(r.Config, "none"))
 	if m := r.Module; m != nil {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",
 			m.Version, m.CMVP, m.Status, m.Sunset, strings.Join(m.CAVP, ", "))
@@ -375,12 +423,12 @@ type listError struct {
 // goList lists the packages matching patterns and their dependencies, with
 // test packages too when test is set. A package that fails to load is an
 // error.
-func goList(dir string, env goEnvOverrides, patterns []string, test bool) ([]listedPackage, error) {
+func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
 	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}
-	out, err := goCommand(dir, env, slices.Concat(args, []string{"--"}, patterns)...)
+	out, err := goCommand(dir, env, slices.Concat(args, buildFlags, []string{"--"}, patterns)...)
 	if err != nil {
 		return nil, err
 	}
@@ -411,8 +459,8 @@ func goList(dir string, env goEnvOverrides, patterns []string, test bool) ([]lis
 // replacement with the same path, or "=> path version" for any other
 // replacement. With includeTests, the view includes test binaries and their
 // dependencies.
-func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTests bool) (mains []listedPackage, cfg analyzer.Config, err error) {
-	pkgs, err := goList(dir, env, patterns, false)
+func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool) (mains []listedPackage, cfg analyzer.Config, err error) {
+	pkgs, err := goList(dir, env, patterns, buildFlags, false)
 	if err != nil {
 		return nil, cfg, err
 	}
@@ -424,7 +472,7 @@ func buildPackages(dir string, env goEnvOverrides, patterns []string, includeTes
 		}
 	}
 	if includeTests {
-		if pkgs, err = goList(dir, env, patterns, true); err != nil {
+		if pkgs, err = goList(dir, env, patterns, buildFlags, true); err != nil {
 			return nil, cfg, err
 		}
 	}
@@ -491,17 +539,39 @@ func customRand(pkgs []listedPackage) map[string]bool {
 	return m
 }
 
+// loadConfig loads fipsy.hcl from the root of dir's module or workspace: the
+// directory of go.work, or else of go.mod. Outside a module, or with no file
+// there, the defaults apply.
+func loadConfig(dir string) (config.Config, error) {
+	out, err := goCommand(dir, nil, "env", "-json", "GOWORK", "GOMOD")
+	if err != nil {
+		return config.Config{}, err
+	}
+	var e map[string]string
+	if err := json.Unmarshal(out, &e); err != nil {
+		return config.Config{}, fmt.Errorf("reading go env: %w", err)
+	}
+	switch {
+	case e["GOWORK"] != "" && e["GOWORK"] != "off":
+		return config.LoadDir(filepath.Dir(e["GOWORK"]))
+	case e["GOMOD"] != "" && e["GOMOD"] != os.DevNull:
+		return config.LoadDir(filepath.Dir(e["GOMOD"]))
+	}
+	return config.Default(), nil
+}
+
 // sourceUses runs the analyzer, with acfg, on the packages matching patterns
 // and returns their uses, sorted by position. A package that doesn't load or
 // type-check is an error, because the analyzer would skip it and the report
 // would look clean.
-func sourceUses(dir string, env goEnvOverrides, patterns []string, acfg analyzer.Config) ([]policy.Use, error) {
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) ([]policy.Use, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
-		Dir:   dir,
-		Env:   env.environ(),
-		Tests: acfg.IncludeTests,
+		Dir:        dir,
+		Env:        env.environ(),
+		Tests:      acfg.IncludeTests,
+		BuildFlags: slices.Clone(buildFlags),
 	}
 	// go/packages runs one go list in GOPATH mode, which rejects -modfile in
 	// GOFLAGS, so pass -modfile as a build flag instead. go env GOFLAGS

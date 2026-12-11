@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
 )
 
 var scanFixture = filepath.Join("testdata", "scan")
@@ -953,6 +955,132 @@ func TestScan_customRand(t *testing.T) {
 			}
 			if code != 1 || !maps.Equal(got, tt.want) {
 				t.Errorf("exit code = %d, uses = %v; want 1 and %v\n%s", code, got, tt.want, stderr)
+			}
+		})
+	}
+}
+
+// configModule is a module whose main uses MD5 (outside-module), with a
+// test file that uses SHA-1 and a tagged file that uses DES.
+func configModule(t *testing.T, hcl string) string {
+	t.Helper()
+
+	files := map[string]string{
+		"go.mod":             "module cfg\n\ngo 1.27.5\n",
+		"cmd/a/main.go":      "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"cmd/a/main_test.go": "package main\n\nimport (\n\t\"crypto/sha1\"\n\t\"testing\"\n)\n\nfunc TestA(t *testing.T) { sha1.Sum(nil) }\n",
+		"cmd/a/tagged.go":    "//go:build fipsytag\n\npackage main\n\nimport \"crypto/des\"\n\nfunc init() { des.NewCipher(nil) }\n",
+		"cmd/b/main.go":      "package main\n\nfunc main() {}\n",
+	}
+	if hcl != "" {
+		files["fipsy.hcl"] = hcl
+	}
+	return writeTree(t, files)
+}
+
+// TestScan_config checks that fipsy.hcl sets the target and policy, and that
+// flags override it.
+func TestScan_config(t *testing.T) {
+	t.Parallel()
+
+	const target = "target {\n  packages = [\"./cmd/a\"]\n  goos = \"linux\"\n  goarch = \"arm64\"\n  gofips140 = \"v1.26.0\"\n  tags = [\"fipsytag\"]\n}\n"
+	tests := []struct {
+		name     string
+		hcl      string
+		args     []string
+		wantCode int
+		// wantRules are the uses' rules, sorted.
+		wantRules    []string
+		wantPackages []string
+		wantGOARCH   string
+		wantFailOn   []string
+		wantConfig   string
+	}{
+		{
+			name: "no file", args: slices.Concat([]string{"--gofips140", "v1.26.0"}, validatedTarget), wantCode: 1,
+			wantRules: []string{"md5"}, wantPackages: []string{"cfg/cmd/a", "cfg/cmd/b"}, wantGOARCH: "amd64", wantFailOn: policy.DefaultFailOn,
+		},
+		{
+			name: "target from the file", hcl: target, wantCode: 1,
+			wantRules: []string{"des", "md5"}, wantPackages: []string{"cfg/cmd/a"}, wantGOARCH: "arm64", wantFailOn: policy.DefaultFailOn, wantConfig: "fipsy.hcl",
+		},
+		{
+			name: "flags override the target", hcl: target, args: slices.Concat([]string{"--tags", ""}, validatedTarget, []string{"./cmd/b"}), wantCode: 0,
+			wantPackages: []string{"cfg/cmd/b"}, wantGOARCH: "amd64", wantFailOn: policy.DefaultFailOn, wantConfig: "fipsy.hcl",
+		},
+		{
+			name: "fail_on and include_tests from the file", hcl: target + "policy {\n  fail_on = [\"not-allowed\"]\n  include_tests = true\n}\n", wantCode: 0,
+			wantRules: []string{"des", "md5", "sha1"}, wantPackages: []string{"cfg/cmd/a"}, wantGOARCH: "arm64", wantFailOn: []string{"not-allowed"}, wantConfig: "fipsy.hcl",
+		},
+		{
+			name: "flags override the policy", hcl: target + "policy {\n  fail_on = [\"not-allowed\"]\n  include_tests = true\n}\n",
+			args: []string{"--fail-on", "outside-module", "--include-tests=false"}, wantCode: 1,
+			wantRules: []string{"des", "md5"}, wantPackages: []string{"cfg/cmd/a"}, wantGOARCH: "arm64", wantFailOn: []string{"outside-module"}, wantConfig: "fipsy.hcl",
+		},
+		{
+			name: "an empty --fail-on fails on no use", hcl: target, args: []string{"--fail-on", ""}, wantCode: 0,
+			wantRules: []string{"des", "md5"}, wantPackages: []string{"cfg/cmd/a"}, wantGOARCH: "arm64", wantFailOn: []string{}, wantConfig: "fipsy.hcl",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := configModule(t, tt.hcl)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir}, tt.args)...)
+			var rules, pkgs []string
+			for _, u := range r.Uses {
+				rules = append(rules, u.Rule)
+			}
+			slices.Sort(rules)
+			for _, p := range r.Packages {
+				pkgs = append(pkgs, p.Package)
+			}
+			if code != tt.wantCode || !slices.Equal(rules, tt.wantRules) || !slices.Equal(pkgs, tt.wantPackages) ||
+				r.Target.GOARCH != tt.wantGOARCH || !slices.Equal(r.FailOn, tt.wantFailOn) || r.Config != tt.wantConfig {
+				t.Errorf("exit code %d, rules %q, packages %q, GOARCH %s, fail_on %q, config %q;\nwant %d, %q, %q, %s, %q, %q\n%s",
+					code, rules, pkgs, r.Target.GOARCH, r.FailOn, r.Config,
+					tt.wantCode, tt.wantRules, tt.wantPackages, tt.wantGOARCH, tt.wantFailOn, tt.wantConfig, stderr)
+			}
+		})
+	}
+}
+
+// TestScan_configModule checks that a policy's module version fails a
+// target that selects another.
+func TestScan_configModule(t *testing.T) {
+	t.Parallel()
+
+	dir := configModule(t, "policy {\n  module = \"v1.0.0\"\n  fail_on = []\n}\n")
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, []string{"./cmd/b"})...)
+	if code != 1 || len(r.Packages) != 1 {
+		t.Fatalf("exit code = %d, packages = %+v; want 1 and one package\n%s", code, r.Packages, stderr)
+	}
+	i := slices.IndexFunc(r.Packages[0].Findings, func(f policy.Finding) bool { return f.Rule == "module-required" })
+	if i < 0 || r.Packages[0].Findings[i].Level != policy.LevelFail || r.Packages[0].Findings[i].Source != "fipsy.hcl" {
+		t.Errorf("findings = %+v, want a module-required fail from fipsy.hcl", r.Packages[0].Findings)
+	}
+}
+
+func TestScan_configErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, hcl  string
+		args       []string
+		wantStderr string
+	}{
+		{name: "invalid file", hcl: "policy {\n  fail_on = [\"approved\"]\n}\n", wantStderr: "fipsy.hcl:2,13-25: Invalid fail_on"},
+		{name: "invalid --fail-on", args: []string{"--fail-on", "outside-module,approved"}, wantStderr: `--fail-on: "approved" isn't a class`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := configModule(t, tt.hcl)
+			_, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir}, tt.args)...)
+			if code != 2 || !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("exit code = %d, stderr = %q; want 2 and %q", code, stderr, tt.wantStderr)
 			}
 		})
 	}

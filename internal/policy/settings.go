@@ -177,6 +177,30 @@ func CheckBuild(s Settings) Build {
 	return b
 }
 
+// RequireModule adds a fail when the build doesn't select module version v,
+// which a policy requires. source is where the policy says so, such as a
+// config file. An empty v requires nothing.
+func (b *Build) RequireModule(v, source string) {
+	if v == "" || b.Module != nil && b.Module.Version == v {
+		return
+	}
+	got := "no module version"
+	if b.Module != nil {
+		got = b.Module.Version
+	}
+	gofips140 := b.Settings.GOFIPS140
+	if gofips140 == "" {
+		gofips140 = "(unset)"
+	}
+	b.Findings = append(b.Findings, Finding{
+		Rule:     "module-required",
+		Level:    LevelFail,
+		Message:  fmt.Sprintf("The policy requires module %s, but GOFIPS140=%s selects %s.", v, gofips140, got),
+		Source:   source,
+		Evidence: []string{EvidenceDeclared},
+	})
+}
+
 // CustomRand reports whether a DefaultGODEBUG has cryptocustomrand=1, so
 // crypto APIs use a caller's random io.Reader instead of ignoring it.
 func CustomRand(defaultGODEBUG string) bool {

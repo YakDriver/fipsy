@@ -3,7 +3,10 @@
 // for build settings.
 package policy
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // LastChecked is when the module data was last compared with its sources: the
 // CMVP certificate pages and the Security Policies they link.
@@ -114,4 +117,15 @@ func newestActive() (Module, bool) {
 		}
 	}
 	return Module{}, false
+}
+
+// ModuleVersions lists the module versions fipsy knows, newest first.
+func ModuleVersions() []string {
+	return slices.Clone(allModules)
+}
+
+// KnownModule reports whether v is a module version fipsy knows, such as
+// "v1.26.0".
+func KnownModule(v string) bool {
+	return slices.Contains(allModules, v)
 }
