@@ -1,12 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"os"
@@ -49,6 +50,7 @@ type goDebugLine struct {
 var scanNotes = []string{
 	"GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.",
 	"Test files are out of scope: their //go:debug directives affect only test binaries.",
+	"Scans run the go command offline (GOPROXY=off, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
 }
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
@@ -67,7 +69,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 
 	env := goEnvOverrides{"GOFIPS140": *gofips140, "GOOS": *goos, "GOARCH": *goarch}
-	target, err := scanTarget(*dir, env)
+	target, goDebugFile, err := scanTarget(*dir, env)
 	if err != nil {
 		return err
 	}
@@ -79,14 +81,27 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("no main packages match %s: build settings apply to programs", strings.Join(patterns, " "))
 	}
 	slices.SortFunc(pkgs, func(a, b listedPackage) int { return strings.Compare(a.ImportPath, b.ImportPath) })
+	// The go command reports paths with symlinks resolved, such as
+	// /private/tmp for /tmp on macOS, so resolve the root the same way.
 	root, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
 	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return err
+	}
+
+	// godebug lines come from the workspace's go.work, or else the main
+	// module's go.mod. The go command ignores them in any other go.mod.
+	var fileLines []goDebugLine
+	if goDebugFile != "" {
+		if fileLines, err = goModGoDebug(goDebugFile); err != nil {
+			return err
+		}
+	}
 
 	base := policy.CheckBuild(target)
 	r := scanReport{Target: target, Module: base.Module, Notes: slices.Concat(scanNotes, base.Notes)}
-	modLines := map[string][]goDebugLine{}
 	for _, p := range pkgs {
 		s := target
 		s.DefaultGODEBUG = p.DefaultGODEBUG
@@ -96,15 +111,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if p.Module != nil && p.Module.GoMod != "" {
-			gm := p.Module.GoMod
-			if _, ok := modLines[gm]; !ok {
-				if modLines[gm], err = goModGoDebug(gm); err != nil {
-					return err
-				}
-			}
-			lines = append(slices.Clone(modLines[gm]), lines...)
-		}
+		lines = slices.Concat(fileLines, lines)
 		for i := range lines {
 			lines[i].File = relPath(root, lines[i].File)
 		}
@@ -173,16 +180,26 @@ func relPath(base, path string) string {
 // are left to the environment.
 type goEnvOverrides map[string]string
 
-// environ returns the process environment with the overrides applied.
+// offline keeps the go command from downloading modules, checksums, or a
+// toolchain, so scans stay offline. Missing local inputs become errors.
+var offline = goEnvOverrides{"GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local"}
+
+// environ returns the process environment with offline and the overrides
+// applied.
 func (o goEnvOverrides) environ() []string {
+	set := maps.Clone(offline)
+	for k, v := range o {
+		if v != "" {
+			set[k] = v
+		}
+	}
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return o[k] != ""
+		_, ok := set[k]
+		return ok
 	})
-	for _, k := range slices.Sorted(maps.Keys(o)) {
-		if v := o[k]; v != "" {
-			env = append(env, k+"="+v)
-		}
+	for _, k := range slices.Sorted(maps.Keys(set)) {
+		env = append(env, k+"="+set[k])
 	}
 	return env
 }
@@ -204,18 +221,26 @@ func goCommand(dir string, env goEnvOverrides, args ...string) ([]byte, error) {
 }
 
 // scanTarget reads the target build's settings from go env, with overrides.
-func scanTarget(dir string, env goEnvOverrides) (policy.Settings, error) {
-	out, err := goCommand(dir, env, "env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT")
+// It also returns the file whose godebug lines apply: go.work in workspace
+// mode, else the main module's go.mod, else "".
+func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile string, err error) {
+	out, err := goCommand(dir, env, "env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK", "GOMOD")
 	if err != nil {
-		return policy.Settings{}, err
+		return s, "", err
 	}
 	var e map[string]string
 	if err := json.Unmarshal(out, &e); err != nil {
-		return policy.Settings{}, fmt.Errorf("reading go env: %w", err)
+		return s, "", fmt.Errorf("reading go env: %w", err)
 	}
 	snapshot, err := resolveGOFIPS140(e["GOROOT"], e["GOFIPS140"])
 	if err != nil {
-		return policy.Settings{}, err
+		return s, "", err
+	}
+	switch {
+	case e["GOWORK"] != "" && e["GOWORK"] != "off":
+		goDebugFile = e["GOWORK"]
+	case e["GOMOD"] != "" && e["GOMOD"] != os.DevNull:
+		goDebugFile = e["GOMOD"]
 	}
 	return policy.Settings{
 		GoVersion:    e["GOVERSION"],
@@ -224,7 +249,7 @@ func scanTarget(dir string, env goEnvOverrides) (policy.Settings, error) {
 		CGOEnabled:   e["CGO_ENABLED"],
 		GOOS:         e["GOOS"],
 		GOARCH:       e["GOARCH"],
-	}, nil
+	}, goDebugFile, nil
 }
 
 // resolveGOFIPS140 turns a GOFIPS140 value into what build info would record,
@@ -260,13 +285,13 @@ type listedPackage struct {
 	Name           string
 	Dir            string
 	GoFiles        []string
+	CgoFiles       []string
 	DefaultGODEBUG string
-	Module         *struct{ GoMod string }
 }
 
 // mainPackages lists the main packages matching patterns.
 func mainPackages(dir string, env goEnvOverrides, patterns []string) ([]listedPackage, error) {
-	args := append([]string{"list", "-json=ImportPath,Name,Dir,GoFiles,DefaultGODEBUG,Module", "--"}, patterns...)
+	args := append([]string{"list", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,DefaultGODEBUG", "--"}, patterns...)
 	out, err := goCommand(dir, env, args...)
 	if err != nil {
 		return nil, err
@@ -285,22 +310,19 @@ func mainPackages(dir string, env goEnvOverrides, patterns []string) ([]listedPa
 }
 
 // sourceGoDebug returns the //go:debug directives in a package's non-test
-// files. The go command reads them only before the package clause.
+// files, including cgo files.
 func sourceGoDebug(p listedPackage) (lines []goDebugLine, err error) {
 	root, err := os.OpenRoot(p.Dir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	for _, name := range p.GoFiles {
-		f, err := root.Open(name)
+	for _, name := range slices.Concat(p.GoFiles, p.CgoFiles) {
+		src, err := root.ReadFile(name)
 		if err != nil {
 			return nil, err
 		}
-		found, err := fileGoDebug(f, filepath.Join(p.Dir, name))
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
+		found, err := fileGoDebug(src, filepath.Join(p.Dir, name))
 		if err != nil {
 			return nil, err
 		}
@@ -309,23 +331,31 @@ func sourceGoDebug(p listedPackage) (lines []goDebugLine, err error) {
 	return lines, nil
 }
 
-func fileGoDebug(r io.Reader, file string) ([]goDebugLine, error) {
+// fileGoDebug returns the //go:debug directives in a Go source file: line
+// comments before the package clause, as the go command reads them. It uses
+// go/parser, so text inside block comments doesn't count.
+func fileGoDebug(src []byte, file string) ([]goDebugLine, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, file, src, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
 	var lines []goDebugLine
-	sc := bufio.NewScanner(r)
-	for n := 1; sc.Scan(); n++ {
-		text := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(text, "package ") {
-			break
-		}
-		rest, ok := strings.CutPrefix(text, "//go:debug")
-		if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-			continue
-		}
-		if k, v, ok := strings.Cut(strings.TrimSpace(rest), "="); ok {
-			lines = append(lines, goDebugLine{Key: k, Value: v, File: file, Line: n})
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			if c.Pos() >= f.Package {
+				return lines, nil
+			}
+			rest, ok := strings.CutPrefix(c.Text, "//go:debug")
+			if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+				continue
+			}
+			if k, v, ok := strings.Cut(strings.TrimSpace(rest), "="); ok {
+				lines = append(lines, goDebugLine{Key: k, Value: v, File: file, Line: fset.Position(c.Pos()).Line})
+			}
 		}
 	}
-	return lines, sc.Err()
+	return lines, nil
 }
 
 // goModGoDebug returns the godebug settings in a go.mod file, in both the
