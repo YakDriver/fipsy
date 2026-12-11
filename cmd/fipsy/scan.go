@@ -121,10 +121,18 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
+	// A flag that's set, even to empty, which leaves the choice to go env,
+	// overrides the file.
+	pick := func(name, flagValue, fileValue string) string {
+		if set[name] {
+			return flagValue
+		}
+		return fileValue
+	}
 	env := goEnvOverrides{
-		"GOFIPS140": cmp.Or(*gofips140, conf.Target.GOFIPS140),
-		"GOOS":      cmp.Or(*goos, conf.Target.GOOS),
-		"GOARCH":    cmp.Or(*goarch, conf.Target.GOARCH),
+		"GOFIPS140": pick("gofips140", *gofips140, conf.Target.GOFIPS140),
+		"GOOS":      pick("goos", *goos, conf.Target.GOOS),
+		"GOARCH":    pick("goarch", *goarch, conf.Target.GOARCH),
 	}
 	target, goDebugFile, err := scanTarget(*dir, env)
 	if err != nil {
@@ -166,7 +174,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		testsNote = withTestsNote
 	}
 	r := scanReport{
-		Target: target, Module: base.Module, Config: relPath(root, conf.File), FailOn: failOn,
+		Target: target, Module: base.Module, Config: rootPath(root, conf.File), FailOn: failOn,
 		Notes: slices.Concat(scanNotes, []string{testsNote}, base.Notes),
 	}
 	for _, p := range pkgs {
@@ -182,10 +190,13 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		if err := checkGoDebug(p.DefaultGODEBUG, lines); err != nil {
 			return err
 		}
-		lines = slices.Concat(fileLines, lines)
+		for i := range fileLines {
+			fileLines[i].File = rootPath(root, fileLines[i].File)
+		}
 		for i := range lines {
 			lines[i].File = relPath(root, lines[i].File)
 		}
+		lines = slices.Concat(fileLines, lines)
 		r.Packages = append(r.Packages, scanPackage{
 			Package:        p.ImportPath,
 			DefaultGODEBUG: p.DefaultGODEBUG,
@@ -262,6 +273,20 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// rootPath returns path, a file at the module or workspace root, relative to
+// base, which is at or below that root. Like relPath, it keeps reports from
+// depending on where the tree is checked out.
+func rootPath(base, path string) string {
+	if path == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
 }
 
 // relPath returns path relative to base when it's inside base, so reports
@@ -384,7 +409,10 @@ func goFlagsTags(goflags string) (string, error) {
 	var tags string
 	for _, f := range fields {
 		// The go command accepts -flag and --flag.
-		if v, ok := strings.CutPrefix(strings.TrimPrefix(f, "--"), "-tags="); ok {
+		if strings.HasPrefix(f, "--") {
+			f = f[1:]
+		}
+		if v, ok := strings.CutPrefix(f, "-tags="); ok {
 			tags = v
 		}
 	}

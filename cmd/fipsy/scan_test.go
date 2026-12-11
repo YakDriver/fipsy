@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -412,13 +413,9 @@ func TestScan_workspace(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
 	}
 	p := r.Packages[0]
-	// go.work is outside the scanned module, so its path stays absolute,
-	// with symlinks resolved as the go command reports it.
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []goDebugLine{{Key: "fips140", Value: "off", File: filepath.Join(resolved, "go.work"), Line: 5}}
+	// go.work is above the scanned module, and its path is relative to the
+	// scanned directory, so the report doesn't depend on the checkout.
+	want := []goDebugLine{{Key: "fips140", Value: "off", File: "../go.work", Line: 5}}
 	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
 		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
 	}
@@ -1093,6 +1090,8 @@ func TestGoFlagsTags(t *testing.T) {
 		{goflags: "", want: ""},
 		{goflags: "-mod=mod -tags=a,b", want: "a,b"},
 		{goflags: "--tags=a -tags=c", want: "c"},
+		{goflags: "--tags=fipsytag", want: "fipsytag"},
+		{goflags: "-tags=a --tags=b", want: "b"},
 		{goflags: "-tags= -trimpath", want: ""},
 		{goflags: "-tagsx=a", want: ""},
 	}
@@ -1133,5 +1132,29 @@ func TestScan_configTagsOverrideGOFLAGS(t *testing.T) {
 				t.Errorf("exit code %d, rules %q, tags %q; want 1, %q, %q\n%s", code, rules, r.Target.Tags, tt.wantRules, tt.wantTags, stderr)
 			}
 		})
+	}
+}
+
+// TestScan_configBelowRoot checks a scan of a subdirectory: the file at the
+// module root applies, its path is relative to the scanned directory, and
+// empty target flags leave the choice to go env.
+func TestScan_configBelowRoot(t *testing.T) {
+	t.Parallel()
+
+	// A GOARCH in the file that isn't the host's, so the test tells which
+	// one wins.
+	goarch := "arm64"
+	if runtime.GOARCH == goarch {
+		goarch = "amd64"
+	}
+	dir := configModule(t, "target {\n  goarch = \""+goarch+"\"\n}\npolicy {\n  module = \"v1.0.0\"\n}\n")
+	r, code, stderr := scanJSON(t, "-C", filepath.Join(dir, "cmd"), "--gofips140", "v1.26.0", "--goos", "linux", "--goarch=", "./b")
+	if code != 1 || r.Config != "../fipsy.hcl" || r.Target.GOARCH != runtime.GOARCH || len(r.Packages) != 1 {
+		t.Fatalf("exit code %d, config %q, GOARCH %s, packages %d; want 1, ../fipsy.hcl, %s, 1\n%s",
+			code, r.Config, r.Target.GOARCH, len(r.Packages), runtime.GOARCH, stderr)
+	}
+	i := slices.IndexFunc(r.Packages[0].Findings, func(f policy.Finding) bool { return f.Rule == "module-required" })
+	if i < 0 || r.Packages[0].Findings[i].Source != "../fipsy.hcl" {
+		t.Errorf("findings = %+v, want a module-required fail from ../fipsy.hcl", r.Packages[0].Findings)
 	}
 }
