@@ -20,29 +20,41 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 )
 
-// differences returns the cases where fips140=only and the static class
-// for module version module disagree by design. Each names the rule whose
-// Only field says why. A listed case that stops differing fails too, so a
-// Go release that changes fips140=only shows up here.
-func differences(module string) map[string]string {
-	d := map[string]string{
+// difference is a case where fips140=only and the static class disagree
+// by design. rule's Only field says why. The case has to report exactly
+// rules and end with result, ok or rejected, so the exception can't hide
+// another rule or a change in fips140=only.
+type difference struct {
+	rule   string
+	rules  []string
+	result string
+}
+
+// differences returns the differences for module version module.
+func differences(module string) map[string]difference {
+	d := map[string]difference{
 		// The Security Policy allows GCM with caller nonces for decryption,
 		// and fips140=only rejects the constructor.
-		"gcmDecryptOnly":      "gcm-nonce",
-		"ecb":                 "ecb",
-		"ecdsaSignRandomSHA1": "ecdsa-hash",
+		"gcmDecryptOnly":      {rule: "gcm-nonce", result: "rejected"},
+		"ecb":                 {rule: "ecb", rules: []string{"ecb"}, result: "ok"},
+		"ecdsaSignRandomSHA1": {rule: "ecdsa-hash", rules: []string{"ecdsa-hash"}, result: "ok"},
 	}
 	switch module {
 	case "v1.26.0":
 		// Under 1,000 iterations, only Security Policy 5581 rejects PBKDF2.
-		d["pbkdf2FewIterations"] = "pbkdf2-iterations"
+		d["pbkdf2FewIterations"] = difference{rule: "pbkdf2-iterations", rules: []string{"pbkdf2-iterations"}, result: "ok"}
 	case "v1.0.0":
 		// Security Policy 5247 has no PBKDF2 key length rule, and
 		// fips140=only applies one anyway.
-		d["pbkdf2ShortKey"] = "pbkdf2-key"
+		d["pbkdf2ShortKey"] = difference{rule: "pbkdf2-key", result: "rejected"}
 	}
 	return d
 }
+
+// onlyMarker is in every error and panic message from fips140=only. A
+// failure without it is about something else, such as a bad input, and
+// doesn't show enforcement.
+const onlyMarker = "FIPS 140-only mode"
 
 // modules are the module versions the program is built against.
 var modules = []string{"v1.26.0", "v1.0.0"}
@@ -101,20 +113,30 @@ func TestDifferential(t *testing.T) {
 							t.Errorf("%s: %s is unknown; a case has to resolve statically", name, u.Rule)
 						}
 					}
-					flagged, rejected := len(uses) > 0, got.result != "ok"
-					rule, listed := differences[name]
+					if got.result != "ok" && !strings.Contains(got.msg, onlyMarker) {
+						t.Errorf("%s: %s for another reason than fips140=only: %s", name, got.result, got.msg)
+						continue
+					}
+					outcome := "ok"
+					if got.result != "ok" {
+						outcome = "rejected"
+					}
+					d, listed := differences[name]
 					switch {
-					case flagged == rejected && listed:
-						t.Errorf("%s: listed as a difference (%s), but fips140=only and fipsy agree: %s, %q", name, rule, got.result, rules)
-					case flagged != rejected && !listed:
+					case listed && (!slices.Equal(rules, d.rules) || outcome != d.result):
+						t.Errorf("%s: listed as a difference (%s) with %q and %s, got %q and %s (%s)", name, d.rule, d.rules, d.result, rules, outcome, got.msg)
+					case !listed && (len(uses) > 0) != (outcome == "rejected"):
 						t.Errorf("%s: fips140=only %s (%s), fipsy reports %q", name, got.result, got.msg, rules)
 					}
 				}
 			})
 		}
-		for name, id := range differences {
-			if r, ok := policy.RuleByID(id); !ok || r.Only == "" {
-				t.Errorf("difference %s: rule %s has no Only field to explain it", name, id)
+		for name, d := range differences {
+			if r, ok := policy.RuleByID(d.rule); !ok || r.Only == "" {
+				t.Errorf("difference %s: rule %s has no Only field to explain it", name, d.rule)
+			}
+			if (len(d.rules) > 0) == (d.result == "rejected") {
+				t.Errorf("difference %s: %q and %s agree, so it isn't a difference", name, d.rules, d.result)
 			}
 		}
 	}

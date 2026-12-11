@@ -120,8 +120,16 @@ func run(f func() error) (result, msg string) {
 	return "ok", ""
 }
 
-// customReader is a random source that isn't crypto/rand.Reader.
-func customReader() *bytes.Reader { return bytes.NewReader(make([]byte, 1<<16)) }
+// customReader is a random source that isn't crypto/rand.Reader. Its bytes
+// aren't zero, so key generation that reads it can't loop on a zero
+// scalar.
+func customReader() *bytes.Reader {
+	b := make([]byte, 1<<16)
+	for i := range b {
+		b[i] = byte(i%251 + 1)
+	}
+	return bytes.NewReader(b)
+}
 
 type blockWrap struct{ cipher.Block }
 
