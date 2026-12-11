@@ -67,7 +67,13 @@ func run(pass *analysis.Pass, cfg Config) []policy.Use {
 		if arg != "" {
 			msg = fmt.Sprintf("%s with %s (%s): %s", fn.FullName(), arg, r.Class, r.Reason)
 		}
-		pass.Report(analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: r.Source})
+		// A source can name a section after its URL, such as "...pdf
+		// Table 8". The link is the URL, and the message names the section.
+		url, section := r.SourceURL()
+		if section != "" {
+			msg += " See " + section + "."
+		}
+		pass.Report(analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: url})
 	}
 
 	// The file's own name: a //line directive can name any file, so the

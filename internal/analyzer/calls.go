@@ -166,7 +166,9 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) {
 		k.add(pos, fn, "", "decrypt", k.rule("cfb"))
 	case "crypto/cipher.NewOFB":
 		k.add(pos, fn, "", "", k.rule("ofb"))
-	case "crypto/cipher.NewCBCEncrypter", "crypto/cipher.NewCBCDecrypter", "crypto/cipher.NewCTR", "crypto/cipher.NewGCMWithRandomNonce":
+	// NewGCMWithRandomNonce needs no check: it returns an error for any
+	// block but AES, so it never runs GCM outside the module.
+	case "crypto/cipher.NewCBCEncrypter", "crypto/cipher.NewCBCDecrypter", "crypto/cipher.NewCTR":
 		k.block(pos, fn, arg(0), "")
 	case "crypto/cipher.NewGCM", "crypto/cipher.NewGCMWithNonceSize", "crypto/cipher.NewGCMWithTagSize":
 		k.block(pos, fn, arg(0), "")

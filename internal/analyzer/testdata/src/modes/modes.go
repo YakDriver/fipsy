@@ -51,6 +51,15 @@ func outside(key, iv []byte) {
 	d.Encrypt(key, key)
 }
 
+// NewGCMWithRandomNonce fails unless the block is AES, so the block
+// doesn't need to be known.
+func randomNonce(b cipher.Block, m myBlock) {
+	cipher.NewGCMWithRandomNonce(b)
+	cipher.NewGCMWithRandomNonce(m)
+	f := cipher.NewGCMWithRandomNonce
+	f(b)
+}
+
 func unknownBlocks(b cipher.Block, iv, dst, src []byte) cipher.AEAD {
 	cipher.NewCBCEncrypter(b, iv) // want `NewCBCEncrypter with block: b \(unknown\): fipsy can't tell whether the cipher.Block is AES`
 	b.Encrypt(dst, src)           // want `\(crypto/cipher.Block\).Encrypt with block: b \(unknown\)`

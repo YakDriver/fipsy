@@ -94,6 +94,13 @@ func (r Rule) forwardsFn(fn string) bool {
 	})
 }
 
+// SourceURL splits the rule's source into its URL and the section it names,
+// such as "Table 8". section is empty when the source is only a URL.
+func (r Rule) SourceURL() (url, section string) {
+	url, section, _ = strings.Cut(r.Source, " ")
+	return url, section
+}
+
 // Covers reports whether the rule applies to module version v. An empty v,
 // when the target's module isn't known, gets every rule.
 func (r Rule) Covers(v string) bool {

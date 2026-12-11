@@ -1,6 +1,8 @@
 package analyzer_test
 
 import (
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/YakDriver/fipsy/internal/analyzer"
@@ -29,5 +31,28 @@ func TestAnalyzer_calls(t *testing.T) {
 
 			analysistest.Run(t, analysistest.TestData(), analyzer.New(tt.cfg), tt.pkg)
 		})
+	}
+}
+
+// TestAnalyzer_diagnosticURLs checks that each diagnostic links to a URL,
+// with no section text appended, and that the message names the section.
+func TestAnalyzer_diagnosticURLs(t *testing.T) {
+	t.Parallel()
+
+	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{Module: "v1.26.0"}), "kdfs")
+	var sections int
+	for _, r := range results {
+		for _, d := range r.Diagnostics {
+			u, err := url.Parse(d.URL)
+			if err != nil || u.Scheme != "https" || strings.ContainsAny(d.URL, " %") {
+				t.Errorf("%s: URL %q isn't a plain https URL", d.Category, d.URL)
+			}
+			if strings.HasSuffix(d.Message, " See Table 8.") || strings.HasSuffix(d.Message, " See §2.7.") {
+				sections++
+			}
+		}
+	}
+	if sections == 0 {
+		t.Error("no diagnostic names its Security Policy section")
 	}
 }
