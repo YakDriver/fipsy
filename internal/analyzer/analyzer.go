@@ -72,9 +72,14 @@ func run(pass *analysis.Pass, deps map[string]string, pkgs map[string]bool, incl
 					}
 				}
 			case *ast.Ident:
+				fn := funcOf(pass, n)
+				switch {
+				case fn == nil || fn.FullName() == hashNew:
+				case fn.FullName() == "crypto.RegisterHash":
+					add(n.Pos(), fn, "", policy.RegisterHashRule())
 				// A call through an interface doesn't choose an algorithm.
 				// The call that made the value did, and it's a use itself.
-				if fn := funcOf(pass, n); fn != nil && fn.FullName() != hashNew && !isInterfaceMethod(fn) {
+				case !isInterfaceMethod(fn):
 					if r, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), deps); ok {
 						add(n.Pos(), fn, "", r)
 					}

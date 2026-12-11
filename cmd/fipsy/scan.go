@@ -464,20 +464,25 @@ func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[stri
 	if err != nil {
 		return nil, err
 	}
-	if goflags := strings.TrimSpace(string(out)); strings.Contains(goflags, "modfile") {
-		if strings.ContainsAny(goflags, `"'`) {
-			return nil, fmt.Errorf("GOFLAGS %q: quoted values with -modfile aren't supported", goflags)
-		}
+	flags, err := splitQuoted(strings.TrimSpace(string(out)))
+	if err != nil {
+		return nil, fmt.Errorf("parsing GOFLAGS: %w", err)
+	}
+	if slices.ContainsFunc(flags, isModfileFlag) {
 		var rest []string
-		for f := range strings.FieldsSeq(goflags) {
-			if strings.HasPrefix(f, "-modfile=") || strings.HasPrefix(f, "--modfile=") {
+		for _, f := range flags {
+			if isModfileFlag(f) {
 				cfg.BuildFlags = append(cfg.BuildFlags, f)
 			} else {
 				rest = append(rest, f)
 			}
 		}
+		goflags, err := joinQuoted(rest)
+		if err != nil {
+			return nil, fmt.Errorf("GOFLAGS: %w", err)
+		}
 		// The last value of a variable wins.
-		cfg.Env = append(cfg.Env, "GOFLAGS="+strings.Join(rest, " "))
+		cfg.Env = append(cfg.Env, "GOFLAGS="+goflags)
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
@@ -505,6 +510,55 @@ func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[stri
 	// same use can come twice.
 	slices.SortFunc(uses, compareUses)
 	return slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 }), nil
+}
+
+func isModfileFlag(f string) bool {
+	return strings.HasPrefix(f, "-modfile=") || strings.HasPrefix(f, "--modfile=")
+}
+
+// splitQuoted splits GOFLAGS into flags as the go command does
+// (cmd/internal/quoted.Split): fields separated by spaces, where a field may
+// be wrapped in single or double quotes, with no escapes inside.
+func splitQuoted(s string) ([]string, error) {
+	var fields []string
+	for {
+		s = strings.TrimLeft(s, " \t\n\r")
+		if s == "" {
+			return fields, nil
+		}
+		if q := s[0]; q == '"' || q == '\'' {
+			f, rest, ok := strings.Cut(s[1:], string(q))
+			if !ok {
+				return nil, fmt.Errorf("unterminated %c string", q)
+			}
+			fields, s = append(fields, f), rest
+			continue
+		}
+		i := strings.IndexAny(s, " \t\n\r")
+		if i < 0 {
+			i = len(s)
+		}
+		fields, s = append(fields, s[:i]), s[i:]
+	}
+}
+
+// joinQuoted is the inverse of splitQuoted (cmd/internal/quoted.Join): it
+// quotes a field that has a space or a quote with the other kind of quote.
+func joinQuoted(fields []string) (string, error) {
+	quoted := make([]string, len(fields))
+	for i, f := range fields {
+		switch {
+		case !strings.ContainsAny(f, " \t\n\r'\""):
+			quoted[i] = f
+		case !strings.Contains(f, "'"):
+			quoted[i] = "'" + f + "'"
+		case !strings.Contains(f, `"`):
+			quoted[i] = `"` + f + `"`
+		default:
+			return "", fmt.Errorf("flag %q has both single and double quotes", f)
+		}
+	}
+	return strings.Join(quoted, " "), nil
 }
 
 func compareUses(a, b policy.Use) int {

@@ -52,7 +52,8 @@ func TestRuleFor(t *testing.T) {
 		{pkg: "golang.org/x/crypto/nacl", fn: "F", want: "nacl"},
 		{pkg: "golang.org/x/crypto/nacl/box", fn: "Seal", want: "nacl"},
 		{pkg: "golang.org/x/crypto/naclx", fn: "F", want: ""},
-		{pkg: "golang.org/x/crypto/ed25519", fn: "Sign", want: ""},
+		// Without a version, x/crypto/ed25519 may predate forwarding.
+		{pkg: "golang.org/x/crypto/ed25519", fn: "Sign", want: "x-ed25519"},
 		{pkg: "golang.org/x/crypto/ssh", fn: "Dial", want: ""},
 		{pkg: "", fn: "F", want: ""},
 	}

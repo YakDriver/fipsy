@@ -57,7 +57,7 @@ func TestAnalyzer_result(t *testing.T) {
 	u := uses[0]
 	want := policy.Use{
 		Rule: "md5", Class: policy.ClassOutsideModule, Function: "(crypto.Hash).New", Argument: "crypto.MD5",
-		Package: "hashes", File: u.File, Line: 19, Column: 13,
+		Package: "hashes", File: u.File, Line: 21, Column: 13,
 		Message: u.Message, Source: u.Source, Evidence: []string{policy.EvidenceReferenced},
 	}
 	if !slices.Equal(u.Evidence, want.Evidence) || u.Rule != want.Rule || u.Class != want.Class ||

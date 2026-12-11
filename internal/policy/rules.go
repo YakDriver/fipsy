@@ -68,8 +68,9 @@ type Rule struct {
 	// forwards lists functions that call the standard library from the
 	// golang.org/x/crypto version forwardsFrom on. Older versions, and every
 	// other function in the package, implement the algorithm themselves. An
-	// entry covers the function's closures too, and an entry ending in "."
-	// covers every method of a type, including promoted ones.
+	// entry covers the function's closures too, an entry ending in "."
+	// covers every method of a type, including promoted ones, and "*" covers
+	// every function.
 	forwards     []string
 	forwardsFrom string
 }
@@ -78,6 +79,9 @@ type Rule struct {
 // closure in one, or a method of a forwarding type.
 func (r Rule) forwardsFn(fn string) bool {
 	return slices.ContainsFunc(r.forwards, func(f string) bool {
+		if f == "*" {
+			return true
+		}
 		if strings.HasSuffix(f, ".") {
 			return strings.HasPrefix(fn, f)
 		}
@@ -178,12 +182,21 @@ var rules = []Rule{
 		// shakeWrapper embeds *crypto/sha3.SHAKE, so its own and promoted
 		// methods forward.
 		"(*shakeWrapper).", "shakeWrapper."),
+	withForwards(outside("x-ed25519", "golang.org/x/crypto/ed25519/",
+		"Ed25519 implemented outside the module. From golang.org/x/crypto commit ea8f1a30c443 (June 2019), the package forwards to crypto/ed25519 on Go 1.13 and later.",
+		"https://github.com/golang/crypto/commit/ea8f1a30c4438cc8b13f05538385ad8dc6049b43"),
+		"v0.0.0-20190618222545-ea8f1a30c443", "*"),
 	outside("protonmail-go-crypto", "github.com/ProtonMail/go-crypto/", "Part of a third-party cryptography module: outside the module", cert5581),
 	outside("circl", "github.com/cloudflare/circl/", "Part of a third-party cryptography module: outside the module", cert5581),
 	{
 		ID: "hash-unknown", Class: ClassUnknown, Modules: allModules,
 		Reason: "The crypto.Hash isn't a known constant, so fipsy can't tell whether it's an approved hash.",
 		Source: fips140onlyTest,
+	},
+	{
+		ID: "register-hash", Class: ClassUnknown, Modules: allModules,
+		Reason: "RegisterHash replaces the implementation that (crypto.Hash).New returns for the hash, in the whole program, so fipsy can't tell which implementation those calls use.",
+		Source: "https://github.com/golang/go/blob/go1.27.5/src/crypto/crypto.go",
 	},
 	{
 		ID: "hash-registered", Class: ClassUnknown, Modules: allModules,
@@ -280,6 +293,13 @@ func HashRule(name string, deps map[string]string, pkgs map[string]bool) (r Rule
 		return RuleFor(pkg, "New", nil)
 	}
 	return ruleByID("hash-unknown"), true
+}
+
+// RegisterHashRule returns the rule for crypto.RegisterHash. It isn't in
+// RuleFor, because the standard library's hash packages call it in every
+// program, so it means something only in scanned source.
+func RegisterHashRule() Rule {
+	return ruleByID("register-hash")
 }
 
 func ruleByID(id string) Rule {

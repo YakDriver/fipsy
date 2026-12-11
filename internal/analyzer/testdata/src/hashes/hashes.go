@@ -3,7 +3,9 @@ package hashes
 
 import (
 	"crypto"
-	_ "crypto/sha256"
+	"crypto/sha256"
+	"hash"
+	"hash/crc32"
 )
 
 const myHash = crypto.MD5
@@ -36,4 +38,10 @@ func notConstants(h crypto.Hash, opts crypto.SignerOpts) {
 	crypto.Hash(99).New() // want `with crypto.Hash\(99\) \(unknown\)`
 	g := crypto.Hash.New  // want `\(crypto.Hash\).New \(unknown\)`
 	_ = g
+}
+
+// RegisterHash changes what every crypto.SHA256.New() in the program returns.
+func register() {
+	crypto.RegisterHash(crypto.SHA256, func() hash.Hash { return crc32.NewIEEE() }) // want `crypto.RegisterHash \(unknown\): RegisterHash replaces the implementation`
+	_ = sha256.New
 }

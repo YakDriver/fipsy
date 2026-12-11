@@ -3,8 +3,9 @@ package policy
 import (
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 // EvidenceLinked is the evidence kind for functions in a program's binary
@@ -117,40 +118,11 @@ func moduleOf(pkg string, deps map[string]string) string {
 	return best + "@" + deps[best]
 }
 
-// versionBefore reports whether module version v is older than want. Both
-// are "vMAJOR.MINOR.PATCH", and v may have a prerelease or pseudo-version
-// suffix, which sorts before its release. A missing or unparsable v counts as
-// older, so an unknown version never hides an implementation.
+// versionBefore reports whether module version v is older than want, in
+// semantic version order: a prerelease or pseudo-version sorts before its
+// release, and pseudo-versions sort by commit time. A missing or invalid v,
+// including a replacement such as "=> ../crypto", counts as older, so an
+// unknown version never hides an implementation.
 func versionBefore(v, want string) bool {
-	a, pre, ok := parseVersion(v)
-	if !ok {
-		return true
-	}
-	b, _, _ := parseVersion(want)
-	if c := slices.Compare(a, b); c != 0 {
-		return c < 0
-	}
-	return pre
-}
-
-// parseVersion returns the numbers of a "vMAJOR.MINOR.PATCH" version and
-// whether it has a prerelease suffix.
-func parseVersion(v string) (nums []int, prerelease bool, ok bool) {
-	v, ok = strings.CutPrefix(v, "v")
-	if !ok {
-		return nil, false, false
-	}
-	v, _, _ = strings.Cut(v, "+")
-	core, pre, hasPre := strings.Cut(v, "-")
-	for p := range strings.SplitSeq(core, ".") {
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return nil, false, false
-		}
-		nums = append(nums, n)
-	}
-	if len(nums) != 3 {
-		return nil, false, false
-	}
-	return nums, hasPre && pre != "", true
+	return !semver.IsValid(v) || semver.Compare(v, want) < 0
 }

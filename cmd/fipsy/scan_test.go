@@ -601,25 +601,96 @@ func TestScan_defaultGoDebug(t *testing.T) {
 }
 
 // TestScan_modfile checks that with -modfile in GOFLAGS, the godebug lines
-// come from the file the go command reads, not go.mod.
+// come from the file the go command reads, not go.mod, including with
+// quoted flags.
 //
 // Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
 func TestScan_modfile(t *testing.T) {
-	dir := writeTree(t, map[string]string{
-		"go.mod":  "module d\n\ngo 1.27.5\n\ngodebug fips140=on\n",
-		"alt.mod": "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
-		"main.go": "package main\n\nfunc main() {}\n",
-	})
-	t.Setenv("GOFLAGS", "-modfile=alt.mod")
-
-	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+	tests := []struct {
+		name, goflags, modfile string
+	}{
+		{name: "plain", goflags: "-modfile=alt.mod", modfile: "alt.mod"},
+		{name: "quoted modfile with a space", goflags: "'-modfile=alt file.mod'", modfile: "alt file.mod"},
+		{name: "another quoted flag", goflags: `-modfile=alt.mod "-ldflags=-s -w"`, modfile: "alt.mod"},
 	}
-	p := r.Packages[0]
-	want := []goDebugLine{{Key: "fips140", Value: "off", File: "alt.mod", Line: 5}}
-	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
-		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"go.mod":   "module d\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+				tt.modfile: "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
+				"main.go":  "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+			})
+			t.Setenv("GOFLAGS", tt.goflags)
+
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+			}
+			p := r.Packages[0]
+			want := []goDebugLine{{Key: "fips140", Value: "off", File: tt.modfile, Line: 5}}
+			if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
+				t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
+			}
+			if len(r.Uses) != 1 || r.Uses[0].Rule != "md5" {
+				t.Errorf("uses = %+v, want the md5 use", r.Uses)
+			}
+		})
+	}
+}
+
+func TestSplitQuoted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in      string
+		want    []string
+		wantErr bool
+	}{
+		{in: "", want: nil},
+		{in: "  -mod=mod\t-trimpath ", want: []string{"-mod=mod", "-trimpath"}},
+		{in: `'-ldflags=-s -w' "-gcflags=all=-N -l"`, want: []string{"-ldflags=-s -w", "-gcflags=all=-N -l"}},
+		{in: `-tags=a'b`, want: []string{"-tags=a'b"}},
+		{in: `'-ldflags=-X "a=b c"'`, want: []string{`-ldflags=-X "a=b c"`}},
+		{in: `'-ldflags=-s`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := splitQuoted(tt.in)
+			if (err != nil) != tt.wantErr || !slices.Equal(got, tt.want) {
+				t.Fatalf("splitQuoted(%q) = %q, %v; want %q, error %t", tt.in, got, err, tt.want, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			// Joining and splitting again gives the same flags.
+			joined, err := joinQuoted(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, err := splitQuoted(joined); err != nil || !slices.Equal(again, got) {
+				t.Errorf("round trip through %q = %q, %v; want %q", joined, again, err, got)
+			}
+		})
+	}
+	if _, err := joinQuoted([]string{`-ldflags=-X 'a' "b"`}); err == nil {
+		t.Error("joinQuoted accepted a flag with both quotes")
+	}
+}
+
+// TestScan_registerHash checks that crypto.RegisterHash in scanned code is
+// unknown: it changes what crypto.Hash.New returns for the whole program.
+func TestScan_registerHash(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module h\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto\"\n\t\"hash\"\n\t\"hash/crc32\"\n)\n\nfunc main() {\n\tcrypto.RegisterHash(crypto.SHA256, func() hash.Hash { return crc32.NewIEEE() })\n\tcrypto.SHA256.New()\n}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Rule != "register-hash" || r.Uses[0].Class != "unknown" {
+		t.Errorf("exit code = %d, uses = %+v; want 1 and one register-hash use\n%s", code, r.Uses, stderr)
 	}
 }
 
