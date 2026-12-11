@@ -91,6 +91,16 @@ func unknown(key []byte, h func() hash.Hash, iter int, password string) {
 
 func set(*int) {}
 
+// Keys from a hash's Sum have the digest's length, and generic functions
+// are checked when instantiated.
+func digests(password string, x []byte) {
+	sum := sha256.Sum256(x)
+	hmac.New(sha256.New, sum[:])
+	short := sha256.Sum224(x)
+	hmac.New(sha256.New, short[:10])                                       // want `with key: 10 bytes \(not-allowed\)`
+	pbkdf2.Key[hash.Hash](sha256.New, password, make([]byte, 8), 4096, 32) // want `crypto/pbkdf2.Key with salt: 8 bytes \(not-allowed\)`
+}
+
 // Conversions keep their element counts. A []rune has as many elements as
 // the string has runes, not bytes.
 func conversions(rs []rune) {

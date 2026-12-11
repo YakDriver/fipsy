@@ -142,3 +142,31 @@ func ownInterfaces(key, dst, src []byte, unknownEnc encrypter, enc encoder) {
 	var de encrypter = d
 	de.Encrypt(dst, src)
 }
+
+type sealer struct{ aead cipher.AEAD }
+
+// wrapper forwards to an embedded block, which may be AES.
+type wrapper struct{ cipher.Block }
+
+func (w *wrapper) Encrypt(dst, src []byte) {
+	w.Block.Encrypt(dst, src) // want `\(crypto/cipher.Block\).Encrypt with block: w.Block \(unknown\)`
+}
+
+// Each AEAD here leaves fipsy's view, so its direction is unknown.
+func aeadShapes(key, nonce, dst, src []byte) {
+	b, _ := aes.NewCipher(key)
+	var s sealer
+	s.aead, _ = cipher.NewGCM(b) // want `NewGCM \(unknown\): The AEAD`
+	must(cipher.NewGCM(b))       // want `NewGCM \(unknown\): The AEAD`
+	var g cipher.AEAD
+	g, _ = cipher.NewGCM(b) // want `NewGCM \(unknown\): The AEAD`
+	g.Seal(dst, nonce, src, nil)
+	h, _ := cipher.NewGCM(b) // want `NewGCM \(unknown\): The AEAD`
+	seal := h.Seal
+	seal(dst, nonce, src, nil)
+	i, _ := cipher.NewGCM(b) // want `NewGCM \(unknown\): The AEAD`
+	j := i
+	j.Seal(dst, nonce, src, nil)
+}
+
+func must(a cipher.AEAD, err error) cipher.AEAD { return a }
