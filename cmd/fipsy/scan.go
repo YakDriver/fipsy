@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,7 +17,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/policy"
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/checker"
+	"golang.org/x/tools/go/packages"
 )
 
 // scanReport is the output of fipsy scan.
@@ -26,7 +31,10 @@ type scanReport struct {
 	// Module is the module version the target's GOFIPS140 names, or nil.
 	Module   *policy.Module `json:"module"`
 	Packages []scanPackage  `json:"packages"`
-	Notes    []string       `json:"notes"`
+	// Uses are references in the scanned packages' source to cryptography
+	// that a rule covers, sorted by position.
+	Uses  []policy.Use `json:"uses"`
+	Notes []string     `json:"notes"`
 }
 
 // scanPackage is one main package's declared settings and findings.
@@ -49,9 +57,14 @@ type goDebugLine struct {
 
 var scanNotes = []string{
 	"GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.",
-	"Test files are out of scope: their //go:debug directives affect only test binaries.",
 	"Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
+	"Uses are references in the scanned packages, not in their dependencies. A reference doesn't mean main can reach it.",
 }
+
+const (
+	noTestsNote   = "Test files are out of scope: their uses aren't reported, and their //go:debug directives affect only test binaries. --include-tests adds their uses."
+	withTestsNote = "Test files are in scope (--include-tests) for uses. Their //go:debug directives still don't count: they affect only test binaries."
+)
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -60,6 +73,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	gofips140 := fs.String("gofips140", "", "GOFIPS140 of the target build (default: go env GOFIPS140)")
 	goos := fs.String("goos", "", "GOOS of the target build (default: go env GOOS)")
 	goarch := fs.String("goarch", "", "GOARCH of the target build (default: go env GOARCH)")
+	includeTests := fs.Bool("include-tests", false, "report uses in test files too")
 	if help, err := parse(fs, args, stderr); help || err != nil {
 		return err
 	}
@@ -73,7 +87,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pkgs, err := mainPackages(*dir, env, patterns)
+	pkgs, deps, err := listPackages(*dir, env, patterns, *includeTests)
 	if err != nil {
 		return err
 	}
@@ -101,7 +115,11 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 
 	base := policy.CheckBuild(target)
-	r := scanReport{Target: target, Module: base.Module, Notes: slices.Concat(scanNotes, base.Notes)}
+	testsNote := noTestsNote
+	if *includeTests {
+		testsNote = withTestsNote
+	}
+	r := scanReport{Target: target, Module: base.Module, Notes: slices.Concat(scanNotes, []string{testsNote}, base.Notes)}
 	for _, p := range pkgs {
 		s := target
 		s.DefaultGODEBUG = p.DefaultGODEBUG
@@ -126,6 +144,15 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		})
 	}
 
+	// After the //go:debug checks: go build rejects the same directives, but
+	// with less context.
+	if r.Uses, err = sourceUses(*dir, env, patterns, deps, *includeTests); err != nil {
+		return err
+	}
+	for i := range r.Uses {
+		r.Uses[i].File = relPath(root, r.Uses[i].File)
+	}
+
 	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
 		return err
 	}
@@ -133,6 +160,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		if slices.ContainsFunc(p.Findings, func(f policy.Finding) bool { return f.Level == policy.LevelFail }) {
 			return errFindings
 		}
+	}
+	if slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return slices.Contains(policy.DefaultFailOn, u.Class) }) {
+		return errFindings
 	}
 	return nil
 }
@@ -161,6 +191,19 @@ func (r scanReport) text(w io.Writer) error {
 		if len(p.Findings) == 0 {
 			b.WriteString("  No findings.\n")
 		}
+	}
+	if len(r.Uses) == 0 {
+		b.WriteString("No uses in the scanned packages.\n")
+	} else {
+		fmt.Fprintf(&b, "Uses (evidence: %s):\n", policy.EvidenceReferenced)
+	}
+	for _, u := range r.Uses {
+		fn := u.Function
+		if u.Argument != "" {
+			fn += " with " + u.Argument
+		}
+		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
+			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "Note: %s\n", n)
@@ -306,11 +349,21 @@ type listedPackage struct {
 	ImportPath     string
 	Name           string
 	Dir            string
+	ForTest        string
+	DepOnly        bool
 	GoFiles        []string
 	CgoFiles       []string
 	DefaultGODEBUG string
+	Module         *listedModule
 	Error          *listError
 	DepsErrors     []*listError
+}
+
+// listedModule is a package's module in go list -json.
+type listedModule struct {
+	Path    string
+	Version string
+	Replace *listedModule
 }
 
 // listError is a package loading error from go list.
@@ -318,32 +371,125 @@ type listError struct {
 	Err string
 }
 
-// mainPackages lists the main packages matching patterns.
-func mainPackages(dir string, env goEnvOverrides, patterns []string) ([]listedPackage, error) {
-	args := append([]string{"list", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,DefaultGODEBUG,Error,DepsErrors", "--"}, patterns...)
-	out, err := goCommand(dir, env, args...)
-	if err != nil {
-		return nil, err
+// listPackages lists the main packages matching patterns. It also returns
+// the version of every module that provides a package to them, as
+// policy.RuleFor wants: the replacement's version for a replacement with
+// the same path, or "=> path version" for any other replacement. With
+// includeTests, the modules of test dependencies count too.
+func listPackages(dir string, env goEnvOverrides, patterns []string, includeTests bool) (mains []listedPackage, deps map[string]string, err error) {
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,ForTest,DepOnly,GoFiles,CgoFiles,DefaultGODEBUG,Module,Error,DepsErrors"}
+	if includeTests {
+		args = append(args, "-test")
 	}
-	var pkgs []listedPackage
+	out, err := goCommand(dir, env, slices.Concat(args, []string{"--"}, patterns)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	deps = map[string]string{}
 	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
 		var p listedPackage
 		if err := dec.Decode(&p); err != nil {
-			return nil, fmt.Errorf("reading go list: %w", err)
+			return nil, nil, fmt.Errorf("reading go list: %w", err)
 		}
 		// go list exits 0 when a package or a dependency fails to load,
 		// such as a module that isn't local. Don't report on a partial load.
 		if p.Error != nil {
-			return nil, fmt.Errorf("go list: %s: %s", p.ImportPath, p.Error.Err)
+			return nil, nil, fmt.Errorf("go list: %s: %s", p.ImportPath, p.Error.Err)
 		}
 		if len(p.DepsErrors) > 0 {
-			return nil, fmt.Errorf("go list: %s: dependency: %s", p.ImportPath, p.DepsErrors[0].Err)
+			return nil, nil, fmt.Errorf("go list: %s: dependency: %s", p.ImportPath, p.DepsErrors[0].Err)
 		}
-		if p.Name == "main" {
-			pkgs = append(pkgs, p)
+		if m := p.Module; m != nil {
+			switch r := m.Replace; {
+			case r == nil:
+				deps[m.Path] = m.Version
+			case r.Path == m.Path && r.Version != "":
+				deps[m.Path] = r.Version
+			default:
+				deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
+			}
+		}
+		// -test adds test variants and generated test mains, which are
+		// named main too. Build settings apply only to the programs.
+		if p.Name == "main" && !p.DepOnly && p.ForTest == "" && !strings.HasSuffix(p.ImportPath, ".test") {
+			mains = append(mains, p)
 		}
 	}
-	return pkgs, nil
+	return mains, deps, nil
+}
+
+// sourceUses runs the analyzer on the packages matching patterns and returns
+// their uses, sorted by position. A package that doesn't load or type-check
+// is an error, because the analyzer would skip it and the report would look
+// clean.
+func sourceUses(dir string, env goEnvOverrides, patterns []string, deps map[string]string, includeTests bool) ([]policy.Use, error) {
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
+		Dir:   dir,
+		Env:   env.environ(),
+		Tests: includeTests,
+	}
+	// go/packages runs one go list in GOPATH mode, which rejects -modfile in
+	// GOFLAGS, so pass -modfile as a build flag instead. go env GOFLAGS
+	// includes the go env file.
+	out, err := goCommand(dir, env, "env", "GOFLAGS")
+	if err != nil {
+		return nil, err
+	}
+	if goflags := strings.TrimSpace(string(out)); strings.Contains(goflags, "modfile") {
+		if strings.ContainsAny(goflags, `"'`) {
+			return nil, fmt.Errorf("GOFLAGS %q: quoted values with -modfile aren't supported", goflags)
+		}
+		var rest []string
+		for f := range strings.FieldsSeq(goflags) {
+			if strings.HasPrefix(f, "-modfile=") || strings.HasPrefix(f, "--modfile=") {
+				cfg.BuildFlags = append(cfg.BuildFlags, f)
+			} else {
+				rest = append(rest, f)
+			}
+		}
+		// The last value of a variable wins.
+		cfg.Env = append(cfg.Env, "GOFLAGS="+strings.Join(rest, " "))
+	}
+	pkgs, err := packages.Load(cfg, patterns...)
+	if err != nil {
+		return nil, fmt.Errorf("loading packages: %w", err)
+	}
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			return nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+		}
+	}
+	// The analyzer has no facts, so it runs only on these packages, and
+	// their dependencies need no syntax.
+	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(deps, includeTests)}, pkgs, nil)
+	if err != nil {
+		return nil, err
+	}
+	uses := []policy.Use{}
+	for _, act := range g.Roots {
+		if act.Err != nil {
+			return nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
+		}
+		uses = append(uses, act.Result.([]policy.Use)...)
+	}
+	// With tests, a package's files are also in its test variant, so the
+	// same use can come twice.
+	slices.SortFunc(uses, compareUses)
+	return slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 }), nil
+}
+
+func compareUses(a, b policy.Use) int {
+	return cmp.Or(
+		strings.Compare(a.File, b.File),
+		cmp.Compare(a.Line, b.Line),
+		cmp.Compare(a.Column, b.Column),
+		strings.Compare(a.Rule, b.Rule),
+		strings.Compare(a.Function, b.Function),
+		strings.Compare(a.Argument, b.Argument),
+		strings.Compare(a.Package, b.Package),
+	)
 }
 
 // sourceGoDebug returns the //go:debug directives in a package's non-test

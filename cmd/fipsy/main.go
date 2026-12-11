@@ -18,7 +18,7 @@ it with a FIPS 140-3 policy.
 
 Usage:
   fipsy binary [flags] <file>    Check a built program's build settings.
-  fipsy scan [flags] [packages]  Check the build settings main packages declare.
+  fipsy scan [flags] [packages]  Check declared build settings and crypto uses in source.
   fipsy version [flags]          Show fipsy's version.
   fipsy help                     Show this help.
 

@@ -73,8 +73,8 @@ func TestClassifyLinked(t *testing.T) {
 		if g.Package != w.pkg || g.Module != w.module || !slices.Equal(g.Functions, w.funcs) {
 			t.Errorf("linked[%d] = %s %s %q, want %s %s %q", i, g.Package, g.Module, g.Functions, w.pkg, w.module, w.funcs)
 		}
-		if g.Reason == "" || g.Source == "" || !slices.Equal(g.Evidence, []string{policy.EvidenceLinked}) {
-			t.Errorf("linked[%d] %s: reason %q, source %q, evidence %q", i, g.Package, g.Reason, g.Source, g.Evidence)
+		if g.Rule == "" || g.Reason == "" || g.Source == "" || !slices.Equal(g.Evidence, []string{policy.EvidenceLinked}) {
+			t.Errorf("linked[%d] %s: rule %q, reason %q, source %q, evidence %q", i, g.Package, g.Rule, g.Reason, g.Source, g.Evidence)
 		}
 	}
 
