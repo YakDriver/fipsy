@@ -38,10 +38,13 @@ type Target struct {
 	// Packages are package patterns, as written. A relative directory
 	// pattern, such as "./..." or "./cmd/x", is relative to the config
 	// file's directory: see Config.Patterns.
-	Packages  []string
-	GOOS      string
-	GOARCH    string
+	Packages []string
+	GOOS     string
+	GOARCH   string
+	// Tags are build tags. TagsSet is set when the file has tags, even an
+	// empty list, which then replaces any -tags in GOFLAGS.
 	Tags      []string
+	TagsSet   bool
 	GOFIPS140 string
 }
 
@@ -99,7 +102,7 @@ var (
 	}}
 	waiverSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{
 		{Name: "package"}, {Name: "uses"}, {Name: "category", Required: true},
-		{Name: "reason", Required: true}, {Name: "owner"}, {Name: "expires"},
+		{Name: "reason", Required: true}, {Name: "owner", Required: true}, {Name: "expires"},
 	}}
 )
 
@@ -233,6 +236,7 @@ func (t *Target) decode(body hcl.Body) hcl.Diagnostics {
 		case "goarch":
 			diags = append(diags, decode(a, &t.GOARCH)...)
 		case "tags":
+			t.TagsSet = true
 			diags = append(diags, decode(a, &t.Tags)...)
 			if slices.ContainsFunc(t.Tags, func(s string) bool { return s == "" || strings.ContainsAny(s, ", \t\n") }) {
 				diags = append(diags, invalid(a, "A build tag can't be empty or contain commas or spaces.")...)
@@ -354,7 +358,11 @@ func decodeWaiver(b *hcl.Block) (Waiver, hcl.Diagnostics) {
 				diags = append(diags, invalid(a, "A waiver needs a reason.")...)
 			}
 		case "owner":
-			diags = append(diags, decode(a, &w.Owner)...)
+			d := decode(a, &w.Owner)
+			diags = append(diags, d...)
+			if !d.HasErrors() && strings.TrimSpace(w.Owner) == "" {
+				diags = append(diags, invalid(a, "A waiver needs an owner, who answers for the decision.")...)
+			}
 		case "expires":
 			d := decode(a, &w.Expires)
 			diags = append(diags, d...)

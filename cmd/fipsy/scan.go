@@ -101,12 +101,13 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-	tags := conf.Target.Tags
+	// Tags that are set, even to none, replace any -tags in GOFLAGS.
+	tags, tagsSet := conf.Target.Tags, conf.Target.TagsSet
 	if set["tags"] {
-		tags = slices.DeleteFunc(strings.Split(*tagsFlag, ","), func(t string) bool { return t == "" })
+		tags, tagsSet = slices.DeleteFunc(strings.Split(*tagsFlag, ","), func(t string) bool { return t == "" }), true
 	}
 	var buildFlags []string
-	if len(tags) > 0 {
+	if tagsSet {
 		buildFlags = []string{"-tags=" + strings.Join(tags, ",")}
 	}
 	if !set["include-tests"] {
@@ -129,7 +130,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	target.Tags = strings.Join(tags, ",")
+	if tagsSet {
+		target.Tags = strings.Join(tags, ",")
+	}
 	pkgs, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
 	if err != nil {
 		return err
@@ -321,7 +324,7 @@ func goCommand(dir string, env goEnvOverrides, args ...string) ([]byte, error) {
 // It also returns the file whose godebug lines apply: go.work in workspace
 // mode, else the main module's go.mod, else "".
 func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile string, err error) {
-	out, err := goCommand(dir, env, "env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK", "GOMOD")
+	out, err := goCommand(dir, env, "env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK", "GOMOD", "GOFLAGS")
 	if err != nil {
 		return s, "", err
 	}
@@ -356,14 +359,36 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 			return s, "", err
 		}
 	}
+	tags, err := goFlagsTags(e["GOFLAGS"])
+	if err != nil {
+		return s, "", err
+	}
 	return policy.Settings{
 		GoVersion:    e["GOVERSION"],
 		GOFIPS140:    snapshot,
 		GOEXPERIMENT: e["GOEXPERIMENT"],
 		CGOEnabled:   e["CGO_ENABLED"],
+		Tags:         tags,
 		GOOS:         e["GOOS"],
 		GOARCH:       e["GOARCH"],
 	}, goDebugFile, nil
+}
+
+// goFlagsTags returns the build tags that a -tags flag in GOFLAGS sets. The
+// last one wins, as on a command line.
+func goFlagsTags(goflags string) (string, error) {
+	fields, err := splitQuoted(goflags)
+	if err != nil {
+		return "", fmt.Errorf("parsing GOFLAGS: %w", err)
+	}
+	var tags string
+	for _, f := range fields {
+		// The go command accepts -flag and --flag.
+		if v, ok := strings.CutPrefix(strings.TrimPrefix(f, "--"), "-tags="); ok {
+			tags = v
+		}
+	}
+	return tags, nil
 }
 
 // resolveGOFIPS140 turns a GOFIPS140 value into what build info would record,

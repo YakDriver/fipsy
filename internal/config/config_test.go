@@ -54,6 +54,7 @@ const waivers = `waiver "websocket" {
   uses     = ["crypto/sha1.Sum"]
   category = "protocol"
   reason   = "RFC 6455 handshake."
+  owner    = "@YakDriver"
 }
 `
 
@@ -70,7 +71,7 @@ func TestLoad(t *testing.T) {
 		File: path,
 		Target: config.Target{
 			Packages: []string{".", "./cmd/...", "example.com/x/..."},
-			GOOS:     "linux", GOARCH: "amd64", Tags: []string{"netgo", "osusergo"}, GOFIPS140: "v1.26.0",
+			GOOS:     "linux", GOARCH: "amd64", Tags: []string{"netgo", "osusergo"}, TagsSet: true, GOFIPS140: "v1.26.0",
 		},
 		Policy: config.Policy{Module: "v1.26.0", FailOn: []string{"not-allowed", "outside-module"}, IncludeTests: true},
 		Waivers: []config.Waiver{
@@ -82,7 +83,7 @@ func TestLoad(t *testing.T) {
 			},
 			{
 				Name: "websocket", Uses: []string{"crypto/sha1.Sum"}, Category: "protocol",
-				Reason: "RFC 6455 handshake.", File: filepath.Join(dir, "fipsy-waivers.hcl"), Line: 1,
+				Reason: "RFC 6455 handshake.", Owner: "@YakDriver", File: filepath.Join(dir, "fipsy-waivers.hcl"), Line: 1,
 			},
 		},
 	}
@@ -150,7 +151,7 @@ func TestLoad_defaults(t *testing.T) {
 func TestLoad_errors(t *testing.T) {
 	t.Parallel()
 
-	const waiver = "waiver \"w\" {\n  uses     = [\"crypto/md5.Sum\"]\n  category = \"legacy\"\n  reason   = \"r\"\n}\n"
+	const waiver = "waiver \"w\" {\n  uses     = [\"crypto/md5.Sum\"]\n  category = \"legacy\"\n  reason   = \"r\"\n  owner    = \"o\"\n}\n"
 	tests := []struct {
 		name  string
 		files map[string]string
@@ -172,6 +173,8 @@ func TestLoad_errors(t *testing.T) {
 		{name: "missing reason", files: map[string]string{config.FileName: strings.Replace(waiver, "  reason   = \"r\"\n", "", 1)}, want: "fipsy.hcl:1,"},
 		{name: "blank reason", files: map[string]string{config.FileName: strings.Replace(waiver, "\"r\"", "\" \"", 1)}, want: "fipsy.hcl:4,14-17: Invalid reason"},
 		{name: "bad expiry", files: map[string]string{config.FileName: strings.Replace(waiver, "  reason", "  expires  = \"June\"\n  reason", 1)}, want: "fipsy.hcl:4,14-20: Invalid expires"},
+		{name: "missing owner", files: map[string]string{config.FileName: strings.Replace(waiver, "  owner    = \"o\"\n", "", 1)}, want: "fipsy.hcl:1,"},
+		{name: "blank owner", files: map[string]string{config.FileName: strings.Replace(waiver, "\"o\"", "\"  \"", 1)}, want: "fipsy.hcl:5,14-18: Invalid owner"},
 		{name: "matches nothing", files: map[string]string{config.FileName: strings.Replace(waiver, "  uses     = [\"crypto/md5.Sum\"]\n", "", 1)}, want: "fipsy.hcl:1,1-11: Waiver matches nothing"},
 		{name: "empty use", files: map[string]string{config.FileName: strings.Replace(waiver, "crypto/md5.Sum", "", 1)}, want: "fipsy.hcl:2,14-18: Invalid uses"},
 		{

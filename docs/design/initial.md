@@ -182,6 +182,8 @@ Waivers can grow long, so they can also live in separate files (`waiver_files`).
 - `--gofips140`, `--goos`, `--goarch`, `--tags`, `--fail-on`, and `--include-tests` override the file. Without either, `go env` decides the target.
 - `module` is the module version the target has to select. A target that selects another, or none, fails with `module-required`. Unset, any module the build settings accept will do.
 - `fail_on = []` fails on no class of use. Build-setting fails still fail.
+- `tags`, when set, even to `[]`, replace any `-tags` in GOFLAGS. Unset, GOFLAGS' tags apply, and the report shows them.
+- A waiver needs a category, a reason, and an owner, and it matches by `package`, `uses`, or both.
 - Waiver files hold only `waiver` blocks and have to be inside the config file's directory. Waiver names are unique across files.
 - Unknown attributes and blocks, wrong types, and invalid values are errors with a file and line.
 

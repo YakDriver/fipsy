@@ -1085,3 +1085,53 @@ func TestScan_configErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestGoFlagsTags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ goflags, want string }{
+		{goflags: "", want: ""},
+		{goflags: "-mod=mod -tags=a,b", want: "a,b"},
+		{goflags: "--tags=a -tags=c", want: "c"},
+		{goflags: "-tags= -trimpath", want: ""},
+		{goflags: "-tagsx=a", want: ""},
+	}
+	for _, tt := range tests {
+		if got, err := goFlagsTags(tt.goflags); err != nil || got != tt.want {
+			t.Errorf("goFlagsTags(%q) = %q, %v; want %q", tt.goflags, got, err, tt.want)
+		}
+	}
+}
+
+// TestScan_configTagsOverrideGOFLAGS checks that tags set to none, in the file
+// or with --tags, replace -tags in GOFLAGS, and that without either the
+// report shows GOFLAGS' tags. It sets GOFLAGS, so it isn't parallel.
+func TestScan_configTagsOverrideGOFLAGS(t *testing.T) {
+	tests := []struct {
+		name, hcl string
+		args      []string
+		wantRules []string
+		wantTags  string
+	}{
+		{name: "GOFLAGS tags", wantRules: []string{"des", "md5"}, wantTags: "fipsytag"},
+		{name: "no tags in the file", hcl: "target {\n  tags = []\n}\n", wantRules: []string{"md5"}},
+		{name: "no tags on the command line", args: []string{"--tags", ""}, wantRules: []string{"md5"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := configModule(t, tt.hcl)
+			t.Setenv("GOFLAGS", "-tags=fipsytag")
+
+			args := slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args, []string{"./cmd/a"})
+			r, code, stderr := scanJSON(t, args...)
+			var rules []string
+			for _, u := range r.Uses {
+				rules = append(rules, u.Rule)
+			}
+			slices.Sort(rules)
+			if code != 1 || !slices.Equal(rules, tt.wantRules) || r.Target.Tags != tt.wantTags {
+				t.Errorf("exit code %d, rules %q, tags %q; want 1, %q, %q\n%s", code, rules, r.Target.Tags, tt.wantRules, tt.wantTags, stderr)
+			}
+		})
+	}
+}
