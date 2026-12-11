@@ -50,7 +50,7 @@ type goDebugLine struct {
 var scanNotes = []string{
 	"GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.",
 	"Test files are out of scope: their //go:debug directives affect only test binaries.",
-	"Scans run the go command offline (GOPROXY=off, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
+	"Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
 }
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
@@ -182,7 +182,9 @@ type goEnvOverrides map[string]string
 
 // offline keeps the go command from downloading modules, checksums, or a
 // toolchain, so scans stay offline. Missing local inputs become errors.
-var offline = goEnvOverrides{"GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local"}
+// GOPROXY=off alone isn't enough: modules matching GONOPROXY, which defaults
+// to GOPRIVATE, are still fetched directly, so GONOPROXY=none matches none.
+var offline = goEnvOverrides{"GOPROXY": "off", "GONOPROXY": "none", "GOSUMDB": "off", "GOTOOLCHAIN": "local"}
 
 // environ returns the process environment with offline and the overrides
 // applied.
@@ -287,11 +289,18 @@ type listedPackage struct {
 	GoFiles        []string
 	CgoFiles       []string
 	DefaultGODEBUG string
+	Error          *listError
+	DepsErrors     []*listError
+}
+
+// listError is a package loading error from go list.
+type listError struct {
+	Err string
 }
 
 // mainPackages lists the main packages matching patterns.
 func mainPackages(dir string, env goEnvOverrides, patterns []string) ([]listedPackage, error) {
-	args := append([]string{"list", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,DefaultGODEBUG", "--"}, patterns...)
+	args := append([]string{"list", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,DefaultGODEBUG,Error,DepsErrors", "--"}, patterns...)
 	out, err := goCommand(dir, env, args...)
 	if err != nil {
 		return nil, err
@@ -301,6 +310,14 @@ func mainPackages(dir string, env goEnvOverrides, patterns []string) ([]listedPa
 		var p listedPackage
 		if err := dec.Decode(&p); err != nil {
 			return nil, fmt.Errorf("reading go list: %w", err)
+		}
+		// go list exits 0 when a package or a dependency fails to load,
+		// such as a module that isn't local. Don't report on a partial load.
+		if p.Error != nil {
+			return nil, fmt.Errorf("go list: %s: %s", p.ImportPath, p.Error.Err)
+		}
+		if len(p.DepsErrors) > 0 {
+			return nil, fmt.Errorf("go list: %s: dependency: %s", p.ImportPath, p.DepsErrors[0].Err)
 		}
 		if p.Name == "main" {
 			pkgs = append(pkgs, p)
@@ -351,7 +368,9 @@ func fileGoDebug(src []byte, file string) ([]goDebugLine, error) {
 				continue
 			}
 			if k, v, ok := strings.Cut(strings.TrimSpace(rest), "="); ok {
-				lines = append(lines, goDebugLine{Key: k, Value: v, File: file, Line: fset.Position(c.Pos()).Line})
+				// The physical line, ignoring //line directives, so File and
+				// Line name the same place.
+				lines = append(lines, goDebugLine{Key: k, Value: v, File: file, Line: fset.PositionFor(c.Pos(), false).Line})
 			}
 		}
 	}

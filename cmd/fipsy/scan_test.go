@@ -292,6 +292,11 @@ package main
 			want: []goDebugLine{{Key: "fips140", Value: "off", File: "main.go", Line: 7}},
 		},
 		{
+			name: "physical line despite a //line directive",
+			src:  "//line generated.go:100\n//go:debug fips140=off\npackage main\n",
+			want: []goDebugLine{{Key: "fips140", Value: "off", File: "main.go", Line: 2}},
+		},
+		{
 			name: "directive text in a block comment",
 			src: `/*
 //go:debug fips140=off
@@ -420,7 +425,7 @@ func TestGoEnvOverrides(t *testing.T) {
 	t.Parallel()
 
 	env := goEnvOverrides{"GOFIPS140": "v1.26.0", "GOOS": ""}.environ()
-	for _, want := range []string{"GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFIPS140=v1.26.0"} {
+	for _, want := range []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFIPS140=v1.26.0"} {
 		if n := slices.Index(env, want); n < 0 {
 			t.Errorf("environ lacks %s", want)
 		}
@@ -475,5 +480,25 @@ func TestResolveGOFIPS140(t *testing.T) {
 				t.Errorf("resolveGOFIPS140(%q) = %q, %v; want %q, error %t", tt.in, got, err, tt.want, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestScan_offlinePrivate checks that a module matching GOPRIVATE isn't
+// fetched directly, which GOPROXY=off alone allows.
+//
+// Not parallel: t.Setenv sets GOPRIVATE, GOFLAGS, and an empty GOMODCACHE
+// for the go command that scan runs.
+func TestScan_offlinePrivate(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module p\n\ngo 1.27.5\n\nrequire example.com/private/never v1.0.0\n",
+		"main.go": "package main\n\nimport _ \"example.com/private/never\"\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOPRIVATE", "example.com/private")
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOMODCACHE", t.TempDir())
+
+	_, code, stderr := scanJSON(t, "-C", dir)
+	if code != 2 || !strings.Contains(stderr, "module lookup disabled by GOPROXY=off") {
+		t.Errorf("exit code = %d, stderr = %q; want 2 and a lookup-disabled error", code, stderr)
 	}
 }
