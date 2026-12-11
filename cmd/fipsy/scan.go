@@ -111,6 +111,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := checkGoDebug(p.DefaultGODEBUG, lines); err != nil {
+			return err
+		}
 		lines = slices.Concat(fileLines, lines)
 		for i := range lines {
 			lines[i].File = relPath(root, lines[i].File)
@@ -242,7 +245,24 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 	case e["GOWORK"] != "" && e["GOWORK"] != "off":
 		goDebugFile = e["GOWORK"]
 	case e["GOMOD"] != "" && e["GOMOD"] != os.DevNull:
-		goDebugFile = e["GOMOD"]
+		// go env GOMOD ignores -modfile in GOFLAGS, but go list -m reports
+		// the file the go command reads, relative to dir when -modfile is.
+		out, err := goCommand(dir, env, "list", "-m", "-f", "{{.GoMod}}")
+		if err != nil {
+			return s, "", err
+		}
+		goDebugFile = strings.TrimSpace(string(out))
+		if !filepath.IsAbs(goDebugFile) {
+			goDebugFile = filepath.Join(dir, goDebugFile)
+		}
+		// Resolve symlinks, as the go command does for GOMOD, so relPath
+		// can shorten the path.
+		if goDebugFile, err = filepath.Abs(goDebugFile); err != nil {
+			return s, "", err
+		}
+		if goDebugFile, err = filepath.EvalSymlinks(goDebugFile); err != nil {
+			return s, "", err
+		}
 	}
 	return policy.Settings{
 		GoVersion:    e["GOVERSION"],
@@ -350,7 +370,8 @@ func sourceGoDebug(p listedPackage) (lines []goDebugLine, err error) {
 
 // fileGoDebug returns the //go:debug directives in a Go source file: line
 // comments before the package clause, as the go command reads them. It uses
-// go/parser, so text inside block comments doesn't count.
+// go/parser, so text inside block comments doesn't count. A directive the go
+// command would reject at build time is an error.
 func fileGoDebug(src []byte, file string) ([]goDebugLine, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, file, src, parser.PackageClauseOnly|parser.ParseComments)
@@ -363,18 +384,70 @@ func fileGoDebug(src []byte, file string) ([]goDebugLine, error) {
 			if c.Pos() >= f.Package {
 				return lines, nil
 			}
-			rest, ok := strings.CutPrefix(c.Text, "//go:debug")
-			if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-				continue
+			// The physical line, ignoring //line directives, so File and
+			// Line name the same place.
+			line := fset.PositionFor(c.Pos(), false).Line
+			k, v, ok, err := parseGoDebug(c.Text)
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: invalid //go:debug: %w", file, line, err)
 			}
-			if k, v, ok := strings.Cut(strings.TrimSpace(rest), "="); ok {
-				// The physical line, ignoring //line directives, so File and
-				// Line name the same place.
-				lines = append(lines, goDebugLine{Key: k, Value: v, File: file, Line: fset.PositionFor(c.Pos(), false).Line})
+			if ok {
+				lines = append(lines, goDebugLine{Key: k, Value: v, File: file, Line: line})
 			}
 		}
 	}
 	return lines, nil
+}
+
+// parseGoDebug parses a comment as the go command parses a //go:debug
+// directive (cmd/go/internal/load.ParseGoDebug): any comment starting with
+// "//go:debug" and containing a space or tab is one, and the key=value follows
+// the first space or tab. ok is false for other comments. It checks the
+// syntax only; checkGoDebug checks keys against DefaultGODEBUG.
+func parseGoDebug(text string) (key, value string, ok bool, err error) {
+	if !strings.HasPrefix(text, "//go:debug") {
+		return "", "", false, nil
+	}
+	i := strings.IndexAny(text, " \t")
+	if i < 0 {
+		if text == "//go:debug" {
+			return "", "", false, errors.New("missing key=value")
+		}
+		return "", "", false, nil
+	}
+	key, value, ok = strings.Cut(strings.TrimSpace(text[i:]), "=")
+	switch {
+	case !ok:
+		return "", "", false, errors.New("missing key=value")
+	case strings.ContainsAny(key, " \t,"):
+		return "", "", false, fmt.Errorf("key %q contains a space or comma", key)
+	case strings.ContainsAny(value, " \t,"):
+		return "", "", false, fmt.Errorf("value %q contains a space or comma", value)
+	}
+	return key, value, true, nil
+}
+
+// checkGoDebug reports //go:debug directives in a package that the go command
+// rejects at build time: a repeated key, or a key it doesn't know. go list
+// accepts both and leaves unknown keys out of DefaultGODEBUG, which always
+// includes every directive it applies, except default=goVERSION.
+func checkGoDebug(defaultGODEBUG string, lines []goDebugLine) error {
+	applied := map[string]bool{}
+	for kv := range strings.SplitSeq(defaultGODEBUG, ",") {
+		k, _, _ := strings.Cut(kv, "=")
+		applied[k] = true
+	}
+	seen := map[string]goDebugLine{}
+	for _, l := range lines {
+		if prev, ok := seen[l.Key]; ok {
+			return fmt.Errorf("%s:%d: invalid //go:debug: repeated key %q, previously at %s:%d", l.File, l.Line, l.Key, prev.File, prev.Line)
+		}
+		seen[l.Key] = l
+		if l.Key != "default" && !applied[l.Key] {
+			return fmt.Errorf("%s:%d: invalid //go:debug: unknown setting %q", l.File, l.Line, l.Key)
+		}
+	}
+	return nil
 }
 
 // goModGoDebug returns the godebug settings in a go.mod file, in both the

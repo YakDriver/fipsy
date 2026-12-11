@@ -12,6 +12,10 @@ import (
 
 var scanFixture = filepath.Join("testdata", "scan")
 
+// validatedTarget pins the target to a validated platform, so results don't
+// depend on the host. A later --goos or --goarch overrides it.
+var validatedTarget = []string{"--goos", "linux", "--goarch", "amd64"}
+
 func TestScan(t *testing.T) {
 	t.Parallel()
 
@@ -74,7 +78,7 @@ func TestScan(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			args := slices.Concat([]string{"scan", "-C", scanFixture}, tt.args)
+			args := slices.Concat([]string{"scan", "-C", scanFixture}, validatedTarget, tt.args)
 			var stdout, stderr bytes.Buffer
 			if code := exitCode(run(args, &stdout, &stderr), &stderr); code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d\nstderr: %s", code, tt.wantCode, stderr.String())
@@ -138,7 +142,8 @@ func TestScan_certified(t *testing.T) {
 	t.Parallel()
 
 	var stdout, stderr bytes.Buffer
-	if code := exitCode(run([]string{"scan", "-C", scanFixture, "--gofips140", "certified", "./plain"}, &stdout, &stderr), &stderr); code != 0 {
+	args := slices.Concat([]string{"scan", "-C", scanFixture, "--gofips140", "certified"}, validatedTarget, []string{"./plain"})
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 0 {
 		t.Fatalf("exit code = %d\n%s", code, stderr.String())
 	}
 	var r scanReport
@@ -255,9 +260,10 @@ func TestFileGoDebug(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		src  string
-		want []goDebugLine
+		name    string
+		src     string
+		want    []goDebugLine
+		wantErr string
 	}{
 		{
 			name: "directives before the package clause",
@@ -265,8 +271,7 @@ func TestFileGoDebug(t *testing.T) {
 
 //go:debug fips140=off
 //go:debug	cryptocustomrand=1
-//go:debugx ignored=1
-//go:debug
+//go:debugging
 //go:build linux
 
 package main
@@ -277,6 +282,32 @@ package main
 				{Key: "fips140", Value: "off", File: "main.go", Line: 3},
 				{Key: "cryptocustomrand", Value: "1", File: "main.go", Line: 4},
 			},
+		},
+		{
+			// The go command splits at the first space, so it applies this.
+			name: "suffix after go:debug",
+			src:  "//go:debugx fips140=off\npackage main\n",
+			want: []goDebugLine{{Key: "fips140", Value: "off", File: "main.go", Line: 1}},
+		},
+		{
+			name:    "missing key=value",
+			src:     "//go:debug\npackage main\n",
+			wantErr: "main.go:1: invalid //go:debug: missing key=value",
+		},
+		{
+			name:    "no equals sign",
+			src:     "// doc\n//go:debug fips140\npackage main\n",
+			wantErr: "main.go:2: invalid //go:debug: missing key=value",
+		},
+		{
+			name:    "comma in value",
+			src:     "//go:debug fips140=off,tlsmlkem=0\npackage main\n",
+			wantErr: "value \"off,tlsmlkem=0\" contains a space or comma",
+		},
+		{
+			name:    "space around equals",
+			src:     "//go:debug fips140 = off\npackage main\n",
+			wantErr: "key \"fips140 \" contains a space or comma",
 		},
 		{
 			name: "package clause text in a block comment",
@@ -311,6 +342,12 @@ package main
 			t.Parallel()
 
 			got, err := fileGoDebug([]byte(tt.src), "main.go")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("fileGoDebug error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -500,5 +537,85 @@ func TestScan_offlinePrivate(t *testing.T) {
 	_, code, stderr := scanJSON(t, "-C", dir)
 	if code != 2 || !strings.Contains(stderr, "module lookup disabled by GOPROXY=off") {
 		t.Errorf("exit code = %d, stderr = %q; want 2 and a lookup-disabled error", code, stderr)
+	}
+}
+
+// TestScan_invalidGoDebug checks that scan fails on //go:debug directives
+// that go list accepts but go build rejects, instead of reporting settings the
+// build doesn't apply.
+func TestScan_invalidGoDebug(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		files      map[string]string
+		wantStderr string
+	}{
+		{
+			name:       "unknown setting",
+			files:      map[string]string{"main.go": "//go:debug nosuchkey=1\npackage main\n\nfunc main() {}\n"},
+			wantStderr: `main.go:1: invalid //go:debug: unknown setting "nosuchkey"`,
+		},
+		{
+			name: "repeated key",
+			files: map[string]string{
+				"a.go": "//go:debug fips140=off\npackage main\n\nfunc main() {}\n",
+				"b.go": "//go:debug fips140=on\npackage main\n",
+			},
+			wantStderr: `b.go:1: invalid //go:debug: repeated key "fips140"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.files["go.mod"] = "module i\n\ngo 1.27.5\n"
+			_, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, tt.files), "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code != 2 || !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("exit code = %d, stderr = %q; want 2 and %q", code, stderr, tt.wantStderr)
+			}
+		})
+	}
+}
+
+// TestScan_defaultGoDebug checks that default=goVERSION, which go list leaves
+// out of DefaultGODEBUG, isn't reported as unknown.
+func TestScan_defaultGoDebug(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module d\n\ngo 1.27.5\n",
+		"main.go": "//go:debug default=go1.26\npackage main\n\nfunc main() {}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code == 2 {
+		t.Fatalf("exit code 2\n%s", stderr)
+	}
+	want := []goDebugLine{{Key: "default", Value: "go1.26", File: "main.go", Line: 1}}
+	if !slices.Equal(r.Packages[0].GoDebug, want) {
+		t.Errorf("godebug = %+v, want %+v", r.Packages[0].GoDebug, want)
+	}
+}
+
+// TestScan_modfile checks that with -modfile in GOFLAGS, the godebug lines
+// come from the file the go command reads, not go.mod.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_modfile(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module d\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+		"alt.mod": "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOFLAGS", "-modfile=alt.mod")
+
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	p := r.Packages[0]
+	want := []goDebugLine{{Key: "fips140", Value: "off", File: "alt.mod", Line: 5}}
+	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
+		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
 	}
 }
