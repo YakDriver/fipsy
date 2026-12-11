@@ -40,9 +40,19 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 		if v == nil {
 			continue
 		}
-		switch p := c.Parent().Node().(type) {
+		// Parentheses don't change a write: (n) = 1, (n)++, and &(n).
+		var n ast.Node = id
+		pc := c.Parent()
+		for {
+			paren, ok := pc.Node().(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			n, pc = paren, pc.Parent()
+		}
+		switch p := pc.Node().(type) {
 		case *ast.AssignStmt:
-			if i := slices.Index(p.Lhs, ast.Expr(id)); i >= 0 {
+			if i := slices.Index(p.Lhs, n.(ast.Expr)); i >= 0 {
 				var value ast.Expr
 				if p.Tok == token.DEFINE || p.Tok == token.ASSIGN {
 					value = valueAt(p.Rhs, len(p.Lhs), i)
@@ -51,7 +61,7 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 				continue
 			}
 		case *ast.ValueSpec:
-			if i := slices.Index(p.Names, id); i >= 0 {
+			if i := slices.Index(p.Names, id); i >= 0 && n == id {
 				l.assigns[v] = append(l.assigns[v], valueAt(p.Values, len(p.Names), i))
 				continue
 			}
@@ -65,17 +75,17 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 				continue
 			}
 		case *ast.RangeStmt:
-			if p.Key == id || p.Value == id {
+			if p.Key == n || p.Value == n {
 				l.assigns[v] = append(l.assigns[v], nil)
 				continue
 			}
 		case *ast.SelectorExpr:
-			if call, ok := c.Parent().Parent().Node().(*ast.CallExpr); ok && p.X == id && call.Fun == p {
+			if call, ok := pc.Parent().Node().(*ast.CallExpr); ok && p.X == n && call.Fun == p {
 				l.methods[v] = append(l.methods[v], p.Sel.Name)
 				continue
 			}
 		}
-		if _, ok := pass.TypesInfo.Defs[id]; ok {
+		if _, ok := pass.TypesInfo.Defs[id]; ok && n == id {
 			// A parameter, a result, or a type switch variable.
 			l.assigns[v] = append(l.assigns[v], nil)
 			continue
@@ -130,11 +140,20 @@ func (k *checker) rule(id string) policy.Rule {
 	return r
 }
 
-// call checks one call. c is the call's cursor, and fn its callee.
-func (k *checker) call(c inspector.Cursor, call *ast.CallExpr, fn *types.Func) {
-	pos := funPos(call)
+// use checks a reference to fn at the identifier at cursor c: a call, or a
+// function value such as newHMAC := hmac.New. A function value's arguments
+// aren't known, so rules that depend on them report unknown.
+func (k *checker) use(c inspector.Cursor, fn *types.Func) {
+	id := c.Node().(*ast.Ident)
+	pos := id.Pos()
+	var call *ast.CallExpr
+	callCursor, isCall := callAt(c)
+	if isCall {
+		call = callCursor.Node().(*ast.CallExpr)
+		pos = funPos(call)
+	}
 	arg := func(i int) ast.Expr {
-		if i < len(call.Args) {
+		if call != nil && i < len(call.Args) {
 			return call.Args[i]
 		}
 		return nil
@@ -150,15 +169,23 @@ func (k *checker) call(c inspector.Cursor, call *ast.CallExpr, fn *types.Func) {
 		k.block(pos, fn, arg(0), "")
 	case "crypto/cipher.NewGCM", "crypto/cipher.NewGCMWithNonceSize", "crypto/cipher.NewGCMWithTagSize":
 		k.block(pos, fn, arg(0), "")
-		k.gcm(c, pos, fn)
+		k.gcm(callCursor, call, pos, fn)
 	case "(crypto/cipher.Block).Encrypt", "(crypto/cipher.Block).Decrypt":
 		direction := "encrypt"
 		if strings.HasSuffix(name, "Decrypt") {
 			direction = "decrypt"
 		}
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			k.ecb(pos, fn, sel.X, direction)
+		// The receiver: x in x.Encrypt, or the first argument of the
+		// method expression cipher.Block.Encrypt(x, ...).
+		var b ast.Expr
+		if sel, ok := c.Parent().Node().(*ast.SelectorExpr); ok && sel.Sel == id {
+			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodVal {
+				b = sel.X
+			} else {
+				b = arg(0)
+			}
 		}
+		k.ecb(pos, fn, b, direction)
 	default:
 		if check, ok := policy.ParamCheckFor(name); ok {
 			k.params(pos, fn, call, check)
@@ -166,10 +193,15 @@ func (k *checker) call(c inspector.Cursor, call *ast.CallExpr, fn *types.Func) {
 	}
 }
 
+// valueArg describes the arguments of a function value.
+const valueArg = "arguments: function value"
+
 // block reports a mode over a cipher.Block that may not be AES. A block
-// another rule already reports, such as DES, isn't reported again.
+// another rule already reports, such as DES, isn't reported again. b is nil
+// for a function value.
 func (k *checker) block(pos token.Pos, fn *types.Func, b ast.Expr, direction string) {
 	if b == nil {
+		k.add(pos, fn, valueArg, direction, k.rule("block-unknown"))
 		return
 	}
 	switch k.blockOrigin(b, 0) {
@@ -184,6 +216,10 @@ func (k *checker) block(pos token.Pos, fn *types.Func, b ast.Expr, direction str
 // AES. A value of a concrete type reaches (cipher.Block).Encrypt only by
 // embedding a cipher.Block, which may be AES, so it's unknown.
 func (k *checker) ecb(pos token.Pos, fn *types.Func, b ast.Expr, direction string) {
+	if b == nil {
+		k.add(pos, fn, valueArg, direction, k.rule("block-unknown"))
+		return
+	}
 	switch k.blockOrigin(b, 0) {
 	case "aes":
 		k.add(pos, fn, "block: "+types.ExprString(b), direction, k.rule("ecb"))
@@ -234,7 +270,11 @@ func (k *checker) blockOrigin(e ast.Expr, depth int) string {
 // gcm reports an AEAD with caller-chosen nonces that encrypts, or that may.
 // The Security Policy allows it for decryption, so an AEAD that a local
 // variable holds and that only Open uses isn't reported.
-func (k *checker) gcm(c inspector.Cursor, pos token.Pos, fn *types.Func) {
+func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn *types.Func) {
+	if call == nil {
+		k.add(pos, fn, valueArg, "", k.rule("gcm-unknown"))
+		return
+	}
 	var lhs ast.Expr
 	switch p := c.Parent().Node().(type) {
 	case *ast.AssignStmt:
@@ -254,12 +294,14 @@ func (k *checker) gcm(c inspector.Cursor, pos token.Pos, fn *types.Func) {
 	if ok {
 		v = localVar(k.pass, id)
 	}
-	if v == nil || k.locals.escapes[v] || len(k.locals.assigns[v]) != 1 {
+	switch {
+	case v == nil || len(k.locals.assigns[v]) != 1:
 		k.add(pos, fn, "", "", k.rule("gcm-unknown"))
-		return
-	}
-	if slices.Contains(k.locals.methods[v], "Seal") {
+	case slices.Contains(k.locals.methods[v], "Seal"):
+		// It encrypts, whatever else happens to it.
 		k.add(pos, fn, "", "encrypt", k.rule("gcm-nonce"))
+	case k.locals.escapes[v]:
+		k.add(pos, fn, "", "", k.rule("gcm-unknown"))
 	}
 }
 
@@ -272,6 +314,10 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 		if _, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); ok {
 			return // Not forwarding at this version, so it's reported already.
 		}
+	}
+	if call == nil {
+		k.add(pos, fn, valueArg, "", k.rule(check.Unknown))
+		return
 	}
 	var bad, unknown []string
 	var rules []string
@@ -324,7 +370,8 @@ const (
 	// hashReported is a hash another rule reports, such as sha1.New.
 	hashReported
 	// hashNotApproved is a standard library hash that no rule reports and
-	// that isn't SHA-2 or SHA-3, such as fnv.New128.
+	// that isn't SHA-2 or SHA-3, such as fnv.New128. Any other constructor
+	// is unknown, wherever it's from.
 	hashNotApproved
 	hashUnknown
 )
@@ -377,7 +424,7 @@ func (k *checker) hashFunc(fn *types.Func) int {
 		return hashReported
 	case policy.ApprovedHashFunc(fn.FullName()):
 		return hashApproved
-	case !strings.Contains(strings.Split(fn.Pkg().Path(), "/")[0], "."):
+	case policy.NotApprovedHashFunc(fn.FullName()):
 		return hashNotApproved
 	}
 	return hashUnknown

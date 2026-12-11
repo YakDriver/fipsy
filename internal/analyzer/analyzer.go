@@ -93,9 +93,7 @@ func run(pass *analysis.Pass, cfg Config) []policy.Use {
 			if fn == nil || fn.FullName() == hashNew {
 				continue
 			}
-			if call, ok := callAt(c); ok {
-				k.call(call, call.Node().(*ast.CallExpr), fn)
-			}
+			k.use(c, fn)
 			switch {
 			case fn.FullName() == "crypto.RegisterHash":
 				add(n.Pos(), fn, "", "", policy.RegisterHashRule())

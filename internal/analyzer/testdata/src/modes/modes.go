@@ -71,3 +71,34 @@ func unknownDirection(b cipher.Block) {
 }
 
 func use(cipher.AEAD) {}
+
+// Function values: the arguments aren't known.
+func values(key, iv []byte) {
+	cfb := cipher.NewCFBEncrypter // want `NewCFBEncrypter \(outside-module\): CFB mode`
+	cfb(nil, iv)
+	cbc := cipher.NewCBCEncrypter // want `NewCBCEncrypter with arguments: function value \(unknown\)`
+	cbc(nil, iv)
+	gcm := cipher.NewGCM // want `NewGCM with arguments: function value \(unknown\): fipsy can't tell` `NewGCM with arguments: function value \(unknown\): The AEAD`
+	gcm(nil)
+	b, _ := aes.NewCipher(key)
+	enc := b.Encrypt // want `\(crypto/cipher.Block\).Encrypt with block: b \(not-allowed\)`
+	enc(key, key)
+	dec := cipher.Block.Decrypt // want `\(crypto/cipher.Block\).Decrypt with arguments: function value \(unknown\)`
+	dec(b, key, key)
+}
+
+// Method expressions take the receiver as the first argument.
+func methodExpressions(key, dst, src []byte) {
+	b, _ := aes.NewCipher(key)
+	cipher.Block.Encrypt(b, dst, src) // want `\(crypto/cipher.Block\).Encrypt with block: b \(not-allowed\)`
+	d, _ := des.NewCipher(key)        // want `crypto/des.NewCipher`
+	cipher.Block.Decrypt(d, dst, src)
+}
+
+// An AEAD that seals is reported as encrypting even when it escapes.
+func sealsAndEscapes(key, nonce, dst, src []byte) cipher.AEAD {
+	b, _ := aes.NewCipher(key)
+	g, _ := cipher.NewGCM(b) // want `NewGCM \(not-allowed\): AES-GCM encryption`
+	g.Seal(dst, nonce, src, nil)
+	return g
+}

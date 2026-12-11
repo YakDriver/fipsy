@@ -69,4 +69,26 @@ func unknown(key []byte, h func() hash.Hash, iter int, password string) {
 	n := 0
 	n++
 	hmac.New(sha256.New, make([]byte, n)) // want `with key: make\(\[\]byte, n\) \(unknown\)`
+	// Writes through parentheses count.
+	a := 32
+	(a) = 1
+	hmac.New(sha256.New, make([]byte, a)) // want `with key: make\(\[\]byte, a\) \(unknown\)`
+	b := 32
+	(b)++
+	hmac.New(sha256.New, make([]byte, b)) // want `with key: make\(\[\]byte, b\) \(unknown\)`
+	c := 32
+	set(&(c))
+	hmac.New(sha256.New, make([]byte, c)) // want `with key: make\(\[\]byte, c\) \(unknown\)`
+	// A package path without a dot isn't the standard library, so a local
+	// constructor is unknown, not a non-approved hash.
+	hmac.New(newHash, make([]byte, 32)) // want `with hash: newHash \(unknown\)`
+	// A function value's arguments aren't known.
+	newHMAC := hmac.New // want `crypto/hmac.New with arguments: function value \(unknown\)`
+	newHMAC(sha256.New, nil)
+	derive := pbkdf2.Key[hash.Hash] // want `crypto/pbkdf2.Key with arguments: function value \(unknown\)`
+	derive(sha256.New, password, nil, 1, 1)
 }
+
+func set(*int) {}
+
+func newHash() hash.Hash { return sha256.New() }

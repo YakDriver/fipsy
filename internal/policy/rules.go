@@ -499,6 +499,21 @@ var approvedHashFuncs = []string{
 	"golang.org/x/crypto/sha3.New224", "golang.org/x/crypto/sha3.New256", "golang.org/x/crypto/sha3.New384", "golang.org/x/crypto/sha3.New512",
 }
 
+// notApprovedHashFuncs are standard library hash constructors that aren't
+// SHA-2 or SHA-3 and that no rule reports. The go command resolves these
+// import paths to the standard library, so no module can provide them.
+var notApprovedHashFuncs = []string{
+	"hash/adler32.New",
+	"hash/crc32.NewIEEE",
+	"hash/fnv.New32", "hash/fnv.New32a", "hash/fnv.New64", "hash/fnv.New64a", "hash/fnv.New128", "hash/fnv.New128a",
+}
+
+// NotApprovedHashFunc reports whether function, by full name, is a standard
+// library hash constructor that isn't SHA-2 or SHA-3.
+func NotApprovedHashFunc(function string) bool {
+	return slices.Contains(notApprovedHashFuncs, function)
+}
+
 // ApprovedHashFunc reports whether function, by full name, constructs an
 // approved hash.
 func ApprovedHashFunc(function string) bool {
