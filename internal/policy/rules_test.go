@@ -29,6 +29,43 @@ func TestRules(t *testing.T) {
 		if len(r.Modules) == 0 || slices.ContainsFunc(r.Modules, func(v string) bool { return !slices.Contains(versions, v) }) {
 			t.Errorf("%s: modules %q, want versions among %q", r.ID, r.Modules, versions)
 		}
+		// A rule that gives way when the module isn't known gives way to an
+		// unknown rule.
+		if u, ok := r.ForModule(""); !ok || u.ID != r.ID && u.Class != policy.ClassUnknown {
+			t.Errorf("%s: with no module, %q (%s), %t; want itself or an unknown rule", r.ID, u.ID, u.Class, ok)
+		}
+	}
+}
+
+func TestRule_ForModule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		rule, module string
+		want         string
+	}{
+		{rule: "mldsa-unavailable", module: "v1.0.0", want: "mldsa-unavailable"},
+		{rule: "mldsa-unavailable", module: "v1.0.1", want: "mldsa-unavailable"},
+		{rule: "mldsa-unavailable", module: "v1.26.0", want: ""},
+		{rule: "mldsa-unavailable", module: "", want: "mldsa-module-unknown"},
+		{rule: "md5", module: "v1.26.0", want: "md5"},
+		{rule: "md5", module: "", want: "md5"},
+		{rule: "pbkdf2-iterations", module: "v1.0.0", want: ""},
+		{rule: "pbkdf2-iterations", module: "", want: "pbkdf2-iterations"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.rule+"@"+tt.module, func(t *testing.T) {
+			t.Parallel()
+
+			r, ok := policy.RuleByID(tt.rule)
+			if !ok {
+				t.Fatalf("no rule %s", tt.rule)
+			}
+			got, ok := r.ForModule(tt.module)
+			if ok != (tt.want != "") || ok && got.ID != tt.want {
+				t.Errorf("ForModule(%q) = %q, %t; want %q", tt.module, got.ID, ok, tt.want)
+			}
+		})
 	}
 }
 
@@ -46,6 +83,19 @@ func TestRuleFor(t *testing.T) {
 		{pkg: "crypto/hpke", fn: "ChaCha20Poly1305", want: "hpke-chacha20poly1305"},
 		{pkg: "crypto/hpke", fn: "MLKEM768X25519", want: ""},
 		{pkg: "crypto/hpke", fn: "AES128GCM", want: ""},
+		{pkg: "crypto/mldsa", fn: "GenerateKey", want: "mldsa-unavailable"},
+		{pkg: "crypto/mldsa", fn: "NewPrivateKey", want: "mldsa-unavailable"},
+		{pkg: "crypto/mldsa", fn: "NewPublicKey", want: "mldsa-unavailable"},
+		{pkg: "crypto/mldsa", fn: "Verify", want: "mldsa-unavailable"},
+		// Key methods can't run without a key. Parameters and options do
+		// nothing.
+		{pkg: "crypto/mldsa", fn: "(*PrivateKey).Sign", want: ""},
+		{pkg: "crypto/mldsa", fn: "(*PrivateKey).SignDeterministic", want: ""},
+		{pkg: "crypto/mldsa", fn: "(*PublicKey).Bytes", want: ""},
+		{pkg: "crypto/mldsa", fn: "MLDSA65", want: ""},
+		{pkg: "crypto/mldsa", fn: "Parameters.SignatureSize", want: ""},
+		{pkg: "crypto/mldsa", fn: "(*Options).HashFunc", want: ""},
+		{pkg: "crypto/mlkem", fn: "GenerateKey768", want: ""},
 		{pkg: "crypto/rand", fn: "Prime", want: "rand-prime"},
 		{pkg: "crypto/rand", fn: "Read", want: ""},
 		{pkg: "crypto/sha256", fn: "Sum256", want: ""},

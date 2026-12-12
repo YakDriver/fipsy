@@ -1,7 +1,10 @@
 package policy
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -216,4 +219,31 @@ func godebug(list, key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ResolveGOFIPS140 turns a GOFIPS140 value into what build info would record,
+// as the go command does: "off" and "" are unset, "latest" stays, and other
+// values name a .txt redirect or a .zip snapshot in the toolchain at goroot, under lib/fips140.
+func ResolveGOFIPS140(goroot, v string) (snapshot string, err error) {
+	switch v {
+	case "", "off":
+		return "", nil
+	case "latest":
+		return v, nil
+	}
+	if strings.ContainsAny(v, `/\`) || strings.Contains(v, "..") {
+		return "", fmt.Errorf("malformed GOFIPS140 %q", v)
+	}
+	dir, err := os.OpenRoot(filepath.Join(goroot, "lib", "fips140"))
+	if err != nil {
+		return "", fmt.Errorf("resolving GOFIPS140: %w", err)
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	if data, err := dir.ReadFile(v + ".txt"); err == nil {
+		v = strings.TrimSpace(string(data))
+	}
+	if _, err := dir.Stat(v + ".zip"); err != nil {
+		return "", fmt.Errorf("GOFIPS140 %q isn't a module snapshot in this Go toolchain", v)
+	}
+	return v, nil
 }

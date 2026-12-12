@@ -27,6 +27,9 @@ func TestClassifyLinked(t *testing.T) {
 		"github.com/cloudflare/circl/sign/bls.KeyGen[github.com/cloudflare/circl/sign/bls.G1]",
 		"github.com/ProtonMail/go-crypto/openpgp.Encrypt",
 		"github.com/cloudflare/circl/kem/mlkem/mlkem768.(*PublicKey).EncryptTo",
+		// crypto/x509 links ML-DSA to parse certificates. Whether it runs
+		// depends on the module, which linked evidence doesn't show.
+		"crypto/mldsa.NewPublicKey",
 		"type:.eq.crypto/md5.digest",
 		"go:buildid",
 		"main.main",

@@ -219,9 +219,11 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
-	if r.Uses, r.Waivers, err = sourceUses(*dir, env, patterns, buildFlags, cfg); err != nil {
+	var imports map[string]bool
+	if r.Uses, r.Waivers, imports, err = sourceUses(*dir, env, patterns, buildFlags, cfg); err != nil {
 		return err
 	}
+	r.Notes = append(r.Notes, policy.ImportNotes(imports)...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
 		if w := r.Uses[i].Waived; w != nil {
@@ -398,7 +400,7 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 	if err := json.Unmarshal(out, &e); err != nil {
 		return s, "", fmt.Errorf("reading go env: %w", err)
 	}
-	snapshot, err := resolveGOFIPS140(e["GOROOT"], e["GOFIPS140"])
+	snapshot, err := policy.ResolveGOFIPS140(e["GOROOT"], e["GOFIPS140"])
 	if err != nil {
 		return s, "", err
 	}
@@ -458,33 +460,6 @@ func goFlagsTags(goflags string) (string, error) {
 		}
 	}
 	return tags, nil
-}
-
-// resolveGOFIPS140 turns a GOFIPS140 value into what build info would record,
-// as the go command does: "off" and "" are unset, "latest" stays, and other
-// values name a .txt redirect or a .zip snapshot in GOROOT/lib/fips140.
-func resolveGOFIPS140(goroot, v string) (snapshot string, err error) {
-	switch v {
-	case "", "off":
-		return "", nil
-	case "latest":
-		return v, nil
-	}
-	if strings.ContainsAny(v, `/\`) || strings.Contains(v, "..") {
-		return "", fmt.Errorf("malformed GOFIPS140 %q", v)
-	}
-	dir, err := os.OpenRoot(filepath.Join(goroot, "lib", "fips140"))
-	if err != nil {
-		return "", fmt.Errorf("resolving GOFIPS140: %w", err)
-	}
-	defer func() { err = errors.Join(err, dir.Close()) }()
-	if data, err := dir.ReadFile(v + ".txt"); err == nil {
-		v = strings.TrimSpace(string(data))
-	}
-	if _, err := dir.Stat(v + ".zip"); err != nil {
-		return "", fmt.Errorf("GOFIPS140 %q isn't a module snapshot in this Go toolchain", v)
-	}
-	return v, nil
 }
 
 // listedPackage is the part of go list -json that scan uses.
@@ -655,10 +630,11 @@ func loadConfig(dir string) (config.Config, error) {
 }
 
 // sourceUses runs the analyzer, with acfg, on the packages matching patterns
-// and returns their uses, sorted by position. A package that doesn't load or
+// and returns their uses, sorted by position, their waiver findings, and the
+// paths they import. A package that doesn't load or
 // type-check is an error, because the analyzer would skip it and the report
 // would look clean.
-func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) ([]policy.Use, []policy.WaiverFinding, error) {
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) ([]policy.Use, []policy.WaiverFinding, map[string]bool, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
@@ -672,11 +648,11 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	// includes the go env file.
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	flags, err := splitQuoted(strings.TrimSpace(string(out)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("parsing GOFLAGS: %w", err)
+		return nil, nil, nil, fmt.Errorf("parsing GOFLAGS: %w", err)
 	}
 	if slices.ContainsFunc(flags, isModfileFlag) {
 		var rest []string
@@ -689,40 +665,43 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		}
 		goflags, err := joinQuoted(rest)
 		if err != nil {
-			return nil, nil, fmt.Errorf("GOFLAGS: %w", err)
+			return nil, nil, nil, fmt.Errorf("GOFLAGS: %w", err)
 		}
 		// The last value of a variable wins.
 		cfg.Env = append(cfg.Env, "GOFLAGS="+goflags)
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("loading packages: %w", err)
+		return nil, nil, nil, fmt.Errorf("loading packages: %w", err)
 	}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+			return nil, nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
 		}
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
 	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, pkgs, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	uses, waivers := []policy.Use{}, []policy.WaiverFinding{}
+	uses, waivers, imports := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}
 	for _, act := range g.Roots {
 		if act.Err != nil {
-			return nil, nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
+			return nil, nil, nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
 		}
 		res := act.Result.(analyzer.Result)
 		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
+		for path := range act.Package.Imports {
+			imports[path] = true
+		}
 	}
 	// With tests, a package's files are also in its test variant, so the
 	// same use or waiver can come twice.
 	slices.SortFunc(uses, compareUses)
 	slices.SortFunc(waivers, compareWaivers)
 	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
-	return uses, slices.Compact(waivers), nil
+	return uses, slices.Compact(waivers), imports, nil
 }
 
 func compareWaivers(a, b policy.WaiverFinding) int {

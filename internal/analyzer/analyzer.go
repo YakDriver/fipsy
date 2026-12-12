@@ -28,7 +28,8 @@ type Config struct {
 	// is nil when they aren't known.
 	Packages map[string]bool
 	// Module is the target's module version, such as "v1.26.0", or empty
-	// when it isn't known. Rules that don't cover it don't apply.
+	// when it isn't known. Rules that don't cover it don't apply, and with
+	// an empty Module, rules whose class depends on the module are unknown.
 	Module string
 	// IncludeTests checks files ending in _test.go too.
 	IncludeTests bool
@@ -74,7 +75,8 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	var uses []policy.Use
 	var diags []analysis.Diagnostic
 	add := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule) {
-		if !r.Covers(cfg.Module) {
+		r, ok := r.ForModule(cfg.Module)
+		if !ok {
 			return
 		}
 		// The adjusted position, so a cgo file's use points into the .go file

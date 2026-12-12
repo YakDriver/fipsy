@@ -118,21 +118,27 @@ func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 	return 0, ""
 }
 
+// mldsaGo calls ML-DSA, which only module v1.26.0 has.
+const mldsaGo = "package main\n\nimport \"crypto/mldsa\"\n\nfunc main() { mldsa.GenerateKey(mldsa.MLDSA65()) }\n"
+
+// vetCase is a module that fipsy-vet checks and what it should report.
+type vetCase struct {
+	name  string
+	files map[string]string
+	args  []string
+	// want and notWant are substrings of the output.
+	want, notWant []string
+	// failed means diagnostics, and errored an analysis error, which exits
+	// 1 standalone too.
+	failed, errored bool
+}
+
 // TestVet runs fipsy-vet standalone and under go vet. Standalone, it exits
 // 3 for diagnostics, as multichecker does. go vet exits 1.
 func TestVet(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name  string
-		files map[string]string
-		args  []string
-		// want and notWant are substrings of the output.
-		want, notWant []string
-		// failed means diagnostics, and errored an analysis error, which
-		// exits 1 standalone too.
-		failed, errored bool
-	}{
+	tests := []vetCase{
 		{
 			name:    "defaults",
 			want:    []string{"main.go:10:7: crypto/sha1.Sum (outside-module)"},
@@ -161,12 +167,104 @@ func TestVet(t *testing.T) {
 			args:  []string{"-fipsy.config=other.hcl"},
 		},
 		{
+			name: "ML-DSA with target module v1.0.0",
+			files: map[string]string{
+				"fipsy.hcl": "target {\n  gofips140 = \"v1.0.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			want:   []string{"main.go:5:21: crypto/mldsa.GenerateKey (not-allowed)"},
+			failed: true,
+		},
+		{
+			name: "ML-DSA with policy module v1.26.0",
+			files: map[string]string{
+				"fipsy.hcl": "policy {\n  module = \"v1.26.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			notWant: []string{"mldsa"},
+		},
+		{
+			name:   "ML-DSA with no module",
+			files:  map[string]string{"main.go": mldsaGo},
+			want:   []string{"main.go:5:21: crypto/mldsa.GenerateKey (unknown)"},
+			failed: true,
+		},
+		{
+			name: "target and policy modules disagree",
+			files: map[string]string{
+				"fipsy.hcl": "target {\n  gofips140 = \"v1.0.0-c2097c7c\"\n}\n\npolicy {\n  module = \"v1.26.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			want:    []string{`target.gofips140 "v1.0.0-c2097c7c" selects v1.0.0, but policy.module requires v1.26.0`},
+			errored: true,
+		},
+		{
+			// latest builds with the toolchain's own code, not a module.
+			name: "latest target and a policy module",
+			files: map[string]string{
+				"fipsy.hcl": "target {\n  gofips140 = \"latest\"\n}\n\npolicy {\n  module = \"v1.0.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			want:    []string{`target.gofips140 "latest" selects no module fipsy knows, but policy.module requires v1.0.0`},
+			errored: true,
+		},
+		{
+			name: "ML-DSA with a latest target",
+			files: map[string]string{
+				"fipsy.hcl": "target {\n  gofips140 = \"latest\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			want:   []string{"main.go:5:21: crypto/mldsa.GenerateKey (unknown)"},
+			failed: true,
+		},
+		{
+			name:    "snapshot the toolchain doesn't have",
+			files:   map[string]string{"fipsy.hcl": "target {\n  gofips140 = \"v1.26.0-typo\"\n}\n", "main.go": mldsaGo},
+			want:    []string{`target.gofips140: GOFIPS140 "v1.26.0-typo" isn't a module snapshot in this Go toolchain`},
+			errored: true,
+		},
+		{
+			name:    "unknown GOFIPS140 alias",
+			files:   map[string]string{"fipsy.hcl": "target {\n  gofips140 = \"nope\"\n}\n"},
+			want:    []string{`target.gofips140: GOFIPS140 "nope" isn't a module snapshot in this Go toolchain`},
+			errored: true,
+		},
+		{
 			name:    "invalid fipsy.hcl",
 			files:   map[string]string{"fipsy.hcl": "policy {\n  fail_on = [\"approved\"]\n}\n"},
 			want:    []string{`fipsy.hcl:2,13-25: Invalid fail_on`},
 			errored: true,
 		},
 	}
+	// What certified selects depends on the toolchain: v1.0.0 on Go 1.27.
+	certified, err := targetModule("certified")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "v1.26.0"
+	if certified == other {
+		other = "v1.0.0"
+	}
+	conflict := vetCase{
+		name: "certified target and policy module disagree",
+		files: map[string]string{
+			"fipsy.hcl": "target {\n  gofips140 = \"certified\"\n}\n\npolicy {\n  module = \"" + other + "\"\n}\n",
+			"main.go":   mldsaGo,
+		},
+		want:    []string{`target.gofips140 "certified" selects ` + certified + ", but policy.module requires " + other},
+		errored: true,
+	}
+	withCertified := conflict
+	withCertified.name = "ML-DSA with a certified target"
+	withCertified.files = map[string]string{"fipsy.hcl": "target {\n  gofips140 = \"certified\"\n}\n", "main.go": mldsaGo}
+	withCertified.errored = false
+	if certified == "v1.26.0" {
+		withCertified.want, withCertified.notWant = nil, []string{"mldsa"}
+	} else {
+		withCertified.want, withCertified.failed = []string{"main.go:5:21: crypto/mldsa.GenerateKey (not-allowed)"}, true
+	}
+	tests = append(tests, conflict, withCertified)
+
 	for _, tt := range tests {
 		for _, goVet := range []bool{false, true} {
 			name := tt.name + "/standalone"
@@ -331,6 +429,27 @@ func TestFindRoots(t *testing.T) {
 				t.Errorf("findRoots(%s) = %s, %s; want %s, %s", tt.dir, mod, work, tt.mod, tt.work)
 			}
 		})
+	}
+}
+
+// TestVet_noGoOnPath checks that under go vet, fipsy-vet resolves a
+// GOFIPS140 alias with the toolchain that go vet runs, from the GOROOT it
+// sets, without a go command on PATH.
+func TestVet_noGoOnPath(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"go.mod":    "module demo\n\ngo 1.27.5\n",
+		"fipsy.hcl": "target {\n  gofips140 = \"certified\"\n}\n",
+		"main.go":   mldsaGo,
+	}
+	certified, err := targetModule("certified")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := run(t, writeModule(t, files), true, "PATH="+t.TempDir())
+	if strings.Contains(out, "finding GOROOT") || (certified == "v1.26.0") != (code == 0) {
+		t.Errorf("exit code = %d with certified selecting %s\n%s", code, certified, out)
 	}
 }
 

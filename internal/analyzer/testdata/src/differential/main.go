@@ -24,6 +24,8 @@ import (
 	"crypto/hmac"
 	"crypto/hpke"
 	"crypto/md5"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/rc4"
@@ -57,6 +59,10 @@ var cases = []struct {
 	{"dsaParameters", dsaParameters},
 	{"x25519", x25519},
 	{"hpkeChaCha20Poly1305", hpkeChaCha20Poly1305},
+	{"hpkeXWing", hpkeXWing},
+	{"mlkemEncapsulate", mlkemEncapsulate},
+	{"mldsaSign", mldsaSign},
+	{"mldsaVerify", mldsaVerify},
 	{"randPrime", randPrime},
 	{"hmacApproved", hmacApproved},
 	{"hmacShortKey", hmacShortKey},
@@ -263,6 +269,64 @@ func hpkeChaCha20Poly1305() error {
 	}
 	_, err = hpke.Seal(k.PublicKey(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), nil, nil)
 	return err
+}
+
+// hpkeXWing uses the hybrid MLKEM768-X25519 KEM. fips140=only allows it,
+// though X25519 alone isn't. The export-only AEAD keeps AES-GCM out of the
+// case.
+func hpkeXWing() error {
+	k, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		return err
+	}
+	_, s, err := hpke.NewSender(k.PublicKey(), hpke.HKDFSHA256(), hpke.ExportOnly(), nil)
+	if err != nil {
+		return err
+	}
+	_, err = s.Export("context", 32)
+	return err
+}
+
+func mlkemEncapsulate() error {
+	dk, err := mlkem.GenerateKey1024()
+	if err != nil {
+		return err
+	}
+	dk.EncapsulationKey().Encapsulate()
+	return nil
+}
+
+func mldsaSign() error {
+	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, []byte("message"), nil)
+	return err
+}
+
+// mldsaVerify verifies a valid signature against a public key decoded
+// from its encoding, as a verifier that has only the encoding would. With
+// module v1.0.0 there's no key to make, so Verify gets a nil key, which its
+// stub ignores, and the result is Verify's own.
+func mldsaVerify() error {
+	p := mldsa.MLDSA44()
+	msg := []byte("message")
+	var pk *mldsa.PublicKey
+	var sig []byte
+	if fips140.Version() != "v1.0.0" {
+		sk, err := mldsa.NewPrivateKey(p, make([]byte, mldsa.PrivateKeySize))
+		if err != nil {
+			return err
+		}
+		if sig, err = sk.SignDeterministic(msg, nil); err != nil {
+			return err
+		}
+		if pk, err = mldsa.NewPublicKey(p, sk.PublicKey().Bytes()); err != nil {
+			return err
+		}
+	}
+	return mldsa.Verify(pk, msg, sig, nil)
 }
 
 func randPrime() error {
