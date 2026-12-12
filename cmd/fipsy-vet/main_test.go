@@ -378,21 +378,35 @@ func TestBuildDeps_workspaceVersions(t *testing.T) {
 }
 
 // TestBuildDeps_modfile checks that -modfile in GOFLAGS picks the module
-// file. It sets GOFLAGS, so it isn't parallel.
+// file, from the environment or from the go env file when GOFLAGS is empty.
+// It sets GOFLAGS, so it isn't parallel.
 func TestBuildDeps_modfile(t *testing.T) {
-	dir := writeModule(t, map[string]string{
-		"go.mod":  "module m\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
-		"alt.mod": "module m\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n",
-	})
-	t.Setenv("GOFLAGS", "-modfile=alt.mod")
-	t.Setenv("GOPROXY", "off")
-	t.Setenv("GOWORK", "off")
-	got, err := buildDeps(dir, "")
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct{ name, goflags, envFile string }{
+		{name: "environment", goflags: "-modfile=alt.mod"},
+		{name: "go env file", envFile: "GOFLAGS=-modfile=alt.mod\n"},
 	}
-	if v := got["golang.org/x/crypto"]; v != "v0.43.0" {
-		t.Errorf("x/crypto = %q, want v0.43.0 from alt.mod", v)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeModule(t, map[string]string{
+				"go.mod":  "module m\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
+				"alt.mod": "module m\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n",
+			})
+			goenv := filepath.Join(t.TempDir(), "env")
+			if err := os.WriteFile(goenv, []byte(tt.envFile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOENV", goenv)
+			t.Setenv("GOFLAGS", tt.goflags)
+			t.Setenv("GOPROXY", "off")
+			t.Setenv("GOWORK", "off")
+			got, err := buildDeps(dir, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := got["golang.org/x/crypto"]; v != "v0.43.0" {
+				t.Errorf("x/crypto = %q, want v0.43.0 from alt.mod", v)
+			}
+		})
 	}
 }
 

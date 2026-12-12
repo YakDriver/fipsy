@@ -299,9 +299,10 @@ func moduleFile(mod string) (string, error) {
 }
 
 // goFlags returns GOFLAGS from the environment, or else from the go env
-// file, without parsing it.
+// file, without parsing it. As for the go command, an empty value in the
+// environment doesn't override the file.
 func goFlags() string {
-	if v, ok := os.LookupEnv("GOFLAGS"); ok {
+	if v := os.Getenv("GOFLAGS"); v != "" {
 		return v
 	}
 	file := os.Getenv("GOENV")
