@@ -98,13 +98,21 @@ var scanNotes = []string{
 	"Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
 }
 
+// count returns n and noun, plural unless n is 1, as in "2 packages".
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
 // scanScopeFor returns what a scan of pkgs, with mains among them, covers
 // and doesn't.
 func scanScopeFor(pkgs, mods []string, mains int, includeTests bool) scanScope {
 	s := scanScope{
 		In: []scopeItem{
-			{Item: fmt.Sprintf("Source of %d packages", len(pkgs)), Reason: "The packages matching the patterns. Uses are references in their source to cryptography that a rule covers."},
-			{Item: fmt.Sprintf("Build settings of %d main packages", mains), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
+			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to cryptography that a rule covers."},
+			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
 		},
 		Out: []scopeItem{
 			{Item: "Dependencies' source", Reason: "Only references in the scanned packages are uses. A dependency's own uses of cryptography aren't checked."},
@@ -330,7 +338,7 @@ func (r scanReport) text(w io.Writer) error {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",
 			m.Version, m.CMVP, m.Status, m.Sunset, strings.Join(m.CAVP, ", "))
 	}
-	fmt.Fprintf(&b, "Scope: %d packages in %s\n", len(r.Scope.Packages), cmp.Or(strings.Join(r.Scope.Modules, ", "), "no module"))
+	fmt.Fprintf(&b, "Scope: %s in %s\n", count(len(r.Scope.Packages), "package"), cmp.Or(strings.Join(r.Scope.Modules, ", "), "no module"))
 	writeScope(&b, r.Scope.In, r.Scope.Out)
 	r.Criteria.text(&b, moduleVersion(r.Module))
 	for _, p := range r.Packages {

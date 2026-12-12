@@ -1218,6 +1218,16 @@ func TestScan_symlinkedCwd(t *testing.T) {
 	}
 }
 
+func TestCount(t *testing.T) {
+	t.Parallel()
+
+	for n, want := range map[int]string{0: "0 packages", 1: "1 package", 2: "2 packages"} {
+		if got := count(n, "package"); got != want {
+			t.Errorf("count(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 // TestCompareUses_waived checks that a waived and an unwaived use at the
 // same reported position stay distinct, as //line directives can make them.
 func TestCompareUses_waived(t *testing.T) {
@@ -1366,6 +1376,9 @@ func TestScan_report(t *testing.T) {
 			wantPkgs := []string{"cfg/cmd/a", "cfg/cmd/b"}
 			if !slices.Equal(r.Scope.Packages, wantPkgs) || !slices.Equal(r.Scope.Modules, []string{"cfg"}) {
 				t.Errorf("scope packages, modules = %q, %q; want %q and [cfg]", r.Scope.Packages, r.Scope.Modules, wantPkgs)
+			}
+			if want := []string{"Source of 2 packages", "Build settings of 2 main packages"}; !slices.Equal(items(r.Scope.In)[:2], want) {
+				t.Errorf("scope in = %q, want it to start with %q", items(r.Scope.In), want)
 			}
 			if in, out := slices.Contains(items(r.Scope.In), "Test files"), slices.Contains(items(r.Scope.Out), "Test files"); in != tt.wantTestsIn || out == tt.wantTestsIn {
 				t.Errorf("test files in scope: %t, out of scope: %t; want in %t", in, out, tt.wantTestsIn)
