@@ -1175,8 +1175,9 @@ func TestScan_symlinkedDir(t *testing.T) {
 	t.Parallel()
 
 	dir := writeTree(t, map[string]string{
-		"go.mod":  "module s\n\ngo 1.27.5\n",
-		"main.go": "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"go.mod":    "module s\n\ngo 1.27.5\n",
+		"main.go":   "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"fipsy.hcl": "policy {\n  include_tests = false\n}\n",
 	})
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
@@ -1185,6 +1186,35 @@ func TestScan_symlinkedDir(t *testing.T) {
 	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", link, "--gofips140", "v1.26.0"}, validatedTarget)...)
 	if len(r.Uses) != 1 || r.Uses[0].File != "main.go" {
 		t.Errorf("uses = %+v, want one in main.go\n%s", r.Uses, stderr)
+	}
+	if r.Inputs.Config != "fipsy.hcl" || len(r.Inputs.Sources) != 1 || r.Inputs.Sources[0].Path != "fipsy.hcl" {
+		t.Errorf("config, sources = %q, %+v; want fipsy.hcl", r.Inputs.Config, r.Inputs.Sources)
+	}
+}
+
+// TestScan_symlinkedCwd checks that report paths are relative when the
+// working directory is reached through a symlink, as a shell's PWD often
+// is, such as /var for /private/var on macOS. The go command reports GOMOD
+// under PWD, and the scan's root has its symlinks resolved.
+//
+// Not parallel: t.Chdir changes the process's working directory and PWD.
+func TestScan_symlinkedCwd(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":    "module s\n\ngo 1.27.5\n",
+		"main.go":   "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"fipsy.hcl": "policy {\n  include_tests = false\n}\n",
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	t.Chdir(link)
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"--gofips140", "v1.26.0"}, validatedTarget)...)
+	if r.Inputs.Config != "fipsy.hcl" || len(r.Inputs.Sources) != 1 || r.Inputs.Sources[0].Path != "fipsy.hcl" {
+		t.Errorf("config, sources = %q, %+v; want fipsy.hcl\n%s", r.Inputs.Config, r.Inputs.Sources, stderr)
+	}
+	if len(r.Uses) != 1 || r.Uses[0].File != "main.go" {
+		t.Errorf("uses = %+v, want one in main.go", r.Uses)
 	}
 }
 

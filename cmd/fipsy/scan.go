@@ -377,10 +377,15 @@ func (r scanReport) text(w io.Writer) error {
 
 // rootPath returns path, a file at the module or workspace root, relative to
 // base, which is at or below that root. Like relPath, it keeps reports from
-// depending on where the tree is checked out.
+// depending on where the tree is checked out. base has its symlinks
+// resolved, so path is resolved too: the go command reports GOMOD and
+// GOWORK as it found them, such as /var/... for /private/var/... on macOS.
 func rootPath(base, path string) string {
 	if path == "" {
 		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
 	rel, err := filepath.Rel(base, path)
 	if err != nil {
