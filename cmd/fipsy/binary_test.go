@@ -510,6 +510,13 @@ func TestParseWasm(t *testing.T) {
 			wantMemory: slices.Concat(modInfoStart, modInfoEnd, modInfoStart, []byte("x"), modInfo, modInfoEnd),
 		},
 		{
+			// Searching for an end sentinel after each start would read about
+			// 2 GiB here.
+			name:     "many unmatched start sentinels",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers), appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, bytes.Repeat(modInfoStart, 1<<14)))),
+			wantErr:  "found 0 module info strings",
+		},
+		{
 			name:     "passive segment",
 			sections: appendWasmSection(nil, 11, []byte{1, 1, 2}, []byte("ab")),
 			wantErr:  "kind 1",
@@ -533,6 +540,12 @@ func TestParseWasm(t *testing.T) {
 			// 0x80 0x80 0x80 0x80 0x10 sets bit 32, which an i32 doesn't have.
 			name:     "offset that overflows",
 			sections: appendWasmSection(nil, 11, []byte{1, 0, 0x41, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b, 1}, []byte("a")),
+			wantErr:  "bad i32",
+		},
+		{
+			// 0x08 sets bit 31 without the sign bits, so the value is 2^31.
+			name:     "offset past MaxInt32",
+			sections: appendWasmSection(nil, 11, []byte{1, 0, 0x41, 0x80, 0x80, 0x80, 0x80, 0x08, 0x0b, 1}, []byte("a")),
 			wantErr:  "bad i32",
 		},
 		{

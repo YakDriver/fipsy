@@ -440,19 +440,20 @@ func (m *wasmModule) buildInfo() (*debug.BuildInfo, error) {
 	if m.goVersion == "" {
 		return nil, errors.New("reading Wasm module: no Go version in the producers section")
 	}
-	// cmd/go ends the string with a newline before infoEnd. A copy of a
-	// sentinel alone, such as a tool's own constant, isn't framed that way.
-	// More than one framed string, such as an embedded Go binary's, would
-	// leave the program's own unknown.
+	// A string is what follows the last start sentinel before an end
+	// sentinel, and cmd/go ends it with a newline. A copy of a sentinel
+	// alone, such as a tool's own constant, isn't framed that way. Splitting
+	// at end sentinels reads memory once, however many unmatched start
+	// sentinels it holds. More than one framed string, such as an embedded
+	// Go binary's, would leave the program's own unknown.
 	var mods [][]byte
 	for rest := m.memory; ; {
-		_, after, ok := bytes.Cut(rest, modInfoStart)
+		region, after, ok := bytes.Cut(rest, modInfoEnd)
 		if !ok {
 			break
 		}
 		rest = after
-		mod, _, ok := bytes.Cut(after, modInfoEnd)
-		if ok && bytes.HasSuffix(mod, []byte("\n")) && !bytes.Contains(mod, modInfoStart) {
+		if _, mod, ok := bytes.CutLast(region, modInfoStart); ok && bytes.HasSuffix(mod, []byte("\n")) {
 			mods = append(mods, mod)
 		}
 	}
@@ -637,9 +638,9 @@ func (r *wasmReader) i32() uint32 {
 	var v uint32
 	for shift := 0; shift < 35; shift += 7 {
 		c := r.u8()
-		// The fifth byte holds bits 28 to 31. Its unused bits must repeat the
-		// sign bit, or the value doesn't fit in 32 bits.
-		if shift == 28 && c&0x80 == 0 && c&0x70 != 0 && c&0x78 != 0x78 {
+		// The fifth byte holds bits 28 to 31. Bit 31 is the sign, and the
+		// unused bits must repeat it, or the value doesn't fit in an i32.
+		if shift == 28 && c&0x80 == 0 && c&0x78 != 0 && c&0x78 != 0x78 {
 			break
 		}
 		v |= uint32(c&0x7f) << shift
