@@ -172,7 +172,11 @@ func TestFipsy_buildInfo(t *testing.T) {
 		t.Skipf("not a git checkout: %v", err)
 	}
 	bin := filepath.Join(t.TempDir(), "fipsy")
-	if b, err := exec.Command("go", "build", "-buildvcs=true", "-o", bin, ".").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-buildvcs=true", "-o", bin, ".")
+	// Build offline, as scans run, so missing modules fail instead of
+	// downloading.
+	build.Env = append(goEnvOverrides{}.environ(), "GOFLAGS=")
+	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building fipsy: %v\n%s", err, b)
 	}
 	info, err := buildinfo.ReadFile(bin)
