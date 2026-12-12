@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -183,6 +184,10 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) {
 		k.gcm(callCursor, call, pos, fn)
 	case "(crypto/cipher.Block).Encrypt", "(crypto/cipher.Block).Decrypt":
 		k.ecb(pos, fn, recv, blockDirection(fn))
+	case "crypto/hpke.AES128GCM", "crypto/hpke.AES256GCM":
+		k.hpkeGCM(callCursor, call, pos, fn, "")
+	case "crypto/hpke.NewAEAD", "crypto/hpke.NewKEM":
+		k.hpkeID(callCursor, call, pos, fn)
 	default:
 		if check, ok := policy.ParamCheckFor(name); ok {
 			k.params(pos, fn, call, check)
@@ -362,6 +367,139 @@ func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn 
 		k.add(pos, fn, "", "encrypt", k.rule("gcm-nonce"))
 	case k.locals.escapes[v]:
 		k.add(pos, fn, "", "", k.rule("gcm-unknown"))
+	}
+}
+
+// hpkeSinks are the crypto/hpke functions that take an AEAD, with the
+// AEAD's argument index and the direction the call uses it in.
+var hpkeSinks = map[string]struct {
+	index     int
+	direction string
+}{
+	"crypto/hpke.Seal":         {2, "encrypt"},
+	"crypto/hpke.NewSender":    {2, "encrypt"},
+	"crypto/hpke.Open":         {2, "decrypt"},
+	"crypto/hpke.NewRecipient": {3, "decrypt"},
+}
+
+// hpkeSink reports the direction of the HPKE call that takes the
+// expression at c as its AEAD, or false when c isn't one's AEAD argument.
+func (k *checker) hpkeSink(c inspector.Cursor) (string, bool) {
+	call, ok := c.Parent().Node().(*ast.CallExpr)
+	if !ok {
+		return "", false
+	}
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
+	if !ok {
+		return "", false
+	}
+	s, ok := hpkeSinks[fn.FullName()]
+	if !ok || s.index >= len(call.Args) || call.Args[s.index] != c.Node() {
+		return "", false
+	}
+	return s.direction, true
+}
+
+// hpkeDirection returns how the AEAD that the call at c makes is used:
+// "encrypt" if any use encrypts, "decrypt" if every use only decrypts, or
+// "" when fipsy can't follow it. It's followed into an HPKE call directly,
+// or through a local variable assigned once.
+func (k *checker) hpkeDirection(c inspector.Cursor) string {
+	if d, ok := k.hpkeSink(c); ok {
+		return d
+	}
+	var lhs ast.Expr
+	switch p := c.Parent().Node().(type) {
+	case *ast.ExprStmt:
+		return "decrypt" // The AEAD is never used.
+	case *ast.AssignStmt:
+		if len(p.Rhs) == 1 && p.Rhs[0] == c.Node() {
+			lhs = p.Lhs[0]
+		}
+	case *ast.ValueSpec:
+		if len(p.Values) == 1 && p.Values[0] == c.Node() {
+			lhs = p.Names[0]
+		}
+	}
+	id, ok := lhs.(*ast.Ident)
+	if ok && id.Name == "_" {
+		return "decrypt" // The AEAD is never used.
+	}
+	var v *types.Var
+	if ok {
+		v = localVar(k.pass, id)
+	}
+	if v == nil || len(k.locals.assigns[v]) != 1 {
+		return ""
+	}
+	direction := "decrypt"
+	for _, u := range k.locals.uses[v] {
+		d, ok := k.hpkeSink(u)
+		switch {
+		case d == "encrypt":
+			return d // It encrypts, whatever else happens to it.
+		case !ok && !isIDCall(u):
+			direction = ""
+		}
+	}
+	return direction
+}
+
+// isIDCall reports whether the identifier at c is the receiver of an ID
+// method call, such as aead.ID(), which doesn't use the algorithm.
+func isIDCall(c inspector.Cursor) bool {
+	sel, ok := c.Parent().Node().(*ast.SelectorExpr)
+	if !ok || sel.X != c.Node() || sel.Sel.Name != "ID" {
+		return false
+	}
+	call, ok := c.Parent().Parent().Node().(*ast.CallExpr)
+	return ok && call.Fun == sel
+}
+
+// hpkeGCM checks an HPKE AES-GCM AEAD made at the call at c, or by a
+// function value when call is nil. With module v1.0.x, it can decrypt but
+// not encrypt. arg is the argument that chose AES-GCM, if any.
+func (k *checker) hpkeGCM(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn *types.Func, arg string) {
+	if call == nil {
+		k.add(pos, fn, valueArg, "", k.rule("hpke-gcm-unknown"))
+		return
+	}
+	switch k.hpkeDirection(c) {
+	case "encrypt":
+		k.add(pos, fn, arg, "encrypt", k.rule("hpke-gcm-nonce"))
+	case "":
+		k.add(pos, fn, arg, "", k.rule("hpke-gcm-unknown"))
+	}
+}
+
+// HPKE algorithm IDs (RFC 9180 and crypto/hpke) that select an algorithm
+// with a rule.
+const (
+	hpkeAES128GCM        = 0x0001
+	hpkeAES256GCM        = 0x0002
+	hpkeChaCha20Poly1305 = 0x0003
+	hpkeDHKEMX25519      = 0x0020
+)
+
+// hpkeID checks hpke.NewAEAD or hpke.NewKEM by the algorithm ID it gets.
+func (k *checker) hpkeID(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn *types.Func) {
+	if call == nil || len(call.Args) != 1 {
+		k.add(pos, fn, valueArg, "", k.rule("hpke-id-unknown"))
+		return
+	}
+	id, ok := k.intValue(call.Args[0], 0)
+	if !ok {
+		k.add(pos, fn, "id: "+types.ExprString(call.Args[0]), "", k.rule("hpke-id-unknown"))
+		return
+	}
+	arg := fmt.Sprintf("id: %#04x", id)
+	switch {
+	case fn.Name() == "NewKEM" && id == hpkeDHKEMX25519:
+		k.add(pos, fn, arg, "", k.rule("ecdh-x25519"))
+	case fn.Name() == "NewAEAD" && id == hpkeChaCha20Poly1305:
+		k.add(pos, fn, arg, "", k.rule("hpke-chacha20poly1305"))
+	case fn.Name() == "NewAEAD" && (id == hpkeAES128GCM || id == hpkeAES256GCM):
+		k.hpkeGCM(c, call, pos, fn, arg)
 	}
 }
 
