@@ -11,7 +11,7 @@ func use(seed, pub, msg, sig []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := k.Sign(nil, msg, nil); err != nil { // want `\(\*crypto/mldsa.PrivateKey\).Sign \(not-allowed\): ML-DSA isn't`
+	if _, err := k.Sign(nil, msg, nil); err != nil {
 		return err
 	}
 	if _, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), seed); err != nil { // want `crypto/mldsa.NewPrivateKey \(not-allowed\): ML-DSA isn't`
@@ -29,11 +29,18 @@ func use(seed, pub, msg, sig []byte) error {
 
 var generate = mldsa.GenerateKey // want `crypto/mldsa.GenerateKey \(not-allowed\): ML-DSA isn't`
 
-// sign gets a key from elsewhere, so only the method shows ML-DSA.
+// sign and encode get a key from elsewhere. With no way to make one, they
+// can't run, so only the constructors and Verify are reported.
 func sign(k *mldsa.PrivateKey, msg []byte) ([]byte, error) {
-	return k.SignDeterministic(msg, nil) // want `\(\*crypto/mldsa.PrivateKey\).SignDeterministic \(not-allowed\): ML-DSA isn't`
+	return k.SignDeterministic(msg, nil)
 }
 
-func encode(pk *mldsa.PublicKey) []byte {
-	return pk.Bytes() // want `\(\*crypto/mldsa.PublicKey\).Bytes \(not-allowed\): ML-DSA isn't`
+func encode(pub any) []byte {
+	switch pk := pub.(type) {
+	case *mldsa.PublicKey:
+		return pk.Bytes()
+	case interface{ Bytes() []byte }:
+		return pk.Bytes()
+	}
+	return nil
 }

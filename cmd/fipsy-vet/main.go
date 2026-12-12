@@ -17,6 +17,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -177,19 +178,20 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		IncludeTests: conf.Policy.IncludeTests,
 		Module:       conf.Policy.Module,
 	}
-	// The target's GOFIPS140 names the module the build uses. policy.module
-	// is a requirement on it, as in fipsy scan, so it names the module only
-	// when the target doesn't, and the two can't disagree: rules would be
-	// checked against a module the build doesn't use.
-	v, err := targetModule(conf.Target.GOFIPS140, mod)
-	if err != nil {
-		return analyzer.Config{}, fmt.Errorf("%s: target.gofips140: %w", conf.File, err)
-	}
-	if v != "" {
-		if cfg.Module != "" && cfg.Module != v {
-			return analyzer.Config{}, fmt.Errorf("%s: target.gofips140 %q selects module %s, but policy.module requires %s", conf.File, conf.Target.GOFIPS140, v, cfg.Module)
+	// The target's GOFIPS140, when it's set, names the module the build
+	// uses: none for off or latest. policy.module is a requirement on it, as
+	// in fipsy scan, so it names the module only when the target is unset,
+	// and the two can't disagree: rules would be checked against a module
+	// the build doesn't use.
+	if v := conf.Target.GOFIPS140; v != "" {
+		m, err := targetModule(v)
+		if err != nil {
+			return analyzer.Config{}, fmt.Errorf("%s: target.gofips140: %w", conf.File, err)
 		}
-		cfg.Module = v
+		if cfg.Module != "" && cfg.Module != m {
+			return analyzer.Config{}, fmt.Errorf("%s: target.gofips140 %q selects %s, but policy.module requires %s", conf.File, v, cmp.Or(m, "no module fipsy knows"), cfg.Module)
+		}
+		cfg.Module = m
 	}
 	if mod != "" {
 		if cfg.Deps, err = buildDeps(mod, work); err != nil {
@@ -200,25 +202,19 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 }
 
 // targetModule returns the module version that GOFIPS140 value v selects,
-// or "" when it selects none that fipsy knows. A version, such as v1.26.0,
-// or a snapshot, such as v1.26.0-cd900eea, names its module. An alias, such
-// as certified, is resolved in the toolchain of the go command in dir,
-// because what it selects depends on the Go version.
-func targetModule(v, dir string) (string, error) {
-	if m, _, _ := strings.Cut(v, "-"); policy.KnownModule(m) {
-		return m, nil
+// or "" when it selects none that fipsy knows. It resolves v as the go
+// command does, in the toolchain's lib/fips140, so a snapshot the toolchain
+// doesn't have is an error, and an alias such as certified selects what it
+// does in that Go version.
+func targetModule(v string) (string, error) {
+	var root string
+	if v != "off" && v != "latest" {
+		var err error
+		if root, err = goroot(); err != nil {
+			return "", err
+		}
 	}
-	switch v {
-	case "", "off", "latest":
-		return "", nil
-	}
-	cmd := exec.Command("go", "env", "GOROOT")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("finding GOROOT to resolve %q: %w", v, err)
-	}
-	snapshot, err := policy.ResolveGOFIPS140(strings.TrimSpace(string(out)), v)
+	snapshot, err := policy.ResolveGOFIPS140(root, v)
 	if err != nil {
 		return "", err
 	}
@@ -226,6 +222,20 @@ func targetModule(v, dir string) (string, error) {
 		return m, nil
 	}
 	return "", nil
+}
+
+// goroot returns the GOROOT of the toolchain that builds the packages. go
+// vet sets GOROOT for the tools it runs. Standalone, packages load with the
+// go command in the current directory, so ask it the same way.
+func goroot() (string, error) {
+	if root := os.Getenv("GOROOT"); root != "" {
+		return root, nil
+	}
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return "", fmt.Errorf("finding GOROOT: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // buildDeps returns the module versions of the build of the module in mod,

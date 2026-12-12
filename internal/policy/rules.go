@@ -257,13 +257,13 @@ var rules = []Rule{
 		"v0.0.0-20190618222545-ea8f1a30c443", "*"),
 	{
 		ID: "mldsa-unavailable", Class: ClassNotAllowed, Modules: v10, Package: "crypto/mldsa",
-		Reason: "ML-DSA isn't in module v1.0.0 or v1.0.1 (Security Policy 5247). With either, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error, and the key methods, such as Sign, panic. ML-DSA is approved from v1.26.0.",
+		Reason: "ML-DSA isn't in module v1.0.0 or v1.0.1 (Security Policy 5247). With either, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. ML-DSA is approved from v1.26.0.",
 		Source: mldsaStub,
-		// The key methods panic even on a zero key, so a package that only
-		// receives a key is covered too.
+		// Only these can run. With no way to make a key, code that calls a
+		// key's methods, such as a type switch case for *mldsa.PublicKey,
+		// never runs, though the stub's methods would panic.
 		fn: func(name string) bool {
-			return slices.Contains([]string{"GenerateKey", "NewPrivateKey", "NewPublicKey", "Verify"}, name) ||
-				strings.HasPrefix(name, "(*PrivateKey).") || strings.HasPrefix(name, "(*PublicKey).")
+			return slices.Contains([]string{"GenerateKey", "NewPrivateKey", "NewPublicKey", "Verify"}, name)
 		},
 		moduleUnknown: "mldsa-module-unknown",
 	},
@@ -271,7 +271,7 @@ var rules = []Rule{
 	outside("circl", "github.com/cloudflare/circl/", "Part of a third-party cryptography module: outside the module", cert5581),
 	{
 		ID: "mldsa-module-unknown", Class: ClassUnknown, Modules: allModules,
-		Reason: "ML-DSA is approved from module v1.26.0, and with v1.0.0 or v1.0.1 crypto/mldsa always returns an error. fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl.",
+		Reason: "ML-DSA is approved from module v1.26.0. With v1.0.0 or v1.0.1, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl.",
 		Source: mldsaStub,
 	},
 	{

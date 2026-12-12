@@ -33,6 +33,12 @@ func sign(k *mldsa.PrivateKey, msg []byte) ([]byte, error) {
 	return k.SignDeterministic(msg, nil)
 }
 
-func encode(pk *mldsa.PublicKey) []byte {
-	return pk.Bytes()
+func encode(pub any) []byte {
+	switch pk := pub.(type) {
+	case *mldsa.PublicKey:
+		return pk.Bytes()
+	case interface{ Bytes() []byte }:
+		return pk.Bytes()
+	}
+	return nil
 }

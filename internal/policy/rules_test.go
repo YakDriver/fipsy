@@ -87,10 +87,11 @@ func TestRuleFor(t *testing.T) {
 		{pkg: "crypto/mldsa", fn: "NewPrivateKey", want: "mldsa-unavailable"},
 		{pkg: "crypto/mldsa", fn: "NewPublicKey", want: "mldsa-unavailable"},
 		{pkg: "crypto/mldsa", fn: "Verify", want: "mldsa-unavailable"},
-		// The stub's key methods panic. Parameters and options do nothing.
-		{pkg: "crypto/mldsa", fn: "(*PrivateKey).Sign", want: "mldsa-unavailable"},
-		{pkg: "crypto/mldsa", fn: "(*PrivateKey).SignDeterministic", want: "mldsa-unavailable"},
-		{pkg: "crypto/mldsa", fn: "(*PublicKey).Bytes", want: "mldsa-unavailable"},
+		// Key methods can't run without a key. Parameters and options do
+		// nothing.
+		{pkg: "crypto/mldsa", fn: "(*PrivateKey).Sign", want: ""},
+		{pkg: "crypto/mldsa", fn: "(*PrivateKey).SignDeterministic", want: ""},
+		{pkg: "crypto/mldsa", fn: "(*PublicKey).Bytes", want: ""},
 		{pkg: "crypto/mldsa", fn: "MLDSA65", want: ""},
 		{pkg: "crypto/mldsa", fn: "Parameters.SignatureSize", want: ""},
 		{pkg: "crypto/mldsa", fn: "(*Options).HashFunc", want: ""},
