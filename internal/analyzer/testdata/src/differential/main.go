@@ -1,0 +1,563 @@
+// Command differential runs one use of the standard library's cryptography
+// per case and prints how each ended: ok, error, or panic. The differential
+// test builds it with GOFIPS140, runs it under GODEBUG=fips140=only, and
+// compares each result with the analyzer's class for the case.
+//
+// Each case is a function whose name is the case's. Every use in it but
+// the one under test is approved, and keys are made in the case, so the
+// analyzer can follow them.
+package main
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/des"
+	"crypto/dsa"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/fips140"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/hpke"
+	"crypto/md5"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/rc4"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"strings"
+)
+
+var cases = []struct {
+	name string
+	f    func() error
+}{
+	{"sha256Sum", sha256Sum},
+	{"aesCBC", aesCBC},
+	{"aesCTR", aesCTR},
+	{"gcmRandomNonce", gcmRandomNonce},
+	{"gcmCallerNonce", gcmCallerNonce},
+	{"gcmDecryptOnly", gcmDecryptOnly},
+	{"ecb", ecb},
+	{"cfb", cfb},
+	{"ofb", ofb},
+	{"cbcNotAES", cbcNotAES},
+	{"md5Sum", md5Sum},
+	{"sha1Sum", sha1Sum},
+	{"desCipher", desCipher},
+	{"rc4Cipher", rc4Cipher},
+	{"dsaParameters", dsaParameters},
+	{"x25519", x25519},
+	{"hpkeChaCha20Poly1305", hpkeChaCha20Poly1305},
+	{"randPrime", randPrime},
+	{"hmacApproved", hmacApproved},
+	{"hmacShortKey", hmacShortKey},
+	{"hmacFNV", hmacFNV},
+	{"hkdfApproved", hkdfApproved},
+	{"hkdfShortSecret", hkdfShortSecret},
+	{"hkdfFNV", hkdfFNV},
+	{"pbkdf2Approved", pbkdf2Approved},
+	{"pbkdf2ShortSalt", pbkdf2ShortSalt},
+	{"pbkdf2FNV", pbkdf2FNV},
+	{"pbkdf2ShortKey", pbkdf2ShortKey},
+	{"pbkdf2FewIterations", pbkdf2FewIterations},
+	{"rsaGenerate", rsaGenerate},
+	{"rsaGenerate1024", rsaGenerate1024},
+	{"rsaGenerateOdd", rsaGenerateOdd},
+	{"rsaMultiPrime", rsaMultiPrime},
+	{"rsaGenerateCustomReader", rsaGenerateCustomReader},
+	{"rsaSignPKCS1v15", rsaSignPKCS1v15},
+	{"rsaSignPKCS1v15SHA1", rsaSignPKCS1v15SHA1},
+	{"rsaSignPSS", rsaSignPSS},
+	{"rsaSignPSSLongSalt", rsaSignPSSLongSalt},
+	{"rsaSignPSSCustomReader", rsaSignPSSCustomReader},
+	{"rsaVerifyPSS", rsaVerifyPSS},
+	{"rsaEncryptOAEP", rsaEncryptOAEP},
+	{"rsaEncryptOAEPCustomReader", rsaEncryptOAEPCustomReader},
+	{"rsaEncryptOAEPMGFSHA1", rsaEncryptOAEPMGFSHA1},
+	{"rsaEncryptPKCS1v15", rsaEncryptPKCS1v15},
+	{"rsaDecryptPKCS1v15", rsaDecryptPKCS1v15},
+	{"ecdsaSign", ecdsaSign},
+	{"ecdsaSignDeterministic", ecdsaSignDeterministic},
+	{"ecdsaSignDeterministicSHA1", ecdsaSignDeterministicSHA1},
+	{"ecdsaSignRandomSHA1", ecdsaSignRandomSHA1},
+	{"ecdsaGenerateCustomReader", ecdsaGenerateCustomReader},
+	{"ecdsaSignCustomReader", ecdsaSignCustomReader},
+	{"ed25519Sign", ed25519Sign},
+	{"ed25519phContext", ed25519phContext},
+	{"ed25519ctx", ed25519ctx},
+	{"ed25519ctxVerify", ed25519ctxVerify},
+	{"ed25519GenerateCustomReader", ed25519GenerateCustomReader},
+	{"ecdhGenerate", ecdhGenerate},
+	{"ecdhGenerateCustomReader", ecdhGenerateCustomReader},
+}
+
+func main() {
+	fmt.Println("enforced", fips140.Enforced())
+	for _, c := range cases {
+		result, msg := run(c.f)
+		fmt.Println(c.name, result, strings.ReplaceAll(msg, "\n", " "))
+	}
+}
+
+func run(f func() error) (result, msg string) {
+	defer func() {
+		if r := recover(); r != nil {
+			result, msg = "panic", fmt.Sprint(r)
+		}
+	}()
+	if err := f(); err != nil {
+		return "error", err.Error()
+	}
+	return "ok", ""
+}
+
+// customReader is a random source that isn't crypto/rand.Reader. Its bytes
+// aren't zero, so key generation that reads it can't loop on a zero
+// scalar.
+func customReader() *bytes.Reader {
+	b := make([]byte, 1<<16)
+	for i := range b {
+		b[i] = byte(i%251 + 1)
+	}
+	return bytes.NewReader(b)
+}
+
+type blockWrap struct{ cipher.Block }
+
+func sha256Sum() error {
+	sha256.Sum256(nil)
+	return nil
+}
+
+func aesCBC() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize))
+	return nil
+}
+
+func aesCTR() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	cipher.NewCTR(block, make([]byte, aes.BlockSize))
+	return nil
+}
+
+func gcmRandomNonce() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	_, err = cipher.NewGCMWithRandomNonce(block)
+	return err
+}
+
+func gcmCallerNonce() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	aead.Seal(nil, make([]byte, 12), nil, nil)
+	return nil
+}
+
+func gcmDecryptOnly() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	_, _ = aead.Open(nil, make([]byte, 12), make([]byte, 16), nil)
+	return nil
+}
+
+func ecb() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	block.Encrypt(make([]byte, 16), make([]byte, 16))
+	return nil
+}
+
+func cfb() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	cipher.NewCFBEncrypter(block, make([]byte, aes.BlockSize))
+	return nil
+}
+
+func ofb() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	cipher.NewOFB(block, make([]byte, aes.BlockSize))
+	return nil
+}
+
+func cbcNotAES() error {
+	block, err := aes.NewCipher(make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	cipher.NewCBCEncrypter(blockWrap{block}, make([]byte, aes.BlockSize))
+	return nil
+}
+
+func md5Sum() error {
+	md5.Sum(nil)
+	return nil
+}
+
+func sha1Sum() error {
+	sha1.Sum(nil)
+	return nil
+}
+
+func desCipher() error {
+	_, err := des.NewCipher(make([]byte, 8))
+	return err
+}
+
+func rc4Cipher() error {
+	_, err := rc4.NewCipher(make([]byte, 16))
+	return err
+}
+
+func dsaParameters() error {
+	return dsa.GenerateParameters(&dsa.Parameters{}, rand.Reader, dsa.L1024N160)
+}
+
+func x25519() error {
+	_, err := ecdh.X25519().GenerateKey(rand.Reader)
+	return err
+}
+
+func hpkeChaCha20Poly1305() error {
+	k, err := hpke.MLKEM768().GenerateKey()
+	if err != nil {
+		return err
+	}
+	_, err = hpke.Seal(k.PublicKey(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), nil, nil)
+	return err
+}
+
+func randPrime() error {
+	_, err := rand.Prime(rand.Reader, 64)
+	return err
+}
+
+func hmacApproved() error {
+	hmac.New(sha256.New, make([]byte, 32))
+	return nil
+}
+
+func hmacShortKey() error {
+	hmac.New(sha256.New, make([]byte, 10))
+	return nil
+}
+
+func hmacFNV() error {
+	hmac.New(fnv.New128, make([]byte, 32))
+	return nil
+}
+
+func hkdfApproved() error {
+	_, err := hkdf.Key(sha256.New, make([]byte, 16), nil, "", 16)
+	return err
+}
+
+func hkdfShortSecret() error {
+	_, err := hkdf.Key(sha256.New, make([]byte, 10), nil, "", 16)
+	return err
+}
+
+func hkdfFNV() error {
+	_, err := hkdf.Key(fnv.New128, make([]byte, 16), nil, "", 16)
+	return err
+}
+
+func pbkdf2Approved() error {
+	_, err := pbkdf2.Key(sha256.New, "password", make([]byte, 16), 1000, 32)
+	return err
+}
+
+func pbkdf2ShortSalt() error {
+	_, err := pbkdf2.Key(sha256.New, "password", make([]byte, 10), 1000, 32)
+	return err
+}
+
+func pbkdf2FNV() error {
+	_, err := pbkdf2.Key(fnv.New128, "password", make([]byte, 16), 1000, 32)
+	return err
+}
+
+func pbkdf2ShortKey() error {
+	_, err := pbkdf2.Key(sha256.New, "password", make([]byte, 16), 1000, 10)
+	return err
+}
+
+func pbkdf2FewIterations() error {
+	_, err := pbkdf2.Key(sha256.New, "password", make([]byte, 16), 1, 32)
+	return err
+}
+
+func rsaGenerate() error {
+	_, err := rsa.GenerateKey(rand.Reader, 2048)
+	return err
+}
+
+func rsaGenerate1024() error {
+	_, err := rsa.GenerateKey(rand.Reader, 1024)
+	return err
+}
+
+func rsaGenerateOdd() error {
+	_, err := rsa.GenerateKey(rand.Reader, 2049)
+	return err
+}
+
+func rsaMultiPrime() error {
+	_, err := rsa.GenerateMultiPrimeKey(rand.Reader, 3, 2048)
+	return err
+}
+
+func rsaGenerateCustomReader() error {
+	_, err := rsa.GenerateKey(customReader(), 2048)
+	return err
+}
+
+func rsaSignPKCS1v15() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.SignPKCS1v15(nil, priv, crypto.SHA256, make([]byte, 32))
+	return err
+}
+
+func rsaSignPKCS1v15SHA1() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.SignPKCS1v15(nil, priv, crypto.SHA1, make([]byte, 20))
+	return err
+}
+
+func rsaSignPSS() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.SignPSS(rand.Reader, priv, crypto.SHA256, make([]byte, 32), nil)
+	return err
+}
+
+func rsaSignPSSLongSalt() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.SignPSS(rand.Reader, priv, crypto.SHA256, make([]byte, 32), &rsa.PSSOptions{SaltLength: 64})
+	return err
+}
+
+func rsaSignPSSCustomReader() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.SignPSS(customReader(), priv, crypto.SHA256, make([]byte, 32), nil)
+	return err
+}
+
+func rsaVerifyPSS() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	digest := make([]byte, 32)
+	sig, err := rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	if err != nil {
+		return err
+	}
+	return rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+}
+
+func rsaEncryptOAEP() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.EncryptOAEP(sha256.New(), rand.Reader, &priv.PublicKey, make([]byte, 32), nil)
+	return err
+}
+
+func rsaEncryptOAEPCustomReader() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.EncryptOAEP(sha256.New(), customReader(), &priv.PublicKey, make([]byte, 32), nil)
+	return err
+}
+
+func rsaEncryptOAEPMGFSHA1() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.EncryptOAEPWithOptions(rand.Reader, &priv.PublicKey, make([]byte, 32), &rsa.OAEPOptions{Hash: crypto.SHA256, MGFHash: crypto.SHA1})
+	return err
+}
+
+func rsaEncryptPKCS1v15() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.EncryptPKCS1v15(rand.Reader, &priv.PublicKey, make([]byte, 32))
+	return err
+}
+
+func rsaDecryptPKCS1v15() error {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return err
+	}
+	_, err = rsa.DecryptPKCS1v15(nil, priv, make([]byte, 256))
+	// A decryption error is about the ciphertext, not the policy.
+	if errors.Is(err, rsa.ErrDecryption) {
+		return nil
+	}
+	return err
+}
+
+func ecdsaSign() error {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = ecdsa.SignASN1(rand.Reader, k, make([]byte, 32))
+	return err
+}
+
+func ecdsaSignDeterministic() error {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, make([]byte, 32), crypto.SHA256)
+	return err
+}
+
+func ecdsaSignDeterministicSHA1() error {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, make([]byte, 20), crypto.SHA1)
+	return err
+}
+
+func ecdsaSignRandomSHA1() error {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(rand.Reader, make([]byte, 20), crypto.SHA1)
+	return err
+}
+
+func ecdsaGenerateCustomReader() error {
+	_, err := ecdsa.GenerateKey(elliptic.P256(), customReader())
+	return err
+}
+
+func ecdsaSignCustomReader() error {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = ecdsa.SignASN1(customReader(), k, make([]byte, 32))
+	return err
+}
+
+func ed25519Sign() error {
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, make([]byte, 32), crypto.Hash(0))
+	return err
+}
+
+func ed25519phContext() error {
+	_, k, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, make([]byte, 64), &ed25519.Options{Hash: crypto.SHA512, Context: "ctx"})
+	return err
+}
+
+func ed25519ctx() error {
+	_, k, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, make([]byte, 32), &ed25519.Options{Context: "ctx"})
+	return err
+}
+
+func ed25519ctxVerify() error {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
+	err = ed25519.VerifyWithOptions(pub, make([]byte, 32), make([]byte, ed25519.SignatureSize), &ed25519.Options{Context: "ctx"})
+	// A bad signature is about the input, not the policy.
+	if err != nil && strings.Contains(err.Error(), "invalid signature") {
+		return nil
+	}
+	return err
+}
+
+func ed25519GenerateCustomReader() error {
+	_, _, err := ed25519.GenerateKey(customReader())
+	return err
+}
+
+func ecdhGenerate() error {
+	_, err := ecdh.P256().GenerateKey(rand.Reader)
+	return err
+}
+
+func ecdhGenerateCustomReader() error {
+	_, err := ecdh.P256().GenerateKey(customReader())
+	return err
+}
