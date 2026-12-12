@@ -28,3 +28,11 @@ func use(seed, pub, msg, sig []byte) error {
 }
 
 var generate = mldsa.GenerateKey
+
+func sign(k *mldsa.PrivateKey, msg []byte) ([]byte, error) {
+	return k.SignDeterministic(msg, nil)
+}
+
+func encode(pk *mldsa.PublicKey) []byte {
+	return pk.Bytes()
+}

@@ -63,6 +63,7 @@ var cases = []struct {
 	{"mlkemEncapsulate", mlkemEncapsulate},
 	{"mldsaSign", mldsaSign},
 	{"mldsaVerify", mldsaVerify},
+	{"mldsaSignZeroKey", mldsaSignZeroKey},
 	{"randPrime", randPrime},
 	{"hmacApproved", hmacApproved},
 	{"hmacShortKey", hmacShortKey},
@@ -327,6 +328,20 @@ func mldsaVerify() error {
 		}
 	}
 	return mldsa.Verify(pk, msg, sig, nil)
+}
+
+// mldsaSignZeroKey signs with a key the case doesn't make with module
+// v1.0.0, where there's no way to make one and the method panics anyway.
+func mldsaSignZeroKey() error {
+	k := new(mldsa.PrivateKey)
+	if fips140.Version() != "v1.0.0" {
+		var err error
+		if k, err = mldsa.GenerateKey(mldsa.MLDSA87()); err != nil {
+			return err
+		}
+	}
+	_, err := k.SignDeterministic([]byte("message"), nil)
+	return err
 }
 
 func randPrime() error {

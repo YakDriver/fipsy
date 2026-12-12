@@ -400,7 +400,7 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 	if err := json.Unmarshal(out, &e); err != nil {
 		return s, "", fmt.Errorf("reading go env: %w", err)
 	}
-	snapshot, err := resolveGOFIPS140(e["GOROOT"], e["GOFIPS140"])
+	snapshot, err := policy.ResolveGOFIPS140(e["GOROOT"], e["GOFIPS140"])
 	if err != nil {
 		return s, "", err
 	}
@@ -460,33 +460,6 @@ func goFlagsTags(goflags string) (string, error) {
 		}
 	}
 	return tags, nil
-}
-
-// resolveGOFIPS140 turns a GOFIPS140 value into what build info would record,
-// as the go command does: "off" and "" are unset, "latest" stays, and other
-// values name a .txt redirect or a .zip snapshot in GOROOT/lib/fips140.
-func resolveGOFIPS140(goroot, v string) (snapshot string, err error) {
-	switch v {
-	case "", "off":
-		return "", nil
-	case "latest":
-		return v, nil
-	}
-	if strings.ContainsAny(v, `/\`) || strings.Contains(v, "..") {
-		return "", fmt.Errorf("malformed GOFIPS140 %q", v)
-	}
-	dir, err := os.OpenRoot(filepath.Join(goroot, "lib", "fips140"))
-	if err != nil {
-		return "", fmt.Errorf("resolving GOFIPS140: %w", err)
-	}
-	defer func() { err = errors.Join(err, dir.Close()) }()
-	if data, err := dir.ReadFile(v + ".txt"); err == nil {
-		v = strings.TrimSpace(string(data))
-	}
-	if _, err := dir.Stat(v + ".zip"); err != nil {
-		return "", fmt.Errorf("GOFIPS140 %q isn't a module snapshot in this Go toolchain", v)
-	}
-	return v, nil
 }
 
 // listedPackage is the part of go list -json that scan uses.

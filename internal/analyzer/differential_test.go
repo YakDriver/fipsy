@@ -56,10 +56,21 @@ func differences(module string) map[string]difference {
 // a bad input, and doesn't show enforcement.
 const onlyMarker = "FIPS 140-only mode"
 
-// unavailableMarker is in the errors from an algorithm the module doesn't
-// have, such as ML-DSA in v1.0.0. They fail in every mode, so fipsy's class
-// for the use can only be not-allowed.
-const unavailableMarker = "unavailable in FIPS 140-3 Go Cryptographic Module"
+// unavailableMarkers are in the errors and panics from an algorithm the
+// module doesn't have, such as ML-DSA in v1.0.0: its functions return
+// "unavailable" errors and its methods panic as "unreachable". They fail in
+// every mode, so fipsy's class for the use can only be not-allowed.
+var unavailableMarkers = []string{"unavailable in FIPS 140-3 Go Cryptographic Module", "unreachable in FIPS 140-3 Go Cryptographic Module"}
+
+// requiredUses lists, by module version, cases whose rejection has to be
+// reported on a given function. Another use in the same case would satisfy
+// the comparison by itself.
+var requiredUses = map[string]map[string]string{
+	"v1.0.0": {
+		"mldsaVerify":      "crypto/mldsa.Verify",
+		"mldsaSignZeroKey": "(*crypto/mldsa.PrivateKey).SignDeterministic",
+	},
+}
 
 // modules are the module versions the program is built against.
 var modules = []string{"v1.26.0", "v1.0.0"}
@@ -118,7 +129,11 @@ func TestDifferential(t *testing.T) {
 							t.Errorf("%s: %s is unknown; a case has to resolve statically", name, u.Rule)
 						}
 					}
-					if got.result != "ok" && !strings.Contains(got.msg, onlyMarker) && !strings.Contains(got.msg, unavailableMarker) {
+					if f, ok := requiredUses[module][name]; ok && !slices.ContainsFunc(uses, func(u policy.Use) bool { return u.Function == f }) {
+						t.Errorf("%s: no use reported on %s; got %+v", name, f, uses)
+					}
+					marked := slices.ContainsFunc(slices.Concat([]string{onlyMarker}, unavailableMarkers), func(m string) bool { return strings.Contains(got.msg, m) })
+					if got.result != "ok" && !marked {
 						t.Errorf("%s: %s for another reason than fips140=only: %s", name, got.result, got.msg)
 						continue
 					}

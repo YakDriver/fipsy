@@ -257,10 +257,13 @@ var rules = []Rule{
 		"v0.0.0-20190618222545-ea8f1a30c443", "*"),
 	{
 		ID: "mldsa-unavailable", Class: ClassNotAllowed, Modules: v10, Package: "crypto/mldsa",
-		Reason: "ML-DSA isn't in module v1.0.0 or v1.0.1 (Security Policy 5247). With either, crypto/mldsa's GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. ML-DSA is approved from v1.26.0.",
+		Reason: "ML-DSA isn't in module v1.0.0 or v1.0.1 (Security Policy 5247). With either, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error, and the key methods, such as Sign, panic. ML-DSA is approved from v1.26.0.",
 		Source: mldsaStub,
+		// The key methods panic even on a zero key, so a package that only
+		// receives a key is covered too.
 		fn: func(name string) bool {
-			return slices.Contains([]string{"GenerateKey", "NewPrivateKey", "NewPublicKey", "Verify"}, name)
+			return slices.Contains([]string{"GenerateKey", "NewPrivateKey", "NewPublicKey", "Verify"}, name) ||
+				strings.HasPrefix(name, "(*PrivateKey).") || strings.HasPrefix(name, "(*PublicKey).")
 		},
 		moduleUnknown: "mldsa-module-unknown",
 	},

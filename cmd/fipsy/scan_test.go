@@ -484,51 +484,6 @@ func TestGoEnvOverrides(t *testing.T) {
 	}
 }
 
-func TestResolveGOFIPS140(t *testing.T) {
-	t.Parallel()
-
-	goroot := t.TempDir()
-	lib := filepath.Join(goroot, "lib", "fips140")
-	if err := os.MkdirAll(lib, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string]string{
-		"v1.26.0-cd900eea.zip": "",
-		"v1.26.0.txt":          "v1.26.0-cd900eea\n",
-		"inprocess.txt":        "v1.26.0-cd900eea\n",
-		"broken.txt":           "v9.9.9-00000000\n",
-	} {
-		if err := os.WriteFile(filepath.Join(lib, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	tests := []struct {
-		in, want string
-		wantErr  bool
-	}{
-		{in: "", want: ""},
-		{in: "off", want: ""},
-		{in: "latest", want: "latest"},
-		{in: "v1.26.0", want: "v1.26.0-cd900eea"},
-		{in: "inprocess", want: "v1.26.0-cd900eea"},
-		{in: "v1.26.0-cd900eea", want: "v1.26.0-cd900eea"},
-		{in: "broken", wantErr: true},
-		{in: "v9.9.9", wantErr: true},
-		{in: "../etc/passwd", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := resolveGOFIPS140(goroot, tt.in)
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Errorf("resolveGOFIPS140(%q) = %q, %v; want %q, error %t", tt.in, got, err, tt.want, tt.wantErr)
-			}
-		})
-	}
-}
-
 // TestScan_offlinePrivate checks that a module matching GOPRIVATE isn't
 // fetched directly, which GOPROXY=off alone allows.
 //

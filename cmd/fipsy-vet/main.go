@@ -177,12 +177,15 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		IncludeTests: conf.Policy.IncludeTests,
 		Module:       conf.Policy.Module,
 	}
-	// The target's GOFIPS140, such as v1.26.0 or v1.26.0-cd900eea, names
-	// the module the build uses. policy.module is a requirement on it, as in
-	// fipsy scan, so it names the module only when the target doesn't, and
-	// the two can't disagree: rules would be checked against a module the
-	// build doesn't use.
-	if v, _, _ := strings.Cut(conf.Target.GOFIPS140, "-"); policy.KnownModule(v) {
+	// The target's GOFIPS140 names the module the build uses. policy.module
+	// is a requirement on it, as in fipsy scan, so it names the module only
+	// when the target doesn't, and the two can't disagree: rules would be
+	// checked against a module the build doesn't use.
+	v, err := targetModule(conf.Target.GOFIPS140, mod)
+	if err != nil {
+		return analyzer.Config{}, fmt.Errorf("%s: target.gofips140: %w", conf.File, err)
+	}
+	if v != "" {
 		if cfg.Module != "" && cfg.Module != v {
 			return analyzer.Config{}, fmt.Errorf("%s: target.gofips140 %q selects module %s, but policy.module requires %s", conf.File, conf.Target.GOFIPS140, v, cfg.Module)
 		}
@@ -194,6 +197,35 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// targetModule returns the module version that GOFIPS140 value v selects,
+// or "" when it selects none that fipsy knows. A version, such as v1.26.0,
+// or a snapshot, such as v1.26.0-cd900eea, names its module. An alias, such
+// as certified, is resolved in the toolchain of the go command in dir,
+// because what it selects depends on the Go version.
+func targetModule(v, dir string) (string, error) {
+	if m, _, _ := strings.Cut(v, "-"); policy.KnownModule(m) {
+		return m, nil
+	}
+	switch v {
+	case "", "off", "latest":
+		return "", nil
+	}
+	cmd := exec.Command("go", "env", "GOROOT")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("finding GOROOT to resolve %q: %w", v, err)
+	}
+	snapshot, err := policy.ResolveGOFIPS140(strings.TrimSpace(string(out)), v)
+	if err != nil {
+		return "", err
+	}
+	if m, _, _ := strings.Cut(snapshot, "-"); policy.KnownModule(m) {
+		return m, nil
+	}
+	return "", nil
 }
 
 // buildDeps returns the module versions of the build of the module in mod,
