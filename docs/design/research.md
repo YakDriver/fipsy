@@ -110,7 +110,8 @@ Under `only`, non-approved operations return an error or panic. In Go 1.27.5, 23
 - **Post-quantum, by module** (measured with Go 1.27.5, under both `fips140=on` and `only`):
   - ML-KEM-768 and ML-KEM-1024 (`crypto/mlkem`) run with v1.0.0 and v1.26.0. Both Security Policies approve them.
   - ML-DSA (`crypto/mldsa`) runs with v1.26.0. With v1.0.0, `crypto/mldsa` is a stub (`mldsa_fips140v1.0.go`, build tag `fips140v1.0`): `GenerateKey`, `NewPrivateKey`, `NewPublicKey`, and `Verify` return `mldsa: unavailable in FIPS 140-3 Go Cryptographic Module v1.0.0` in every mode. No key can be made, so the stub's key methods, which panic, never run. Security Policy 5247 doesn't list ML-DSA.
-  - HPKE's hybrid `MLKEM768X25519` runs under `only` with both modules, though X25519 alone doesn't. With v1.0.0, HPKE's AES-GCM AEADs fail under `only`, because `aead_fips140v1.0.go` builds them with `cipher.NewGCM`. From v1.26.0 they use the module's `NewGCMForHPKE`, which Security Policy 5581 lists (IG C.H scenario 5) and 5247 doesn't.
+  - HPKE by ID, under `only` with both modules: every KEM runs but DHKEM(X25519) (`0x0020`), and every KDF runs (HKDF-SHA256, -SHA384, -SHA512, SHAKE128, SHAKE256).
+  - HPKE's hybrid `MLKEM768X25519` runs under `only` with both modules, though X25519 alone doesn't. With v1.0.0, HPKE's AES-GCM AEADs fail under `only` for sealing and opening alike, because `aead_fips140v1.0.go` builds them with `cipher.NewGCM`. From v1.26.0 they use the module's `NewGCMForHPKE`, which Security Policy 5581 lists (IG C.H scenario 5) and 5247 doesn't.
 
 Measured: a probe program panics with `crypto/md5: use of MD5 is not allowed in FIPS 140-only mode`.
 

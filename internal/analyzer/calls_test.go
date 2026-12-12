@@ -30,6 +30,10 @@ var callFixtures = []struct {
 	{name: "ML-DSA under module v1.0.1", pkg: "mldsav100", cfg: analyzer.Config{Module: "v1.0.1"}},
 	{name: "ML-DSA under module v1.26.0", pkg: "mldsav126", cfg: analyzer.Config{Module: "v1.26.0"}},
 	{name: "ML-DSA with an unknown module", pkg: "mldsaunknown"},
+	{name: "HPKE under module v1.0.0", pkg: "hpkev100", cfg: analyzer.Config{Module: "v1.0.0"}},
+	{name: "HPKE under module v1.0.1", pkg: "hpkev100", cfg: analyzer.Config{Module: "v1.0.1"}},
+	{name: "HPKE under module v1.26.0", pkg: "hpkev126", cfg: analyzer.Config{Module: "v1.26.0"}},
+	{name: "HPKE with an unknown module", pkg: "hpkeunknown"},
 	{name: "inline waivers", pkg: "waivers"},
 	{
 		name: "SHA-3 with an old x/crypto/sha3 in the build", pkg: "pubkeysha3",

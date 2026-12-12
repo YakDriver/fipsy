@@ -32,6 +32,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -60,6 +61,11 @@ var cases = []struct {
 	{"x25519", x25519},
 	{"hpkeChaCha20Poly1305", hpkeChaCha20Poly1305},
 	{"hpkeXWing", hpkeXWing},
+	{"hpkeSealAES", hpkeSealAES},
+	{"hpkeOpenAES", hpkeOpenAES},
+	{"hpkeNewAEADAES", hpkeNewAEADAES},
+	{"hpkeNewAEADChaCha20Poly1305", hpkeNewAEADChaCha20Poly1305},
+	{"hpkeNewKEMX25519", hpkeNewKEMX25519},
 	{"mlkemEncapsulate", mlkemEncapsulate},
 	{"mldsaSign", mldsaSign},
 	{"mldsaVerify", mldsaVerify},
@@ -284,6 +290,71 @@ func hpkeXWing() error {
 		return err
 	}
 	_, err = s.Export("context", 32)
+	return err
+}
+
+func hpkeSealAES() error {
+	k, err := hpke.MLKEM768().GenerateKey()
+	if err != nil {
+		return err
+	}
+	_, err = hpke.Seal(k.PublicKey(), hpke.HKDFSHA256(), hpke.AES128GCM(), nil, []byte("message"))
+	return err
+}
+
+// hpkeSealedAES is "message" sealed with AES-128-GCM to the DHKEM(P-256)
+// key pair derived from 32 zero bytes, so hpkeOpenAES can open it without
+// sealing.
+const hpkeSealedAES = "042e8b131078148b9c27558ba399caa26cc4fc7b45cfb739a437c4aaf66ebce60340b460371b6f81239df495ea7e38f47f6ec6ef705ea46b4dbbe8abf879a4f233dddf9db07ee95af4383bc713022f78ca45b4fa0e056cb6"
+
+func hpkeOpenAES() error {
+	k, err := hpke.DHKEM(ecdh.P256()).DeriveKeyPair(make([]byte, 32))
+	if err != nil {
+		return err
+	}
+	ct, err := hex.DecodeString(hpkeSealedAES)
+	if err != nil {
+		return err
+	}
+	pt, err := hpke.Open(k, hpke.HKDFSHA256(), hpke.AES128GCM(), nil, ct)
+	if err == nil && string(pt) != "message" {
+		return errors.New("opened the wrong message")
+	}
+	return err
+}
+
+func hpkeNewAEADAES() error {
+	aead, err := hpke.NewAEAD(0x0001)
+	if err != nil {
+		return err
+	}
+	k, err := hpke.MLKEM768().GenerateKey()
+	if err != nil {
+		return err
+	}
+	_, err = hpke.Seal(k.PublicKey(), hpke.HKDFSHA256(), aead, nil, []byte("message"))
+	return err
+}
+
+func hpkeNewAEADChaCha20Poly1305() error {
+	aead, err := hpke.NewAEAD(0x0003)
+	if err != nil {
+		return err
+	}
+	k, err := hpke.MLKEM768().GenerateKey()
+	if err != nil {
+		return err
+	}
+	_, err = hpke.Seal(k.PublicKey(), hpke.HKDFSHA256(), aead, nil, []byte("message"))
+	return err
+}
+
+func hpkeNewKEMX25519() error {
+	kem, err := hpke.NewKEM(0x0020)
+	if err != nil {
+		return err
+	}
+	_, err = kem.GenerateKey()
 	return err
 }
 

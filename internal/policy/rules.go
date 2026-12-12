@@ -5,7 +5,13 @@ import (
 	"strings"
 )
 
+// moduleUnknown says where each command gets the target's module, for
+// rules that depend on it.
+const moduleUnknown = "fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl."
+
 const (
+	hpkeAEADv10     = "https://github.com/golang/go/blob/go1.27.5/src/crypto/hpke/aead_fips140v1.0.go"
+	hpkeIDs         = "https://github.com/golang/go/tree/go1.27.5/src/crypto/hpke"
 	mldsaStub       = "https://github.com/golang/go/blob/go1.27.5/src/crypto/mldsa/mldsa_fips140v1.0.go"
 	fips140onlyTest = "https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go"
 	tlsFIPSDefaults = "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go"
@@ -271,7 +277,7 @@ var rules = []Rule{
 	outside("circl", "github.com/cloudflare/circl/", "Part of a third-party cryptography module: outside the module", cert5581),
 	{
 		ID: "mldsa-module-unknown", Class: ClassUnknown, Modules: allModules,
-		Reason: "ML-DSA is approved from module v1.26.0. With v1.0.0 or v1.0.1, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl.",
+		Reason: "ML-DSA is approved from module v1.26.0. With v1.0.0 or v1.0.1, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. " + moduleUnknown,
 		Source: mldsaStub,
 	},
 	{
@@ -348,6 +354,20 @@ var useRules = []Rule{
 		Source: table8,
 		Only:   "fips140=only allows Encrypt and Decrypt on an AES block. Only the Security Policy rejects ECB.",
 	},
+	{
+		ID: "hpke-gcm-nonce", Class: ClassNotAllowed, Modules: v10,
+		Reason:        "With module v1.0.0 or v1.0.1, crypto/hpke builds AES-GCM with cipher.NewGCM, whose nonces the caller chooses, and Security Policy 5247 doesn't list HPKE's nonces, so HPKE can't encrypt with AES-GCM in approved mode. From v1.26.0, HPKE uses the module's NewGCMForHPKE.",
+		Source:        hpkeAEADv10,
+		Only:          "fips140=only rejects HPKE's AES-GCM with v1.0.x even when it only decrypts, which the Security Policy allows.",
+		moduleUnknown: "hpke-gcm-module-unknown",
+	},
+	{
+		ID: "hpke-gcm-unknown", Class: ClassUnknown, Modules: v10,
+		Reason: "With module v1.0.0 or v1.0.1, HPKE's AES-GCM can decrypt but not encrypt in approved mode. fipsy can't tell whether this AEAD only decrypts, because it's used other than as an argument to hpke.Open or hpke.NewRecipient.",
+		Source: hpkeAEADv10,
+	},
+	unknown("hpke-gcm-module-unknown", "With module v1.0.0 or v1.0.1, HPKE can't encrypt with AES-GCM in approved mode. From v1.26.0, it can. "+moduleUnknown, hpkeAEADv10),
+	unknown("hpke-id-unknown", "The HPKE algorithm ID isn't known statically, so fipsy can't tell whether it selects X25519 or ChaCha20-Poly1305, which aren't approved, or, with module v1.0.0 or v1.0.1, AES-GCM, which can't encrypt in approved mode.", hpkeIDs),
 	notAllowed("hmac-key", "HMAC keys shorter than 112 bits (14 bytes) aren't allowed.", table8),
 	notAllowed("hmac-hash", "HMAC with a hash other than SHA-2 or SHA-3 isn't allowed.", table8),
 	unknown("hmac-unknown", "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3).", table8),

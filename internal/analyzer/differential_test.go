@@ -47,6 +47,9 @@ func differences(module string) map[string]difference {
 		// Security Policy 5247 has no PBKDF2 key length rule, and
 		// fips140=only applies one anyway.
 		d["pbkdf2ShortKey"] = difference{rule: "pbkdf2-key", result: "rejected"}
+		// The Security Policy allows HPKE's AES-GCM for decryption, and
+		// fips140=only rejects it with v1.0.x.
+		d["hpkeOpenAES"] = difference{rule: "hpke-gcm-nonce", result: "rejected"}
 	}
 	return d
 }
@@ -65,7 +68,16 @@ const unavailableMarker = "unavailable in FIPS 140-3 Go Cryptographic Module"
 // reported on a given function. Another use in the same case would satisfy
 // the comparison by itself.
 var requiredUses = map[string]map[string]string{
-	"v1.0.0": {"mldsaVerify": "crypto/mldsa.Verify"},
+	"v1.0.0": {
+		"mldsaVerify":                 "crypto/mldsa.Verify",
+		"hpkeNewAEADAES":              "crypto/hpke.NewAEAD",
+		"hpkeNewAEADChaCha20Poly1305": "crypto/hpke.NewAEAD",
+		"hpkeNewKEMX25519":            "crypto/hpke.NewKEM",
+	},
+	"v1.26.0": {
+		"hpkeNewAEADChaCha20Poly1305": "crypto/hpke.NewAEAD",
+		"hpkeNewKEMX25519":            "crypto/hpke.NewKEM",
+	},
 }
 
 // modules are the module versions the program is built against.
