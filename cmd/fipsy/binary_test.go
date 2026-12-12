@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
 )
 
 // buildHello builds testdata/hello for linux/amd64 with GOFIPS140 set.
@@ -102,8 +106,34 @@ func TestBinary(t *testing.T) {
 			if want := thisFipsy(); !reflect.DeepEqual(r.Fipsy, want) {
 				t.Errorf("fipsy = %+v, want %+v", r.Fipsy, want)
 			}
-			if r.File != bin || !strings.HasPrefix(r.Main, "hello ") {
-				t.Errorf("file, main = %q, %q; want %q, %q and a version", r.File, r.Main, bin, "hello")
+			dir, err := os.OpenRoot(filepath.Dir(bin))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := dir.ReadFile(filepath.Base(bin))
+			if err := errors.Join(err, dir.Close()); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(data)
+			if r.Schema != reportSchema || r.Inputs.SHA256 != hex.EncodeToString(sum[:]) {
+				t.Errorf("schema, sha256 = %d, %s; want %d, %x", r.Schema, r.Inputs.SHA256, reportSchema, sum)
+			}
+			// Rules carry unexported fields that JSON doesn't, so compare IDs.
+			var linked, want []string
+			for _, l := range r.Criteria.Linked {
+				linked = append(linked, l.ID)
+			}
+			for _, l := range policy.LinkedRules() {
+				want = append(want, l.ID)
+			}
+			if !reflect.DeepEqual(r.Criteria.Build, policy.BuildRules(r.Module)) || !slices.Equal(linked, want) || r.Criteria.Uses != nil {
+				t.Errorf("criteria = %+v, want the build rules for the module and the linked rules", r.Criteria)
+			}
+			if !reflect.DeepEqual(r.Scope, binaryScopeItems) {
+				t.Errorf("scope = %+v, want %+v", r.Scope, binaryScopeItems)
+			}
+			if r.Inputs.File != bin || !strings.HasPrefix(r.Main, "hello ") {
+				t.Errorf("file, main = %q, %q; want %q, %q and a version", r.Inputs.File, r.Main, bin, "hello")
 			}
 		})
 	}
@@ -120,7 +150,7 @@ func TestBinary_text(t *testing.T) {
 	if want := thisFipsy().String() + "\n" + bin + ": hello "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
-	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: "} {
+	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: ", "\n  sha256:", "Scope:\n  In: Build info. ", "  Out: Whether linked functions run. ", "Criteria: 12 build checks and 41 rules for module v1.26.0. "} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}

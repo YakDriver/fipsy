@@ -176,3 +176,63 @@ func TestHashRule(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceRules(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range append(policy.ModuleVersions(), "") {
+		rules := policy.SourceRules(v)
+		seen := map[string]bool{}
+		for _, r := range rules {
+			if seen[r.ID] {
+				t.Errorf("%q: %s twice", v, r.ID)
+			}
+			seen[r.ID] = true
+		}
+		// Every rule is in the list as itself or as its unknown rule, or
+		// doesn't cover v.
+		for _, r := range policy.Rules() {
+			u, ok := r.ForModule(v)
+			if r.ID == "c-crypto" {
+				ok = false // Binaries only.
+			}
+			if ok != seen[u.ID] {
+				t.Errorf("%q: %s gives %s, %t, but the list has it: %t", v, r.ID, u.ID, ok, seen[u.ID])
+			}
+		}
+	}
+	has := func(v, id string) bool {
+		return slices.ContainsFunc(policy.SourceRules(v), func(r policy.Rule) bool { return r.ID == id })
+	}
+	switch {
+	case !has("v1.0.0", "mldsa-unavailable"), has("v1.26.0", "mldsa-unavailable"), has("", "mldsa-unavailable"):
+		t.Error("mldsa-unavailable should be in v1.0.0's rules only")
+	case !has("", "mldsa-module-unknown"):
+		t.Error("with no module, mldsa-module-unknown should be listed")
+	case has("v1.0.0", "pbkdf2-iterations"), !has("v1.26.0", "pbkdf2-iterations"):
+		t.Error("pbkdf2-iterations should be in v1.26.0's rules only")
+	}
+}
+
+func TestLinkedRules(t *testing.T) {
+	t.Parallel()
+
+	rules := policy.LinkedRules()
+	ids := map[string]bool{}
+	for _, r := range rules {
+		ids[r.ID] = true
+		if r.Class != policy.ClassOutsideModule {
+			t.Errorf("%s: class %s", r.ID, r.Class)
+		}
+	}
+	// Every rule ClassifyLinked can report is listed.
+	got := policy.ClassifyLinked([]string{"crypto/md5.Sum", "crypto/ecdh.X25519", "crypto/mldsa.NewPublicKey", "golang.org/x/crypto/nacl/box.Seal"}, []string{"EVP_DigestInit"}, nil)
+	for _, l := range got {
+		if !ids[l.Rule] {
+			t.Errorf("linked rule %s isn't in LinkedRules", l.Rule)
+		}
+	}
+	if !ids["c-crypto"] || ids["mldsa-unavailable"] || ids["hash-unknown"] {
+		t.Errorf("LinkedRules = %v", ids)
+	}
+}

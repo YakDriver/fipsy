@@ -76,7 +76,7 @@ func TestAnalyzer_result(t *testing.T) {
 // linkedOnly are rules for packages that source outside their module can't
 // import: the standard library's vendored x/crypto and x/crypto's internal
 // packages. Only fipsy binary sees them.
-var linkedOnly = []string{"tls-chacha20poly1305", "tls-chacha20", "tls-poly1305", "x-poly1305-internal"}
+var linkedOnly = []string{"tls-chacha20poly1305", "tls-chacha20", "tls-poly1305", "x-poly1305-internal", "c-crypto"}
 
 // TestAnalyzer_coversRules checks that the fixtures trigger every rule the
 // analyzer can report.

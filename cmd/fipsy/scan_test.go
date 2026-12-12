@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/YakDriver/fipsy/internal/config"
 	"github.com/YakDriver/fipsy/internal/policy"
 )
 
@@ -171,7 +174,7 @@ func TestScan_text(t *testing.T) {
 	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded, want findings")
 	}
-	if want := thisFipsy().String() + "\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
+	if want := thisFipsy().String() + "\nInputs: ./..., config none\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{
@@ -996,9 +999,9 @@ func TestScan_config(t *testing.T) {
 				pkgs = append(pkgs, p.Package)
 			}
 			if code != tt.wantCode || !slices.Equal(rules, tt.wantRules) || !slices.Equal(pkgs, tt.wantPackages) ||
-				r.Target.GOARCH != tt.wantGOARCH || !slices.Equal(r.FailOn, tt.wantFailOn) || r.Config != tt.wantConfig {
+				r.Target.GOARCH != tt.wantGOARCH || !slices.Equal(r.Inputs.FailOn, tt.wantFailOn) || r.Inputs.Config != tt.wantConfig {
 				t.Errorf("exit code %d, rules %q, packages %q, GOARCH %s, fail_on %q, config %q;\nwant %d, %q, %q, %s, %q, %q\n%s",
-					code, rules, pkgs, r.Target.GOARCH, r.FailOn, r.Config,
+					code, rules, pkgs, r.Target.GOARCH, r.Inputs.FailOn, r.Inputs.Config,
 					tt.wantCode, tt.wantRules, tt.wantPackages, tt.wantGOARCH, tt.wantFailOn, tt.wantConfig, stderr)
 			}
 		})
@@ -1114,9 +1117,9 @@ func TestScan_configBelowRoot(t *testing.T) {
 	}
 	dir := configModule(t, "target {\n  goarch = \""+goarch+"\"\n}\npolicy {\n  module = \"v1.0.0\"\n}\n")
 	r, code, stderr := scanJSON(t, "-C", filepath.Join(dir, "cmd"), "--gofips140", "v1.26.0", "--goos", "linux", "--goarch=", "./b")
-	if code != 1 || r.Config != "../fipsy.hcl" || r.Target.GOARCH != runtime.GOARCH || len(r.Packages) != 1 {
+	if code != 1 || r.Inputs.Config != "../fipsy.hcl" || r.Target.GOARCH != runtime.GOARCH || len(r.Packages) != 1 {
 		t.Fatalf("exit code %d, config %q, GOARCH %s, packages %d; want 1, ../fipsy.hcl, %s, 1\n%s",
-			code, r.Config, r.Target.GOARCH, len(r.Packages), runtime.GOARCH, stderr)
+			code, r.Inputs.Config, r.Target.GOARCH, len(r.Packages), runtime.GOARCH, stderr)
 	}
 	i := slices.IndexFunc(r.Packages[0].Findings, func(f policy.Finding) bool { return f.Rule == "module-required" })
 	if i < 0 || r.Packages[0].Findings[i].Source != "../fipsy.hcl" {
@@ -1256,5 +1259,120 @@ func TestScan_postQuantum(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestScan_report checks what a report records about its own scan: the
+// schema, the inputs with the config's hash, the scope, and the criteria.
+func TestScan_report(t *testing.T) {
+	t.Parallel()
+
+	const hcl = "target {\n  packages = [\"./cmd/...\"]\n}\n\npolicy {\n  module = \"v1.26.0\"\n  include_tests = true\n}\n"
+	sum := sha256.Sum256([]byte(hcl))
+	m, _ := policy.ModuleByVersion("v1.26.0")
+	ids := func(n int, id func(int) string) []string {
+		var out []string
+		for i := range n {
+			out = append(out, id(i))
+		}
+		return out
+	}
+	buildIDs := func(rules []policy.BuildRule) []string {
+		return ids(len(rules), func(i int) string { return rules[i].ID })
+	}
+	ruleIDs := func(rules []policy.Rule) []string {
+		return ids(len(rules), func(i int) string { return rules[i].ID })
+	}
+	items := func(s []scopeItem) []string {
+		return ids(len(s), func(i int) string { return s[i].Item })
+	}
+
+	tests := []struct {
+		name        string
+		hcl         string
+		gofips140   string
+		wantInputs  scanInputs
+		wantBuild   []string
+		wantUses    []string
+		wantTestsIn bool
+	}{
+		{
+			name: "config", hcl: hcl, gofips140: "v1.26.0",
+			wantInputs: scanInputs{
+				Patterns: []string{"./cmd/..."}, Config: "fipsy.hcl",
+				Sources: []config.Source{{Path: "fipsy.hcl", SHA256: hex.EncodeToString(sum[:])}},
+				FailOn:  policy.DefaultFailOn, IncludeTests: true, Module: "v1.26.0",
+			},
+			wantBuild:   append(buildIDs(policy.BuildRules(&m)), "module-required"),
+			wantUses:    ruleIDs(policy.SourceRules("v1.26.0")),
+			wantTestsIn: true,
+		},
+		{
+			// latest names no module, so rules that depend on it are unknown.
+			name: "defaults", gofips140: "latest",
+			wantInputs: scanInputs{Patterns: []string{"./..."}, Sources: []config.Source{}, FailOn: policy.DefaultFailOn},
+			wantBuild:  buildIDs(policy.BuildRules(nil)),
+			wantUses:   ruleIDs(policy.SourceRules("")),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := configModule(t, tt.hcl)
+			r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			if r.Schema != reportSchema {
+				t.Errorf("schema = %d, want %d\n%s", r.Schema, reportSchema, stderr)
+			}
+			if !reflect.DeepEqual(r.Inputs, tt.wantInputs) {
+				t.Errorf("inputs = %+v, want %+v", r.Inputs, tt.wantInputs)
+			}
+			if got := buildIDs(r.Criteria.Build); !slices.Equal(got, tt.wantBuild) {
+				t.Errorf("build criteria = %q, want %q", got, tt.wantBuild)
+			}
+			if got := ruleIDs(r.Criteria.Uses); !slices.Equal(got, tt.wantUses) || r.Criteria.Linked != nil {
+				t.Errorf("use criteria = %q, linked %v; want %q and none", got, r.Criteria.Linked, tt.wantUses)
+			}
+			wantPkgs := []string{"cfg/cmd/a", "cfg/cmd/b"}
+			if !slices.Equal(r.Scope.Packages, wantPkgs) || !slices.Equal(r.Scope.Modules, []string{"cfg"}) {
+				t.Errorf("scope packages, modules = %q, %q; want %q and [cfg]", r.Scope.Packages, r.Scope.Modules, wantPkgs)
+			}
+			if in, out := slices.Contains(items(r.Scope.In), "Test files"), slices.Contains(items(r.Scope.Out), "Test files"); in != tt.wantTestsIn || out == tt.wantTestsIn {
+				t.Errorf("test files in scope: %t, out of scope: %t; want in %t", in, out, tt.wantTestsIn)
+			}
+			for _, want := range []string{"Runtime GODEBUG", "Dependencies' source"} {
+				if !slices.Contains(items(r.Scope.Out), want) {
+					t.Errorf("scope out = %q, want %q", items(r.Scope.Out), want)
+				}
+			}
+		})
+	}
+}
+
+// TestScan_reportText checks that the text report shows the inputs, scope,
+// and criteria.
+func TestScan_reportText(t *testing.T) {
+	t.Parallel()
+
+	const hcl = "policy {\n  module = \"v1.26.0\"\n}\n"
+	sum := sha256.Sum256([]byte(hcl))
+	dir := configModule(t, hcl)
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget)
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr.String())
+	}
+	for _, want := range []string{
+		"Inputs: ./..., config fipsy.hcl, fipsy.hcl sha256:" + hex.EncodeToString(sum[:]) + "\n",
+		"Policy: fail on not-allowed, outside-module, unknown, module v1.26.0 required\n",
+		"Scope: 2 packages in cfg\n",
+		"  In: Source of 2 packages. ",
+		"  Out: Test files. ",
+		"Criteria: 13 build checks and ",
+		" rules for module v1.26.0. Run fipsy rules --module v1.26.0 to list them.\n",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+		}
 	}
 }

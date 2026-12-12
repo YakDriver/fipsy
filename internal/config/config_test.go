@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,8 +69,16 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sum := func(s string) string {
+		h := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(h[:])
+	}
 	want := config.Config{
 		File: path,
+		Sources: []config.Source{
+			{Path: path, SHA256: sum(full)},
+			{Path: filepath.Join(dir, "fipsy-waivers.hcl"), SHA256: sum(waivers)},
+		},
 		Target: config.Target{
 			Packages: []string{".", "./cmd/...", "example.com/x/..."},
 			GOOS:     "linux", GOARCH: "amd64", Tags: []string{"netgo", "osusergo"}, TagsSet: true, GOFIPS140: "v1.26.0",

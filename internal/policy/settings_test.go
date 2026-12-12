@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/YakDriver/fipsy/internal/policy"
@@ -209,10 +210,50 @@ func TestCheckBuild(t *testing.T) {
 			if b.Failed() != wantFailed {
 				t.Errorf("Failed() = %t, want %t", b.Failed(), wantFailed)
 			}
-			if len(b.Notes) == 0 {
-				t.Error("no notes")
+			// Each finding's level and source are its build rule's.
+			rules := policy.BuildRules(b.Module)
+			for _, f := range b.Findings {
+				i := slices.IndexFunc(rules, func(r policy.BuildRule) bool { return r.ID == f.Rule })
+				if i < 0 || rules[i].Level != f.Level || rules[i].Source != f.Source {
+					t.Errorf("finding %s (%s, %s) doesn't match its build rule", f.Rule, f.Level, f.Source)
+				}
 			}
 		})
+	}
+}
+
+func TestBuildRules(t *testing.T) {
+	t.Parallel()
+
+	all := policy.AllBuildRules()
+	none := policy.BuildRules(nil)
+	for _, v := range policy.ModuleVersions() {
+		m, ok := policy.ModuleByVersion(v)
+		if !ok {
+			t.Fatalf("no module %s", v)
+		}
+		rules := policy.BuildRules(&m)
+		if len(rules) != len(all) {
+			t.Errorf("%s: %d rules, want all %d", v, len(rules), len(all))
+		}
+		for _, r := range rules {
+			if r.ID == "" || r.Check == "" || !strings.HasPrefix(r.Source, "https://") || r.Level != policy.LevelFail && r.Level != policy.LevelWarn {
+				t.Errorf("%s: rule %+v", v, r)
+			}
+		}
+	}
+	// With no module, the checks that cite its Security Policy don't apply.
+	var ids []string
+	for _, r := range none {
+		ids = append(ids, r.ID)
+	}
+	for _, id := range []string{"module-snapshot", "module-status", "platform", "wasm-startup"} {
+		if slices.Contains(ids, id) {
+			t.Errorf("BuildRules(nil) has %s, which needs a module", id)
+		}
+	}
+	if len(none) != len(all)-4 {
+		t.Errorf("BuildRules(nil) has %d rules, want %d", len(none), len(all)-4)
 	}
 }
 

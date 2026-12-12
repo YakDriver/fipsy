@@ -412,10 +412,9 @@ var useRules = []Rule{
 	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
 }
 
-// RuleByID returns the rule with the given ID, from the rules RuleFor
-// checks and the use rules.
+// RuleByID returns the rule with the given ID, from Rules.
 func RuleByID(id string) (Rule, bool) {
-	for _, r := range slices.Concat(rules, useRules) {
+	for _, r := range Rules() {
 		if r.ID == id {
 			return r, true
 		}
@@ -423,10 +422,40 @@ func RuleByID(id string) (Rule, bool) {
 	return Rule{}, false
 }
 
-// Rules returns every rule: those RuleFor checks, in order, then the use
-// rules.
+// Rules returns every rule: those RuleFor checks, in order, the rule for C
+// symbols in a binary, and the use rules.
 func Rules() []Rule {
-	return slices.Concat(rules, useRules)
+	return slices.Concat(rules, []Rule{cCrypto}, useRules)
+}
+
+// SourceRules returns the rules that apply to source with module version
+// v, in Rules order, each once. With v empty, a rule whose class depends on
+// the module is replaced by its unknown rule (Rule.ForModule). The rule for
+// C symbols applies only to binaries.
+func SourceRules(v string) []Rule {
+	var out []Rule
+	seen := map[string]bool{}
+	for _, r := range Rules() {
+		u, ok := r.ForModule(v)
+		if !ok || seen[u.ID] || u.ID == cCrypto.ID {
+			continue
+		}
+		seen[u.ID] = true
+		out = append(out, u)
+	}
+	return out
+}
+
+// LinkedRules returns the rules ClassifyLinked applies: the outside-module
+// rules for packages, then the rule for C symbols.
+func LinkedRules() []Rule {
+	var out []Rule
+	for _, r := range rules {
+		if r.Package != "" && r.Class == ClassOutsideModule {
+			out = append(out, r)
+		}
+	}
+	return append(out, cCrypto)
 }
 
 func withFn(r Rule, fn func(string) bool) Rule {

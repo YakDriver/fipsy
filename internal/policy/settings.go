@@ -76,7 +76,6 @@ type Build struct {
 	// Module is the module version GOFIPS140 names, or nil if it names none.
 	Module   *Module   `json:"module"`
 	Findings []Finding `json:"findings"`
-	Notes    []string  `json:"notes"`
 }
 
 // Failed reports whether any finding is a fail.
@@ -84,52 +83,111 @@ func (b Build) Failed() bool {
 	return slices.ContainsFunc(b.Findings, func(f Finding) bool { return f.Level == LevelFail })
 }
 
+// BuildRule is a check of build settings.
+type BuildRule struct {
+	ID    string `json:"id"`
+	Level string `json:"level"`
+	// Check says what the rule checks.
+	Check string `json:"check"`
+	// Source is the primary source, with a section where it has one. For a
+	// rule that cites the module's Security Policy when no module is known,
+	// it names the section only.
+	Source string `json:"source"`
+}
+
+// buildRules are CheckBuild's checks, in the order it reports them.
+// section, when set, is a section of the module's Security Policy, which
+// is the source. A rule with a section applies only when the module is
+// known.
+var buildRules = []struct {
+	BuildRule
+	section string
+}{
+	{ID: "gofips140-unset", Level: LevelFail, Check: "GOFIPS140 selects a frozen module.", Source: sp5581 + " §11.1"},
+	{ID: "gofips140-latest", Level: LevelFail, Check: "GOFIPS140 isn't latest, the in-tree module, which isn't validated.", Source: goDoc},
+	{ID: "gofips140-unknown", Level: LevelFail, Check: "GOFIPS140 names a module version fipsy knows.", Source: goDoc},
+	{ID: "module-snapshot", Level: LevelFail, Check: "GOFIPS140 is the module's validated snapshot.", section: "§11.1"},
+	{ID: "module-status", Level: LevelFail, Check: "The module's CMVP certificate is Active."},
+	{ID: "module-not-newest", Level: LevelWarn, Check: "The module is the newest certified one for the platform.", Source: goDoc},
+	{ID: "fips-mode-off", Level: LevelFail, Check: "DefaultGODEBUG turns FIPS 140-3 mode on.", Source: goDoc},
+	{ID: "fips-mode-only", Level: LevelWarn, Check: "DefaultGODEBUG doesn't set fips140=only, a testing mode.", Source: goDoc},
+	{ID: "custom-rand", Level: LevelWarn, Check: "DefaultGODEBUG doesn't set cryptocustomrand=1, which makes crypto APIs use a caller's random source.", Source: goDebugDoc},
+	{ID: "boringcrypto", Level: LevelFail, Check: "GOEXPERIMENT doesn't include boringcrypto, which replaces the module.", Source: goDoc},
+	{ID: "platform", Level: LevelFail, Check: "GOOS/GOARCH has a tested module binary in the Security Policy.", section: "Table 2"},
+	{ID: "wasm-startup", Level: LevelWarn, Check: "js/wasm passes the module and its source to run() at startup.", section: "§11.1"},
+}
+
+// BuildRules returns CheckBuild's checks for module m. With m nil, the
+// checks that need a module are left out.
+func BuildRules(m *Module) []BuildRule {
+	var out []BuildRule
+	for _, r := range buildRules {
+		b := r.BuildRule
+		if b.Source == "" {
+			if m == nil {
+				continue
+			}
+			b.Source = strings.TrimSpace(m.Source + " " + r.section)
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// AllBuildRules returns every build check, as for a module that isn't
+// chosen yet: a check that cites the module's Security Policy names only
+// the section.
+func AllBuildRules() []BuildRule {
+	var out []BuildRule
+	for _, r := range buildRules {
+		b := r.BuildRule
+		if b.Source == "" {
+			b.Source = strings.TrimSpace("The module's Security Policy " + r.section)
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
 // CheckBuild checks build settings against the module data. Findings are in a
 // fixed rule order, so the result depends only on s.
 func CheckBuild(s Settings) Build {
-	b := Build{
-		Settings: s,
-		Findings: []Finding{},
-		Notes: []string{
-			"A runtime GODEBUG=fips140=off turns FIPS 140-3 mode off and isn't visible in source or build info.",
-			"fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.",
-			"Module data was last checked " + LastChecked + ".",
-		},
+	b := Build{Settings: s, Findings: []Finding{}}
+	m, known := moduleFor(s.GOFIPS140)
+	var mod *Module
+	if known {
+		mod = &m
 	}
-	add := func(rule, level, source, format string, a ...any) {
+	rules := BuildRules(mod)
+	add := func(rule, format string, a ...any) {
+		i := slices.IndexFunc(rules, func(r BuildRule) bool { return r.ID == rule })
 		b.Findings = append(b.Findings, Finding{
 			Rule:     rule,
-			Level:    level,
+			Level:    rules[i].Level,
 			Message:  fmt.Sprintf(format, a...),
-			Source:   source,
+			Source:   rules[i].Source,
 			Evidence: []string{EvidenceDeclared},
 		})
 	}
 
 	platform := s.GOOS + "/" + s.GOARCH
 	newest, _ := newestActive()
-	m, known := moduleFor(s.GOFIPS140)
 	switch {
 	case s.GOFIPS140 == "":
-		add("gofips140-unset", LevelFail, sp5581+" §11.1",
-			"Not built against a frozen module: GOFIPS140 is unset or off. Build with GOFIPS140=%s.", newest.Version)
+		add("gofips140-unset", "Not built against a frozen module: GOFIPS140 is unset or off. Build with GOFIPS140=%s.", newest.Version)
 	case s.GOFIPS140 == "latest":
-		add("gofips140-latest", LevelFail, goDoc,
-			"GOFIPS140=latest builds the standard library's in-tree module, which isn't validated. Build with GOFIPS140=%s.", newest.Version)
+		add("gofips140-latest", "GOFIPS140=latest builds the standard library's in-tree module, which isn't validated. Build with GOFIPS140=%s.", newest.Version)
 	case !known:
-		add("gofips140-unknown", LevelFail, goDoc,
-			"GOFIPS140=%s isn't a module version fipsy knows (data last checked %s).", s.GOFIPS140, LastChecked)
+		add("gofips140-unknown", "GOFIPS140=%s isn't a module version fipsy knows (data last checked %s).", s.GOFIPS140, LastChecked)
 	}
 
 	if known {
-		b.Module = &m
+		b.Module = mod
 		if s.GOFIPS140 != m.Snapshot {
-			add("module-snapshot", LevelFail, m.Source+" §11.1",
-				"GOFIPS140=%s isn't the validated snapshot %s, which is in %s.", s.GOFIPS140, m.Snapshot, m.AvailableIn)
+			add("module-snapshot", "GOFIPS140=%s isn't the validated snapshot %s, which is in %s.", s.GOFIPS140, m.Snapshot, m.AvailableIn)
 		}
 		if m.Status != "Active" {
-			add("module-status", LevelFail, m.Source,
-				"CMVP certificate %s for %s is %s, not Active.", m.CMVP, m.Version, m.Status)
+			add("module-status", "CMVP certificate %s for %s is %s, not Active.", m.CMVP, m.Version, m.Status)
 		}
 		// Only suggest the newest module if it supports this platform: v1.0.1
 		// is the only one for js/wasm.
@@ -138,43 +196,35 @@ func CheckBuild(s Settings) Build {
 			if m.Version == "v1.0.0" {
 				msg += " On Go 1.27, GOFIPS140=certified still selects v1.0.0."
 			}
-			add("module-not-newest", LevelWarn, goDoc, msg, m.Version, newest.Version, newest.CMVP)
+			add("module-not-newest", msg, m.Version, newest.Version, newest.CMVP)
 		}
 	}
 
 	switch mode, ok := godebug(s.DefaultGODEBUG, "fips140"); {
 	case !ok:
-		add("fips-mode-off", LevelFail, goDoc,
-			"FIPS 140-3 mode is off by default: DefaultGODEBUG has no fips140 setting.")
+		add("fips-mode-off", "FIPS 140-3 mode is off by default: DefaultGODEBUG has no fips140 setting.")
 	case mode == "only":
-		add("fips-mode-only", LevelWarn, goDoc,
-			"DefaultGODEBUG has fips140=only, which Go describes as a testing mode not meant for production.")
+		add("fips-mode-only", "DefaultGODEBUG has fips140=only, which Go describes as a testing mode not meant for production.")
 	case mode != "on":
-		add("fips-mode-off", LevelFail, goDoc,
-			"FIPS 140-3 mode is off by default: DefaultGODEBUG has fips140=%s.", mode)
+		add("fips-mode-off", "FIPS 140-3 mode is off by default: DefaultGODEBUG has fips140=%s.", mode)
 	}
 
 	if CustomRand(s.DefaultGODEBUG) {
-		add("custom-rand", LevelWarn, goDebugDoc,
-			"DefaultGODEBUG has cryptocustomrand=1, so crypto APIs use a caller's random io.Reader instead of ignoring it. Rules about non-approved random sources then apply.")
+		add("custom-rand", "DefaultGODEBUG has cryptocustomrand=1, so crypto APIs use a caller's random io.Reader instead of ignoring it. Rules about non-approved random sources then apply.")
 	}
 
 	if slices.Contains(strings.Split(s.GOEXPERIMENT, ","), "boringcrypto") {
-		add("boringcrypto", LevelFail, goDoc,
-			"GOEXPERIMENT=boringcrypto replaces the Go Cryptographic Module with BoringCrypto and is incompatible with FIPS 140-3 mode.")
+		add("boringcrypto", "GOEXPERIMENT=boringcrypto replaces the Go Cryptographic Module with BoringCrypto and is incompatible with FIPS 140-3 mode.")
 	}
 
 	if known {
 		switch {
 		case s.GOOS == "" || s.GOARCH == "":
-			add("platform", LevelFail, m.Source+" Table 2",
-				"No GOOS or GOARCH, so the platform can't be checked.")
+			add("platform", "No GOOS or GOARCH, so the platform can't be checked.")
 		case !slices.Contains(m.Platforms, platform):
-			add("platform", LevelFail, m.Source+" Table 2",
-				"%s has no tested module binary in the Security Policy for %s.", platform, m.Version)
+			add("platform", "%s has no tested module binary in the Security Policy for %s.", platform, m.Version)
 		case platform == "js/wasm":
-			add("wasm-startup", LevelWarn, m.Source+" §11.1",
-				"js/wasm needs the module and its source passed to run() at startup.")
+			add("wasm-startup", "js/wasm needs the module and its source passed to run() at startup.")
 		}
 	}
 	return b

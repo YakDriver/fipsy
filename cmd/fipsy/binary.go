@@ -2,18 +2,21 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
 	"debug/elf"
 	"debug/gosym"
 	"debug/macho"
 	"debug/pe"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -23,21 +26,48 @@ import (
 
 // binaryReport is the output of fipsy binary.
 type binaryReport struct {
+	Schema int `json:"schema"`
 	// Fipsy is the fipsy that wrote the report.
-	Fipsy fipsyInfo `json:"fipsy"`
-	File  string    `json:"file"`
+	Fipsy  fipsyInfo    `json:"fipsy"`
+	Inputs binaryInputs `json:"inputs"`
 	// Main is the main module path and version from build info.
 	Main string `json:"main"`
 	policy.Build
+	Scope    binaryScope `json:"scope"`
+	Criteria criteria    `json:"criteria"`
 	// Linked lists packages with functions linked into the binary that
 	// implement cryptography outside the module. They don't change the exit
 	// code: linked isn't executed.
 	Linked []policy.Linked `json:"linked"`
+	Notes  []string        `json:"notes"`
 }
 
-// linkedNotes explain what linked evidence can and can't show.
+// binaryInputs identify the file the report is about.
+type binaryInputs struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+}
+
+// binaryScope is what the binary's checks covered and what they didn't.
+type binaryScope struct {
+	In  []scopeItem `json:"in"`
+	Out []scopeItem `json:"out"`
+}
+
+// binaryScopeItems are what fipsy binary covers and doesn't.
+var binaryScopeItems = binaryScope{
+	In: []scopeItem{
+		{Item: "Build info", Reason: "The Go version, GOFIPS140, DefaultGODEBUG, GOEXPERIMENT, CGO_ENABLED, tags, and platform that the go command recorded."},
+		{Item: "Linked functions", Reason: "Go function names from the symbol table or pclntab, and C symbols."},
+	},
+	Out: slices.Concat([]scopeItem{
+		{Item: "Whether linked functions run", Reason: "Linked functions are in the binary, but that doesn't mean they run. A function behind a runtime condition is still linked."},
+		{Item: "How functions are called", Reason: "A binary doesn't show arguments, such as key sizes or nonces. fipsy scan checks them in source."},
+	}, buildLimits),
+}
+
+// linkedNotes explain what linked evidence can show.
 var linkedNotes = []string{
-	"Linked functions are in the binary, but that doesn't mean they run. A function behind a runtime condition is still linked.",
 	"crypto/tls and crypto/x509 link several of these for protocols and certificates that FIPS 140-3 mode rejects. A call graph (milestone 3) separates the program's own uses.",
 }
 
@@ -60,14 +90,21 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("reading symbols: %w", err)
 	}
+	sum, err := fileSHA256(file)
+	if err != nil {
+		return err
+	}
 	r := binaryReport{
+		Schema: reportSchema,
 		Fipsy:  thisFipsy(),
-		File:   file,
+		Inputs: binaryInputs{File: file, SHA256: sum},
 		Main:   strings.TrimSpace(info.Main.Path + " " + info.Main.Version),
 		Build:  policy.CheckBuild(policy.SettingsFromBuildInfo(info)),
+		Scope:  binaryScopeItems,
 		Linked: policy.ClassifyLinked(funcs, cSyms, moduleVersions(info)),
+		Notes:  slices.Clone(linkedNotes),
 	}
-	r.Notes = append(r.Notes, linkedNotes...)
+	r.Criteria = criteria{Build: policy.BuildRules(r.Module), Linked: policy.LinkedRules()}
 	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
 		return err
 	}
@@ -89,6 +126,25 @@ func readBuildInfo(file string) (*debug.BuildInfo, error) {
 		return nil, err
 	}
 	return w.buildInfo()
+}
+
+// fileSHA256 returns the hex SHA-256 of the file at path.
+func fileSHA256(path string) (sum string, err error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", fmt.Errorf("hashing %s: %w", path, err)
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return "", fmt.Errorf("hashing %s: %w", path, err)
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("hashing %s: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // moduleVersions maps the main module and each dependency to the version
@@ -114,7 +170,8 @@ func moduleVersions(info *debug.BuildInfo) map[string]string {
 func (r binaryReport) text(w io.Writer) error {
 	s := r.Settings
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n%s: %s\n", r.Fipsy, r.File, r.Main)
+	fmt.Fprintf(&b, "%s\n%s: %s\n", r.Fipsy, r.Inputs.File, r.Main)
+	fmt.Fprintf(&b, "  sha256:%s\n", r.Inputs.SHA256)
 	fmt.Fprintf(&b, "  %s %s/%s, CGO_ENABLED=%s", s.GoVersion, s.GOOS, s.GOARCH, s.CGOEnabled)
 	if s.Tags != "" {
 		fmt.Fprintf(&b, ", -tags=%s", s.Tags)
@@ -127,6 +184,9 @@ func (r binaryReport) text(w io.Writer) error {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",
 			m.Version, m.CMVP, m.Status, m.Sunset, strings.Join(m.CAVP, ", "))
 	}
+	b.WriteString("Scope:\n")
+	writeScope(&b, r.Scope.In, r.Scope.Out)
+	r.Criteria.text(&b, moduleVersion(r.Module))
 	for _, f := range r.Findings {
 		fmt.Fprintf(&b, "%s %s (%s): %s\n  Source: %s\n",
 			strings.ToUpper(f.Level), f.Rule, strings.Join(f.Evidence, ", "), f.Message, f.Source)
