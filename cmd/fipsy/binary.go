@@ -7,10 +7,13 @@ import (
 	"debug/gosym"
 	"debug/macho"
 	"debug/pe"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -49,7 +52,7 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 	}
 
 	file := fs.Arg(0)
-	info, err := buildinfo.ReadFile(file)
+	info, err := readBuildInfo(file)
 	if err != nil {
 		return fmt.Errorf("reading build info: %w", err)
 	}
@@ -72,6 +75,20 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 		return errFindings
 	}
 	return nil
+}
+
+// readBuildInfo reads a binary's build info. debug/buildinfo can't read a Wasm
+// module because the Go linker doesn't write the build info blob into one
+// (go.dev/issue/73741), so a Wasm module's comes from readWasm.
+func readBuildInfo(file string) (*debug.BuildInfo, error) {
+	w, err := readWasm(file)
+	if errors.Is(err, errNotWasm) {
+		return buildinfo.ReadFile(file)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return w.buildInfo()
 }
 
 // moduleVersions maps the main module and each dependency to the version
@@ -200,7 +217,16 @@ func readObject(file string) (o object, err error) {
 		defer func() { err = errors.Join(err, f.Close()) }()
 		return peObject(f)
 	}
-	return object{}, errors.New("unsupported format: want ELF, Mach-O, or PE")
+	// A Wasm module has no C symbols: cgo doesn't support js/wasm or
+	// wasip1/wasm.
+	w, err := readWasm(file)
+	if errors.Is(err, errNotWasm) {
+		return object{}, errors.New("unsupported format: want ELF, Mach-O, PE, or Wasm")
+	}
+	if err != nil {
+		return object{}, err
+	}
+	return object{pclntab: findPclntab(w.memory)}, nil
 }
 
 // object is what symbols needs from one binary format.
@@ -378,4 +404,267 @@ func findPclntab(data []byte) []byte {
 		}
 	}
 	return nil
+}
+
+// errNotWasm reports a file that doesn't start with the Wasm magic number and
+// version 1.
+var errNotWasm = errors.New("not a Wasm module")
+
+// maxWasmMemory bounds the memory readWasm assembles. Segment offsets are 32
+// bits, so a damaged module could otherwise ask for 4 GiB.
+const maxWasmMemory = 1 << 30
+
+// Sentinels cmd/go puts around the module info string
+// (cmd/go/internal/modload/build.go, infoStart and infoEnd). debug/buildinfo
+// strips them by position.
+var (
+	modInfoStart = []byte("0w\xaf\f\x92t\b\x02A\xe1\xc1\a\xe6\xd6\x18\xe6")
+	modInfoEnd   = []byte("\xf92C1\x86\x18 r\x00\x82B\x10A\x16\xd8\xf2")
+)
+
+// wasmModule is what fipsy reads from a Wasm module.
+type wasmModule struct {
+	// goVersion is the Go version in the producers section. The linker writes
+	// the toolchain version there, without the " X:" suffix runtime.Version
+	// adds for GOEXPERIMENT, which build info records as a setting anyway.
+	goVersion string
+	// memory is linear memory as the data section initializes it, from the
+	// lowest segment offset. The Go linker leaves runs of zeros out of the
+	// segments, so the pclntab only parses once they're put back.
+	memory []byte
+}
+
+// buildInfo reads build info from the module info string in m's memory and
+// the Go version from its producers section.
+func (m *wasmModule) buildInfo() (*debug.BuildInfo, error) {
+	if m.goVersion == "" {
+		return nil, errors.New("reading Wasm module: no Go version in the producers section")
+	}
+	// A string is what follows the last start sentinel before an end
+	// sentinel, and cmd/go ends it with a newline. A copy of a sentinel
+	// alone, such as a tool's own constant, isn't framed that way. Splitting
+	// at end sentinels reads memory once, however many unmatched start
+	// sentinels it holds. More than one framed string, such as an embedded
+	// Go binary's, would leave the program's own unknown.
+	var mods [][]byte
+	for rest := m.memory; ; {
+		region, after, ok := bytes.Cut(rest, modInfoEnd)
+		if !ok {
+			break
+		}
+		rest = after
+		if _, mod, ok := bytes.CutLast(region, modInfoStart); ok && bytes.HasSuffix(mod, []byte("\n")) {
+			mods = append(mods, mod)
+		}
+	}
+	if len(mods) != 1 {
+		return nil, fmt.Errorf("reading Wasm module: found %d module info strings, want 1", len(mods))
+	}
+	mod := mods[0]
+	info, err := debug.ParseBuildInfo(string(mod))
+	if err != nil {
+		return nil, fmt.Errorf("reading Wasm module: %w", err)
+	}
+	info.GoVersion = m.goVersion
+	return info, nil
+}
+
+// readWasm reads a Wasm module, or returns errNotWasm.
+func readWasm(file string) (_ *wasmModule, err error) {
+	f, err := os.Open(file) //nolint:gosec // G304: reading the file the user names is the command's job.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+
+	header := make([]byte, 8)
+	if _, err := io.ReadFull(f, header); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, errNotWasm
+	} else if err != nil {
+		return nil, err
+	}
+	if string(header) != "\x00asm\x01\x00\x00\x00" {
+		return nil, errNotWasm
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseWasm(data)
+	if err != nil {
+		return nil, fmt.Errorf("reading Wasm module: %w", err)
+	}
+	return m, nil
+}
+
+// parseWasm reads the producers and data sections of a Wasm module after its
+// header (https://webassembly.github.io/spec/core/binary/modules.html).
+func parseWasm(data []byte) (*wasmModule, error) {
+	var m wasmModule
+	var segs []wasmSegment
+	r := wasmReader{b: data}
+	for len(r.b) > 0 {
+		id := r.u8()
+		sec := wasmReader{b: r.bytes(r.u32())}
+		switch id {
+		case 0: // custom
+			if sec.name() == "producers" {
+				m.goVersion = goProducer(&sec)
+			}
+		case 11: // data
+			segs = dataSegments(&sec)
+		}
+		if err := errors.Join(r.err, sec.err); err != nil {
+			return nil, err
+		}
+	}
+	if len(segs) == 0 {
+		return nil, errors.New("no data segments")
+	}
+
+	lo, hi := uint64(math.MaxUint64), uint64(0)
+	for _, s := range segs {
+		lo = min(lo, uint64(s.offset))
+		hi = max(hi, uint64(s.offset)+uint64(len(s.data)))
+	}
+	if hi-lo > maxWasmMemory {
+		return nil, fmt.Errorf("data segments span %d bytes, more than %d", hi-lo, maxWasmMemory)
+	}
+	m.memory = make([]byte, hi-lo)
+	for _, s := range segs {
+		copy(m.memory[uint64(s.offset)-lo:], s.data)
+	}
+	return &m, nil
+}
+
+// goProducer returns the Go version from a producers section's language
+// field, or "" if it has none
+// (https://github.com/WebAssembly/tool-conventions/blob/main/ProducersSection.md).
+func goProducer(r *wasmReader) string {
+	// Counts come from the file, so stop at the first error rather than
+	// loop up to 2^32 times over an empty buffer.
+	for range r.u32() {
+		field := r.name()
+		for range r.u32() {
+			name, version := r.name(), r.name()
+			if r.err != nil {
+				return ""
+			}
+			if field == "language" && name == "Go" {
+				return version
+			}
+		}
+		if r.err != nil {
+			return ""
+		}
+	}
+	return ""
+}
+
+// wasmSegment is an active data segment for memory 0.
+type wasmSegment struct {
+	offset uint32
+	data   []byte
+}
+
+// dataSegments reads a data section. The Go linker writes only active
+// segments for memory 0 with an i32.const offset
+// (cmd/link/internal/wasm/asm.go, writeDataSec). Other kinds, which a tool
+// run after the linker can write, are an error, not a guess.
+func dataSegments(r *wasmReader) []wasmSegment {
+	var segs []wasmSegment
+	for range r.u32() {
+		if kind := r.u32(); kind != 0 {
+			r.fail("data segment kind %d isn't one the Go linker writes", kind)
+		}
+		if op := r.u8(); op != 0x41 {
+			r.fail("data segment offset starts with opcode %#x, not i32.const", op)
+		}
+		offset := r.i32()
+		if op := r.u8(); op != 0x0b {
+			r.fail("data segment offset ends with opcode %#x, not end", op)
+		}
+		data := r.bytes(r.u32())
+		if r.err != nil {
+			return nil
+		}
+		segs = append(segs, wasmSegment{offset: offset, data: data})
+	}
+	return segs
+}
+
+// wasmReader decodes the Wasm binary format. The first error sticks, and
+// reads after it return zero values.
+type wasmReader struct {
+	b   []byte
+	err error
+}
+
+func (r *wasmReader) fail(format string, args ...any) {
+	if r.err == nil {
+		r.err = fmt.Errorf(format, args...)
+	}
+	r.b = nil
+}
+
+func (r *wasmReader) u8() byte {
+	if len(r.b) == 0 {
+		r.fail("truncated")
+		return 0
+	}
+	c := r.b[0]
+	r.b = r.b[1:]
+	return c
+}
+
+// u32 decodes an unsigned LEB128 u32.
+func (r *wasmReader) u32() uint32 {
+	v, n := binary.Uvarint(r.b)
+	if n == 0 {
+		r.fail("truncated")
+		return 0
+	}
+	if n < 0 || n > 5 || v > math.MaxUint32 {
+		r.fail("bad u32")
+		return 0
+	}
+	r.b = r.b[n:]
+	return uint32(v)
+}
+
+// i32 decodes a signed LEB128 i32 and returns its two's-complement bits,
+// which is how Wasm reads a memory offset.
+func (r *wasmReader) i32() uint32 {
+	var v uint32
+	for shift := 0; shift < 35; shift += 7 {
+		c := r.u8()
+		// The fifth byte holds bits 28 to 31. Bit 31 is the sign, and the
+		// unused bits must repeat it, or the value doesn't fit in an i32.
+		if shift == 28 && c&0x80 == 0 && c&0x78 != 0 && c&0x78 != 0x78 {
+			break
+		}
+		v |= uint32(c&0x7f) << shift
+		if c&0x80 == 0 {
+			if c&0x40 != 0 && shift+7 < 32 {
+				v |= ^uint32(0) << (shift + 7)
+			}
+			return v
+		}
+	}
+	r.fail("bad i32")
+	return 0
+}
+
+func (r *wasmReader) bytes(n uint32) []byte {
+	if uint64(n) > uint64(len(r.b)) {
+		r.fail("truncated")
+		return nil
+	}
+	b := r.b[:n:n]
+	r.b = r.b[n:]
+	return b
+}
+
+func (r *wasmReader) name() string {
+	return string(r.bytes(r.u32()))
 }
