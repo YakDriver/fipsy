@@ -400,11 +400,38 @@ func (k *checker) hpkeSink(c inspector.Cursor) (string, bool) {
 	return s.direction, true
 }
 
+// outerParen returns the cursor of the outermost parentheses around the
+// expression at c, or c when there are none.
+func outerParen(c inspector.Cursor) inspector.Cursor {
+	for {
+		if _, ok := c.Parent().Node().(*ast.ParenExpr); !ok {
+			return c
+		}
+		c = c.Parent()
+	}
+}
+
+// isDiscard reports whether the expression at c is assigned to the blank
+// identifier, as in _ = aead, which doesn't use it.
+func isDiscard(c inspector.Cursor) bool {
+	a, ok := c.Parent().Node().(*ast.AssignStmt)
+	if !ok || a.Tok != token.ASSIGN || len(a.Lhs) != len(a.Rhs) {
+		return false
+	}
+	i := slices.Index(a.Rhs, c.Node().(ast.Expr))
+	if i < 0 {
+		return false
+	}
+	id, ok := a.Lhs[i].(*ast.Ident)
+	return ok && id.Name == "_"
+}
+
 // hpkeDirection returns how the AEAD that the call at c makes is used:
 // "encrypt" if any use encrypts, "decrypt" if every use only decrypts, or
 // "" when fipsy can't follow it. It's followed into an HPKE call directly,
 // or through a local variable assigned once.
 func (k *checker) hpkeDirection(c inspector.Cursor) string {
+	c = outerParen(c)
 	if d, ok := k.hpkeSink(c); ok {
 		return d
 	}
@@ -434,11 +461,12 @@ func (k *checker) hpkeDirection(c inspector.Cursor) string {
 	}
 	direction := "decrypt"
 	for _, u := range k.locals.uses[v] {
+		u = outerParen(u)
 		d, ok := k.hpkeSink(u)
 		switch {
 		case d == "encrypt":
 			return d // It encrypts, whatever else happens to it.
-		case !ok && !isIDCall(u):
+		case !ok && !isIDCall(u) && !isDiscard(u):
 			direction = ""
 		}
 	}

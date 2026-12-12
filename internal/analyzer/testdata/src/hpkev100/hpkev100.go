@@ -31,6 +31,25 @@ func recipient(enc []byte, k hpke.PrivateKey) (*hpke.Recipient, error) {
 	return hpke.NewRecipient(enc, k, kdf, hpke.AES256GCM(), nil)
 }
 
+// parenInit, parenUse, and discard only decrypt, with parentheses around
+// the AEAD or a use that discards it.
+func parenInit(k hpke.PrivateKey, ct []byte) ([]byte, error) {
+	aead := (hpke.AES256GCM())
+	return hpke.Open(k, kdf, aead, nil, ct)
+}
+
+func parenUse(k hpke.PrivateKey, ct []byte) ([]byte, error) {
+	aead := hpke.AES256GCM()
+	_ = (aead).ID()
+	return hpke.Open(k, kdf, (aead), nil, ct)
+}
+
+func discard(k hpke.PrivateKey, ct []byte) ([]byte, error) {
+	aead := hpke.AES256GCM()
+	_ = aead
+	return hpke.Open(k, kdf, aead, nil, ct)
+}
+
 // both decrypts and encrypts.
 func both(k hpke.PrivateKey, ct []byte) ([]byte, error) {
 	aead := hpke.AES128GCM() // want `crypto/hpke.AES128GCM \(not-allowed\): With module v1.0.0`
