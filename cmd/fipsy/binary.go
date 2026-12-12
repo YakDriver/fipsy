@@ -540,13 +540,21 @@ func parseWasm(data []byte) (*wasmModule, error) {
 // field, or "" if it has none
 // (https://github.com/WebAssembly/tool-conventions/blob/main/ProducersSection.md).
 func goProducer(r *wasmReader) string {
+	// Counts come from the file, so stop at the first error rather than
+	// loop up to 2^32 times over an empty buffer.
 	for range r.u32() {
 		field := r.name()
 		for range r.u32() {
 			name, version := r.name(), r.name()
+			if r.err != nil {
+				return ""
+			}
 			if field == "language" && name == "Go" {
 				return version
 			}
+		}
+		if r.err != nil {
+			return ""
 		}
 	}
 	return ""
@@ -629,6 +637,11 @@ func (r *wasmReader) i32() uint32 {
 	var v uint32
 	for shift := 0; shift < 35; shift += 7 {
 		c := r.u8()
+		// The fifth byte holds bits 28 to 31. Its unused bits must repeat the
+		// sign bit, or the value doesn't fit in 32 bits.
+		if shift == 28 && c&0x80 == 0 && c&0x70 != 0 && c&0x78 != 0x78 {
+			break
+		}
 		v |= uint32(c&0x7f) << shift
 		if c&0x80 == 0 {
 			if c&0x40 != 0 && shift+7 < 32 {

@@ -525,6 +525,33 @@ func TestParseWasm(t *testing.T) {
 			wantErr:  "data segments span",
 		},
 		{
+			name:     "largest offset",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers), appendWasmSection(nil, 11, []byte{1, 0, 0x41, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x0b, 1}, []byte("a"))),
+			wantErr:  "found 0 module info strings",
+		},
+		{
+			// 0x80 0x80 0x80 0x80 0x10 sets bit 32, which an i32 doesn't have.
+			name:     "offset that overflows",
+			sections: appendWasmSection(nil, 11, []byte{1, 0, 0x41, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b, 1}, []byte("a")),
+			wantErr:  "bad i32",
+		},
+		{
+			name:     "offset longer than five bytes",
+			sections: appendWasmSection(nil, 11, []byte{1, 0, 0x41, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0x0b, 1}, []byte("a")),
+			wantErr:  "bad i32",
+		},
+		{
+			// Without stopping at the first error, this loops 2^32 times.
+			name:     "producers count past the end",
+			sections: appendWasmSection(nil, 0, wasmName("producers"), []byte{0xff, 0xff, 0xff, 0xff, 0x0f}),
+			wantErr:  "truncated",
+		},
+		{
+			name:     "producers value count past the end",
+			sections: appendWasmSection(nil, 0, wasmName("producers"), []byte{1}, wasmName("language"), []byte{0xff, 0xff, 0xff, 0xff, 0x0f}),
+			wantErr:  "truncated",
+		},
+		{
 			name:     "no data section",
 			sections: appendWasmSection(nil, 0, producers),
 			wantErr:  "no data segments",
