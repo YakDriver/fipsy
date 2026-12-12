@@ -10,7 +10,8 @@
 // //fipsy:waive comment waives gets none. fipsy scan reports it as waived.
 //
 // fipsy-vet sees one package at a time, so it doesn't know the program it's
-// in. Module versions come from the nearest go.mod. A random source other
+// in. Module versions come from the nearest go.mod, or from the workspace's
+// go.work and its modules' go.mod files. A random source other
 // than crypto/rand.Reader is unknown, because cryptocustomrand is per
 // program. fipsy scan has the full view.
 package main
@@ -27,6 +28,7 @@ import (
 	"github.com/YakDriver/fipsy/internal/config"
 	"github.com/YakDriver/fipsy/internal/policy"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/multichecker"
 )
@@ -44,11 +46,8 @@ func newAnalyzer() *analysis.Analyzer {
 	configFile := a.Flags.String("config", "", "fipsy.hcl `file` to read (default: fipsy.hcl at the module or workspace root)")
 	var cache configs
 	a.Run = func(pass *analysis.Pass) (any, error) {
-		if len(pass.Files) == 0 {
-			return nil, nil
-		}
-		dir := filepath.Dir(pass.Fset.File(pass.Files[0].FileStart).Name())
-		cfg, err := cache.load(dir, *configFile)
+		// Outside a module, the defaults apply, or -fipsy.config.
+		cfg, err := cache.load(packageDir(pass), *configFile)
 		if err != nil {
 			return nil, err
 		}
@@ -56,6 +55,24 @@ func newAnalyzer() *analysis.Analyzer {
 		return nil, nil
 	}
 	return a
+}
+
+// packageDir returns the directory of the package's source: the first file
+// whose position, as //line directives adjust it, is in a module, or empty.
+// For a cgo package, the files that are analyzed are generated in a build
+// directory. Some, such as _cgo_gotypes.go, are only there, and the others
+// have //line directives that point back to the source.
+func packageDir(pass *analysis.Pass) string {
+	for _, f := range pass.Files {
+		name := pass.Fset.Position(f.Package).Filename
+		if !filepath.IsAbs(name) {
+			continue
+		}
+		if dir := filepath.Dir(name); up(dir, "go.mod") != "" {
+			return dir
+		}
+	}
+	return ""
 }
 
 // configs caches the analyzer settings for each module directory, because
@@ -71,13 +88,13 @@ type result struct {
 }
 
 func (c *configs) load(dir, file string) (analyzer.Config, error) {
-	mod, root := findRoots(dir)
+	mod, work := findRoots(dir)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r, ok := c.m[mod]; ok {
 		return r.cfg, r.err
 	}
-	cfg, err := settings(mod, root, file)
+	cfg, err := settings(mod, work, file)
 	if c.m == nil {
 		c.m = map[string]result{}
 	}
@@ -85,24 +102,27 @@ func (c *configs) load(dir, file string) (analyzer.Config, error) {
 	return cfg, err
 }
 
-// findRoots returns the directories of the nearest go.mod at or above dir,
-// and of the module's root as the go command finds it: the directory of
-// go.work, or else of go.mod. GOWORK=off or a GOWORK path is honored. Both
-// are empty outside a module.
-func findRoots(dir string) (mod, root string) {
+// findRoots returns the directory of the nearest go.mod at or above dir,
+// and the go.work file the go command would use for it: GOWORK, unless
+// it's off, or else the nearest go.work at or above the module. Both are
+// empty outside a module, and work is empty outside a workspace.
+func findRoots(dir string) (mod, work string) {
+	if dir == "" {
+		return "", ""
+	}
 	if mod = up(dir, "go.mod"); mod == "" {
 		return "", ""
 	}
 	switch gowork := os.Getenv("GOWORK"); gowork {
 	case "off":
-		return mod, mod
+		return mod, ""
 	case "":
 		if w := up(mod, "go.work"); w != "" {
-			return mod, w
+			return mod, filepath.Join(w, "go.work")
 		}
-		return mod, mod
+		return mod, ""
 	default:
-		return mod, filepath.Dir(gowork)
+		return mod, gowork
 	}
 }
 
@@ -126,17 +146,19 @@ func exists(path string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
-// settings returns the analyzer's settings for the module in mod: the
-// policy from file, or else fipsy.hcl in root, and module versions from
-// mod's go.mod.
-func settings(mod, root, file string) (analyzer.Config, error) {
+// settings returns the analyzer's settings for the module in mod, in the
+// workspace work if it's set: the policy from file, or else fipsy.hcl at
+// the workspace or module root, and the build's module versions.
+func settings(mod, work, file string) (analyzer.Config, error) {
 	conf := config.Default()
 	var err error
 	switch {
 	case file != "":
 		conf, err = config.Load(file)
-	case root != "":
-		conf, err = config.LoadDir(root)
+	case work != "":
+		conf, err = config.LoadDir(filepath.Dir(work))
+	case mod != "":
+		conf, err = config.LoadDir(mod)
 	}
 	if err != nil {
 		return analyzer.Config{}, err
@@ -152,48 +174,103 @@ func settings(mod, root, file string) (analyzer.Config, error) {
 		cfg.Module = v
 	}
 	if mod != "" {
-		if cfg.Deps, err = goModDeps(mod); err != nil {
+		if cfg.Deps, err = buildDeps(mod, work); err != nil {
 			return analyzer.Config{}, err
 		}
 	}
 	return cfg, nil
 }
 
-// goModDeps returns the module versions that the go.mod in dir requires, as
-// policy.RuleFor wants them: a replacement with the same path gives its
+// buildDeps returns the module versions of the build of the module in mod,
+// as policy.RuleFor wants them: a replacement with the same path gives its
 // version, and any other replacement is "=> path version". Since Go 1.17,
 // go.mod lists every module that provides a package to the build.
-func goModDeps(dir string) (deps map[string]string, err error) {
+//
+// In the workspace work, a version is the highest that any workspace
+// module requires, which is what minimal version selection picks from
+// those lists, and go.work's replacements come before the modules'.
+func buildDeps(mod, work string) (map[string]string, error) {
+	mods := []string{mod}
+	var workReplaces []*modfile.Replace
+	if work != "" {
+		data, err := readFile(filepath.Dir(work), filepath.Base(work))
+		if err != nil {
+			return nil, err
+		}
+		wf, err := modfile.ParseWork(work, data, nil)
+		if err != nil {
+			return nil, err
+		}
+		mods = nil
+		for _, u := range wf.Use {
+			d := filepath.FromSlash(u.Path)
+			if !filepath.IsAbs(d) {
+				d = filepath.Join(filepath.Dir(work), d)
+			}
+			mods = append(mods, d)
+		}
+		workReplaces = wf.Replace
+	}
+	reqs := map[string]string{}
+	var modReplaces []*modfile.Replace
+	for _, d := range mods {
+		data, err := readFile(d, "go.mod")
+		if err != nil {
+			return nil, err
+		}
+		// Parse, not ParseLax: ParseLax ignores replace directives.
+		f, err := modfile.Parse(filepath.Join(d, "go.mod"), data, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range f.Require {
+			if v, ok := reqs[r.Mod.Path]; !ok || semver.Compare(r.Mod.Version, v) > 0 {
+				reqs[r.Mod.Path] = r.Mod.Version
+			}
+		}
+		modReplaces = append(modReplaces, f.Replace...)
+	}
+	deps := map[string]string{}
+	for path, v := range reqs {
+		r := replacement(workReplaces, path, v)
+		if r == nil {
+			r = replacement(modReplaces, path, v)
+		}
+		switch {
+		case r == nil:
+			deps[path] = v
+		case r.New.Path == path && r.New.Version != "":
+			deps[path] = r.New.Version
+		default:
+			deps[path] = strings.TrimSpace("=> " + r.New.Path + " " + r.New.Version)
+		}
+	}
+	return deps, nil
+}
+
+// replacement returns the replacement in rs for module path at version v,
+// as the go command picks it: one for exactly v, or else one for every
+// version, or nil.
+func replacement(rs []*modfile.Replace, path, v string) *modfile.Replace {
+	var wildcard *modfile.Replace
+	for _, r := range rs {
+		switch {
+		case r.Old.Path != path:
+		case r.Old.Version == v:
+			return r
+		case r.Old.Version == "":
+			wildcard = r
+		}
+	}
+	return wildcard
+}
+
+// readFile reads the file name in dir.
+func readFile(dir, name string) (data []byte, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	data, err := root.ReadFile("go.mod")
-	if err != nil {
-		return nil, err
-	}
-	// Parse, not ParseLax: ParseLax ignores replace directives.
-	f, err := modfile.Parse(filepath.Join(dir, "go.mod"), data, nil)
-	if err != nil {
-		return nil, err
-	}
-	deps = map[string]string{}
-	for _, r := range f.Require {
-		deps[r.Mod.Path] = r.Mod.Version
-	}
-	for _, r := range f.Replace {
-		if r.Old.Version != "" && deps[r.Old.Path] != r.Old.Version {
-			continue
-		}
-		if _, ok := deps[r.Old.Path]; !ok {
-			continue
-		}
-		if r.New.Path == r.Old.Path && r.New.Version != "" {
-			deps[r.Old.Path] = r.New.Version
-		} else {
-			deps[r.Old.Path] = strings.TrimSpace("=> " + r.New.Path + " " + r.New.Version)
-		}
-	}
-	return deps, nil
+	return root.ReadFile(name)
 }

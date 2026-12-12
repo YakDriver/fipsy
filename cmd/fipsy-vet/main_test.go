@@ -77,11 +77,21 @@ import (
 func TestMD5(t *testing.T) { md5.New() }
 `
 
-// run runs fipsy-vet in dir, standalone or under go vet, and returns its
-// exit code and output. Each run has its own build cache, because go vet
+// run runs fipsy-vet in dir, standalone or under go vet, with args, and
+// returns its exit code and output. Each run has its own build cache, because go vet
 // caches results by source, not by fipsy.hcl.
 func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 	t.Helper()
+
+	// Arguments that look like KEY=VALUE are environment variables.
+	var env []string
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool {
+		if k, _, ok := strings.Cut(a, "="); ok && k != "" && !strings.HasPrefix(k, "-") {
+			env = append(env, a)
+			return true
+		}
+		return false
+	})
 
 	bin, err := vetBinary()
 	if err != nil {
@@ -95,6 +105,7 @@ func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 	}
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "GOFLAGS=", "GOPROXY=off", "GOTOOLCHAIN=local", "GOWORK=off")
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	switch {
@@ -202,41 +213,86 @@ func TestVet(t *testing.T) {
 	}
 }
 
-func TestGoModDeps(t *testing.T) {
+func TestBuildDeps(t *testing.T) {
 	t.Parallel()
 
-	dir := writeModule(t, map[string]string{"go.mod": `module m
+	module := writeModule(t, map[string]string{"go.mod": `module m
 
 go 1.27.5
 
 require (
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.43.0
 	example.com/a v1.0.0
 	example.com/b v1.0.0
 	example.com/c v1.2.0
+	example.com/d v1.0.0
 )
 
 replace example.com/a => example.com/a v1.1.0
 
-replace example.com/b => ../b
+// A replacement for another module's replacement doesn't chain.
+replace example.com/b => example.com/d v2.0.0
 
-replace example.com/c v1.0.0 => example.com/c v9.9.9
+// A replacement for exactly the required version wins over a wildcard,
+// in either order.
+replace example.com/c => ../wildcard
+
+replace example.com/c v1.2.0 => example.com/c v1.3.0
+
+replace golang.org/x/crypto v0.1.0 => golang.org/x/crypto v0.59.0
 
 replace example.com/unused => ../unused
 `})
-	got, err := goModDeps(dir)
-	if err != nil {
-		t.Fatal(err)
+	workspace := writeModule(t, map[string]string{
+		"go.work": `go 1.27.5
+
+use (
+	./a
+	./b
+)
+
+replace example.com/r => ../work-r
+`,
+		"a/go.mod": "module a\n\ngo 1.27.5\n\nrequire (\n\tgolang.org/x/crypto v0.43.0\n\texample.com/r v1.0.0\n)\n\nreplace example.com/r => ../mod-r\n",
+		"b/go.mod": "module b\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
+	})
+	tests := []struct {
+		name, mod, work string
+		want            map[string]string
+	}{
+		{
+			name: "module", mod: module,
+			want: map[string]string{
+				// The replacement is for another version.
+				"golang.org/x/crypto": "v0.43.0",
+				"example.com/a":       "v1.1.0",
+				"example.com/b":       "=> example.com/d v2.0.0",
+				"example.com/c":       "v1.3.0",
+				"example.com/d":       "v1.0.0",
+			},
+		},
+		{
+			name: "workspace", mod: filepath.Join(workspace, "a"), work: filepath.Join(workspace, "go.work"),
+			want: map[string]string{
+				// The highest version any workspace module requires.
+				"golang.org/x/crypto": "v0.59.0",
+				// go.work's replacement comes first.
+				"example.com/r": "=> ../work-r",
+			},
+		},
 	}
-	want := map[string]string{
-		"golang.org/x/crypto": "v0.59.0",
-		"example.com/a":       "v1.1.0",
-		"example.com/b":       "=> ../b",
-		// The replacement is for another version.
-		"example.com/c": "v1.2.0",
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("goModDeps = %v, want %v", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := buildDeps(tt.mod, tt.work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("buildDeps = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -249,21 +305,47 @@ func TestFindRoots(t *testing.T) {
 		"other/go.work": "go 1.27.5\n",
 	})
 	m, pkg := filepath.Join(dir, "m"), filepath.Join(dir, "m", "pkg")
+	other := filepath.Join(dir, "other", "go.work")
 	tests := []struct {
 		name, gowork, dir string
-		mod, root         string
+		mod, work         string
 	}{
-		{name: "workspace", dir: pkg, mod: m, root: dir},
-		{name: "GOWORK=off", gowork: "off", dir: pkg, mod: m, root: m},
-		{name: "GOWORK path", gowork: filepath.Join(dir, "other", "go.work"), dir: pkg, mod: m, root: filepath.Join(dir, "other")},
-		{name: "no module", dir: filepath.Join(dir, "other"), mod: "", root: ""},
+		{name: "workspace", dir: pkg, mod: m, work: filepath.Join(dir, "go.work")},
+		{name: "GOWORK=off", gowork: "off", dir: pkg, mod: m},
+		{name: "GOWORK path", gowork: other, dir: pkg, mod: m, work: other},
+		{name: "no module", dir: filepath.Join(dir, "other")},
+		{name: "no directory"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GOWORK", tt.gowork)
-			mod, root := findRoots(tt.dir)
-			if mod != tt.mod || root != tt.root {
-				t.Errorf("findRoots(%s) = %s, %s; want %s, %s", tt.dir, mod, root, tt.mod, tt.root)
+			mod, work := findRoots(tt.dir)
+			if mod != tt.mod || work != tt.work {
+				t.Errorf("findRoots(%s) = %s, %s; want %s, %s", tt.dir, mod, work, tt.mod, tt.work)
+			}
+		})
+	}
+}
+
+// TestVet_cgo checks that a cgo-only package, whose analyzed files are
+// generated in a build directory, gets its module's fipsy.hcl.
+func TestVet_cgo(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler:", err)
+	}
+	for _, goVet := range []bool{false, true} {
+		t.Run(fmt.Sprintf("go vet %t", goVet), func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeModule(t, map[string]string{
+				"go.mod":    "module cgo\n\ngo 1.27.5\n",
+				"fipsy.hcl": "policy {\n  fail_on = []\n}\n",
+				"c/c.go":    "package c\n\n// int one(void) { return 1; }\nimport \"C\"\n\nimport \"crypto/md5\"\n\nfunc F() { md5.Sum(nil); _ = C.one() }\n",
+			})
+			if code, out := run(t, dir, goVet, "CGO_ENABLED=1"); code != 0 {
+				t.Errorf("exit code = %d, want 0: fail_on = [] from fipsy.hcl\n%s", code, out)
 			}
 		})
 	}
