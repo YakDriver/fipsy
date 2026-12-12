@@ -1222,3 +1222,20 @@ func TestScan_symlinkedDir(t *testing.T) {
 		t.Errorf("uses = %+v, want one in main.go\n%s", r.Uses, stderr)
 	}
 }
+
+// TestCompareUses_waived checks that a waived and an unwaived use at the
+// same reported position stay distinct, as //line directives can make them.
+func TestCompareUses_waived(t *testing.T) {
+	t.Parallel()
+
+	u := policy.Use{Rule: "md5", Function: "crypto/md5.Sum", File: "x.go", Line: 1, Column: 1}
+	w := u
+	w.Waived = &policy.Waived{Category: "non-security", Reason: "r", File: "x.go", Line: 1}
+	for _, uses := range [][]policy.Use{{w, u, w}, {u, w, u}} {
+		slices.SortFunc(uses, compareUses)
+		uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
+		if len(uses) != 2 || uses[0].Waived != nil || uses[1].Waived == nil {
+			t.Errorf("compacted uses = %+v, want the unwaived use, then the waived one", uses)
+		}
+	}
+}

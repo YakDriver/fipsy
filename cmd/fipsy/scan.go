@@ -797,7 +797,29 @@ func compareUses(a, b policy.Use) int {
 		strings.Compare(a.Function, b.Function),
 		strings.Compare(a.Argument, b.Argument),
 		strings.Compare(a.Package, b.Package),
+		compareWaived(a.Waived, b.Waived),
 	)
+}
+
+// compareWaived orders waivers, nil first. //line directives can give two
+// calls the same position, so a waived and an unwaived use stay distinct.
+func compareWaived(a, b *policy.Waived) int {
+	if a == nil || b == nil {
+		return cmp.Compare(boolInt(a != nil), boolInt(b != nil))
+	}
+	return cmp.Or(
+		strings.Compare(a.File, b.File),
+		cmp.Compare(a.Line, b.Line),
+		strings.Compare(a.Category, b.Category),
+		strings.Compare(a.Reason, b.Reason),
+	)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // sourceGoDebug returns the //go:debug directives in a package's non-test

@@ -18,8 +18,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -57,19 +59,26 @@ func newAnalyzer() *analysis.Analyzer {
 	return a
 }
 
-// packageDir returns the directory of the package's source: the first file
-// whose position, as //line directives adjust it, is in a module, or empty.
-// For a cgo package, the files that are analyzed are generated in a build
-// directory. Some, such as _cgo_gotypes.go, are only there, and the others
-// have //line directives that point back to the source.
+// packageDir returns the directory of the package's source, or empty: the
+// first file's own name that's in a module, or else the first position, as
+// //line directives adjust it, that's in one. A //line directive in an
+// ordinary file can't redirect it. For a cgo package, the files that are
+// analyzed are generated in a build directory. Some, such as
+// _cgo_gotypes.go, are only there, and the others have //line directives
+// that point back to the source.
 func packageDir(pass *analysis.Pass) string {
-	for _, f := range pass.Files {
-		name := pass.Fset.Position(f.Package).Filename
-		if !filepath.IsAbs(name) {
-			continue
-		}
-		if dir := filepath.Dir(name); up(dir, "go.mod") != "" {
-			return dir
+	for _, adjusted := range []bool{false, true} {
+		for _, f := range pass.Files {
+			name := pass.Fset.File(f.FileStart).Name()
+			if adjusted {
+				name = pass.Fset.Position(f.Package).Filename
+			}
+			if !filepath.IsAbs(name) {
+				continue
+			}
+			if dir := filepath.Dir(name); up(dir, "go.mod") != "" {
+				return dir
+			}
 		}
 	}
 	return ""
@@ -190,9 +199,16 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 // module requires, which is what minimal version selection picks from
 // those lists, and go.work's replacements come before the modules'.
 func buildDeps(mod, work string) (map[string]string, error) {
-	mods := []string{mod}
+	type module struct{ dir, file string }
+	var mods []module
 	var workReplaces []*modfile.Replace
-	if work != "" {
+	if work == "" {
+		gomod, err := moduleFile(mod)
+		if err != nil {
+			return nil, err
+		}
+		mods = []module{{mod, gomod}}
+	} else {
 		data, err := readFile(filepath.Dir(work), filepath.Base(work))
 		if err != nil {
 			return nil, err
@@ -201,27 +217,32 @@ func buildDeps(mod, work string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		mods = nil
 		for _, u := range wf.Use {
 			d := filepath.FromSlash(u.Path)
 			if !filepath.IsAbs(d) {
 				d = filepath.Join(filepath.Dir(work), d)
 			}
-			mods = append(mods, d)
+			mods = append(mods, module{d, "go.mod"})
 		}
 		workReplaces = wf.Replace
 	}
 	reqs := map[string]string{}
 	var modReplaces []*modfile.Replace
-	for _, d := range mods {
-		data, err := readFile(d, "go.mod")
+	// The main modules: the module, or the workspace's. Their source is
+	// local and has no version, whatever another module requires.
+	var mains []string
+	for _, m := range mods {
+		data, err := readFile(m.dir, m.file)
 		if err != nil {
 			return nil, err
 		}
 		// Parse, not ParseLax: ParseLax ignores replace directives.
-		f, err := modfile.Parse(filepath.Join(d, "go.mod"), data, nil)
+		f, err := modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
 		if err != nil {
 			return nil, err
+		}
+		if f.Module != nil {
+			mains = append(mains, f.Module.Mod.Path)
 		}
 		for _, r := range f.Require {
 			if v, ok := reqs[r.Mod.Path]; !ok || semver.Compare(r.Mod.Version, v) > 0 {
@@ -245,7 +266,65 @@ func buildDeps(mod, work string) (map[string]string, error) {
 			deps[path] = strings.TrimSpace("=> " + r.New.Path + " " + r.New.Version)
 		}
 	}
+	for _, path := range mains {
+		deps[path] = ""
+	}
 	return deps, nil
+}
+
+// moduleFile returns the module file that the go command reads for the
+// module in mod, outside a workspace, relative to mod: go.mod, or the file
+// that -modfile in GOFLAGS names. Only then does it run the go command,
+// which knows how GOFLAGS is quoted. A relative -modfile is relative to
+// mod, where the go command runs.
+func moduleFile(mod string) (string, error) {
+	if !strings.Contains(goFlags(), "modfile") {
+		return "go.mod", nil
+	}
+	cmd := exec.Command("go", "list", "-m", "-f", "{{.GoMod}}")
+	cmd.Dir = mod
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("finding the module file for %s: %w", mod, err)
+	}
+	file := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(file) {
+		return file, nil
+	}
+	rel, err := filepath.Rel(mod, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("module file %s is outside the module at %s", file, mod)
+	}
+	return rel, nil
+}
+
+// goFlags returns GOFLAGS from the environment, or else from the go env
+// file, without parsing it.
+func goFlags() string {
+	if v, ok := os.LookupEnv("GOFLAGS"); ok {
+		return v
+	}
+	file := os.Getenv("GOENV")
+	switch file {
+	case "off":
+		return ""
+	case "":
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		file = filepath.Join(dir, "go", "env")
+	}
+	data, err := readFile(filepath.Dir(file), filepath.Base(file))
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(data)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "GOFLAGS="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // replacement returns the replacement in rs for module path at version v,

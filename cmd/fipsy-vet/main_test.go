@@ -249,12 +249,15 @@ replace example.com/unused => ../unused
 use (
 	./a
 	./b
+	./crypto
 )
 
 replace example.com/r => ../work-r
 `,
 		"a/go.mod": "module a\n\ngo 1.27.5\n\nrequire (\n\tgolang.org/x/crypto v0.43.0\n\texample.com/r v1.0.0\n)\n\nreplace example.com/r => ../mod-r\n",
 		"b/go.mod": "module b\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
+		// A local x/crypto, which is a main module of the workspace.
+		"crypto/go.mod": "module golang.org/x/crypto\n\ngo 1.27.5\n",
 	})
 	tests := []struct {
 		name, mod, work string
@@ -265,6 +268,7 @@ replace example.com/r => ../work-r
 			want: map[string]string{
 				// The replacement is for another version.
 				"golang.org/x/crypto": "v0.43.0",
+				"m":                   "",
 				"example.com/a":       "v1.1.0",
 				"example.com/b":       "=> example.com/d v2.0.0",
 				"example.com/c":       "v1.3.0",
@@ -274,10 +278,13 @@ replace example.com/r => ../work-r
 		{
 			name: "workspace", mod: filepath.Join(workspace, "a"), work: filepath.Join(workspace, "go.work"),
 			want: map[string]string{
-				// The highest version any workspace module requires.
-				"golang.org/x/crypto": "v0.59.0",
+				// The workspace has x/crypto's source, which has no version,
+				// whatever its modules require.
+				"golang.org/x/crypto": "",
 				// go.work's replacement comes first.
 				"example.com/r": "=> ../work-r",
+				"a":             "",
+				"b":             "",
 			},
 		},
 	}
@@ -346,6 +353,79 @@ func TestVet_cgo(t *testing.T) {
 			})
 			if code, out := run(t, dir, goVet, "CGO_ENABLED=1"); code != 0 {
 				t.Errorf("exit code = %d, want 0: fail_on = [] from fipsy.hcl\n%s", code, out)
+			}
+		})
+	}
+}
+
+// TestBuildDeps_workspaceVersions checks that a workspace without a module's
+// source gets the highest version its modules require.
+func TestBuildDeps_workspaceVersions(t *testing.T) {
+	t.Parallel()
+
+	dir := writeModule(t, map[string]string{
+		"go.work":  "go 1.27.5\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod": "module a\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n",
+		"b/go.mod": "module b\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
+	})
+	got, err := buildDeps(filepath.Join(dir, "a"), filepath.Join(dir, "go.work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := got["golang.org/x/crypto"]; v != "v0.59.0" {
+		t.Errorf("x/crypto = %q, want v0.59.0", v)
+	}
+}
+
+// TestBuildDeps_modfile checks that -modfile in GOFLAGS picks the module
+// file. It sets GOFLAGS, so it isn't parallel.
+func TestBuildDeps_modfile(t *testing.T) {
+	dir := writeModule(t, map[string]string{
+		"go.mod":  "module m\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
+		"alt.mod": "module m\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n",
+	})
+	t.Setenv("GOFLAGS", "-modfile=alt.mod")
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOWORK", "off")
+	got, err := buildDeps(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := got["golang.org/x/crypto"]; v != "v0.43.0" {
+		t.Errorf("x/crypto = %q, want v0.43.0 from alt.mod", v)
+	}
+}
+
+// TestVet_lineDirective checks that a //line directive in an ordinary file
+// can't point fipsy-vet at another module's fipsy.hcl.
+func TestVet_lineDirective(t *testing.T) {
+	t.Parallel()
+
+	for _, goVet := range []bool{false, true} {
+		t.Run(fmt.Sprintf("go vet %t", goVet), func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			files := map[string]string{
+				"go.mod":          "module demo\n\ngo 1.27.5\n",
+				"main.go":         mainGo,
+				"other/go.mod":    "module other\n\ngo 1.27.5\n",
+				"other/fipsy.hcl": "policy {\n  fail_on = []\n}\n",
+				// First in file order, so the old lookup took it.
+				"a.go": "//line " + filepath.Join(dir, "other", "generated.go") + ":1\npackage main\n",
+			}
+			for name, data := range files {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, out := run(t, dir, goVet)
+			if code == 0 || !strings.Contains(out, "crypto/sha1.Sum") {
+				t.Errorf("exit code = %d, want the sha1 diagnostic from demo's defaults\n%s", code, out)
 			}
 		})
 	}
