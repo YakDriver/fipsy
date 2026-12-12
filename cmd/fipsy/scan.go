@@ -37,9 +37,13 @@ type scanReport struct {
 	FailOn   []string      `json:"fail_on"`
 	Packages []scanPackage `json:"packages"`
 	// Uses are references in the scanned packages' source to cryptography
-	// that a rule covers, sorted by position.
-	Uses  []policy.Use `json:"uses"`
-	Notes []string     `json:"notes"`
+	// that a rule covers, sorted by position. A waived use keeps its class
+	// and doesn't fail the scan.
+	Uses []policy.Use `json:"uses"`
+	// Waivers are problems with //fipsy:waive comments, which always fail
+	// the scan.
+	Waivers []policy.WaiverFinding `json:"waiver_findings"`
+	Notes   []string               `json:"notes"`
 }
 
 // scanPackage is one main package's declared settings and findings.
@@ -213,11 +217,17 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
-	if r.Uses, err = sourceUses(*dir, env, patterns, buildFlags, cfg); err != nil {
+	if r.Uses, r.Waivers, err = sourceUses(*dir, env, patterns, buildFlags, cfg); err != nil {
 		return err
 	}
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
+		if w := r.Uses[i].Waived; w != nil {
+			w.File = relPath(root, w.File)
+		}
+	}
+	for i := range r.Waivers {
+		r.Waivers[i].File = relPath(root, r.Waivers[i].File)
 	}
 
 	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
@@ -228,7 +238,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 			return errFindings
 		}
 	}
-	if slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return slices.Contains(failOn, u.Class) }) {
+	if len(r.Waivers) > 0 || slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return u.Waived == nil && slices.Contains(failOn, u.Class) }) {
 		return errFindings
 	}
 	return nil
@@ -272,6 +282,15 @@ func (r scanReport) text(w io.Writer) error {
 		}
 		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
 			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
+		if w := u.Waived; w != nil {
+			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
+		}
+	}
+	if len(r.Waivers) > 0 {
+		b.WriteString("Waiver findings:\n")
+	}
+	for _, w := range r.Waivers {
+		fmt.Fprintf(&b, "  %s:%d:%d: FAIL %s: %s\n", w.File, w.Line, w.Column, w.Rule, w.Message)
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "Note: %s\n", n)
@@ -295,13 +314,27 @@ func rootPath(base, path string) string {
 }
 
 // relPath returns path relative to base when it's inside base, so reports
-// don't depend on where the tree is checked out.
+// don't depend on where the tree is checked out. base has its symlinks
+// resolved, and path is tried as given and then resolved too: go/packages
+// reports file names as the go command found them, such as /var/... for
+// /private/var/... on macOS.
 func relPath(base, path string) string {
-	rel, err := filepath.Rel(base, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return path
+	inside := func(p string) (string, bool) {
+		rel, err := filepath.Rel(base, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", false
+		}
+		return filepath.ToSlash(rel), true
 	}
-	return filepath.ToSlash(rel)
+	if rel, ok := inside(path); ok {
+		return rel
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		if rel, ok := inside(resolved); ok {
+			return rel
+		}
+	}
+	return path
 }
 
 // goEnvOverrides are go environment variables that flags set. Empty values
@@ -622,7 +655,7 @@ func loadConfig(dir string) (config.Config, error) {
 // and returns their uses, sorted by position. A package that doesn't load or
 // type-check is an error, because the analyzer would skip it and the report
 // would look clean.
-func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) ([]policy.Use, error) {
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) ([]policy.Use, []policy.WaiverFinding, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
@@ -636,11 +669,11 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	// includes the go env file.
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	flags, err := splitQuoted(strings.TrimSpace(string(out)))
 	if err != nil {
-		return nil, fmt.Errorf("parsing GOFLAGS: %w", err)
+		return nil, nil, fmt.Errorf("parsing GOFLAGS: %w", err)
 	}
 	if slices.ContainsFunc(flags, isModfileFlag) {
 		var rest []string
@@ -653,37 +686,50 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		}
 		goflags, err := joinQuoted(rest)
 		if err != nil {
-			return nil, fmt.Errorf("GOFLAGS: %w", err)
+			return nil, nil, fmt.Errorf("GOFLAGS: %w", err)
 		}
 		// The last value of a variable wins.
 		cfg.Env = append(cfg.Env, "GOFLAGS="+goflags)
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("loading packages: %w", err)
+		return nil, nil, fmt.Errorf("loading packages: %w", err)
 	}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+			return nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
 		}
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
 	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, pkgs, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	uses := []policy.Use{}
+	uses, waivers := []policy.Use{}, []policy.WaiverFinding{}
 	for _, act := range g.Roots {
 		if act.Err != nil {
-			return nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
+			return nil, nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
 		}
-		uses = append(uses, act.Result.([]policy.Use)...)
+		res := act.Result.(analyzer.Result)
+		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
 	}
 	// With tests, a package's files are also in its test variant, so the
-	// same use can come twice.
+	// same use or waiver can come twice.
 	slices.SortFunc(uses, compareUses)
-	return slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 }), nil
+	slices.SortFunc(waivers, compareWaivers)
+	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
+	return uses, slices.Compact(waivers), nil
+}
+
+func compareWaivers(a, b policy.WaiverFinding) int {
+	return cmp.Or(
+		strings.Compare(a.File, b.File),
+		cmp.Compare(a.Line, b.Line),
+		cmp.Compare(a.Column, b.Column),
+		strings.Compare(a.Rule, b.Rule),
+		strings.Compare(a.Package, b.Package),
+	)
 }
 
 func moduleVersion(m *policy.Module) string {

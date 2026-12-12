@@ -1161,3 +1161,64 @@ func TestScan_configBelowRoot(t *testing.T) {
 		t.Errorf("findings = %+v, want a module-required fail from ../fipsy.hcl", r.Packages[0].Findings)
 	}
 }
+
+// TestScan_waivers checks that a waived use is reported as waived and
+// doesn't fail the scan, and that a waiver problem does.
+func TestScan_waivers(t *testing.T) {
+	t.Parallel()
+
+	const waived = "package main\n\nimport \"crypto/md5\"\n\nfunc main() {\n\t//fipsy:waive non-security cache key\n\tmd5.Sum(nil)\n}\n"
+	tests := []struct {
+		name, main string
+		wantCode   int
+		wantRules  []string
+	}{
+		{name: "waived", main: waived, wantCode: 0},
+		{name: "unused waiver", main: waived + "\n//fipsy:waive legacy nothing\nvar x = 1\n", wantCode: 1, wantRules: []string{"waiver-unused"}},
+		{name: "invalid waiver", main: strings.Replace(waived, "non-security", "nope", 1), wantCode: 1, wantRules: []string{"waiver-invalid"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, map[string]string{"go.mod": "module w\n\ngo 1.27.5\n", "main.go": tt.main})
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+			var rules []string
+			for _, w := range r.Waivers {
+				rules = append(rules, w.Rule)
+				if w.File != "main.go" || w.Package != "w" {
+					t.Errorf("waiver finding %+v: file or package", w)
+				}
+			}
+			if code != tt.wantCode || !slices.Equal(rules, tt.wantRules) || len(r.Uses) != 1 {
+				t.Fatalf("exit code %d, waiver findings %q, uses %d; want %d, %q, 1\n%s", code, rules, len(r.Uses), tt.wantCode, tt.wantRules, stderr)
+			}
+			w := r.Uses[0].Waived
+			if wantWaived := tt.name != "invalid waiver"; (w != nil) != wantWaived {
+				t.Fatalf("use waived = %+v, want waived %t", w, wantWaived)
+			}
+			if w != nil && *w != (policy.Waived{Category: "non-security", Reason: "cache key", File: "main.go", Line: 6}) {
+				t.Errorf("waived = %+v", *w)
+			}
+		})
+	}
+}
+
+// TestScan_symlinkedDir checks that use paths are relative when the scanned
+// directory's path goes through a symlink.
+func TestScan_symlinkedDir(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module s\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", link, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if len(r.Uses) != 1 || r.Uses[0].File != "main.go" {
+		t.Errorf("uses = %+v, want one in main.go\n%s", r.Uses, stderr)
+	}
+}

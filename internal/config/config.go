@@ -58,9 +58,6 @@ type Policy struct {
 	IncludeTests bool
 }
 
-// Waiver categories (docs/design/initial.md, Waivers).
-var Categories = []string{"non-security", "protocol", "legacy", "accepted-risk"}
-
 // Waiver records a decision about uses. Matching it to uses is later work;
 // Load only checks it.
 type Waiver struct {
@@ -358,8 +355,8 @@ func decodeWaiver(b *hcl.Block) (Waiver, hcl.Diagnostics) {
 		case "category":
 			d := decode(a, &w.Category)
 			diags = append(diags, d...)
-			if !d.HasErrors() && !slices.Contains(Categories, w.Category) {
-				diags = append(diags, invalid(a, "%q isn't a waiver category: use %s.", w.Category, strings.Join(Categories, ", "))...)
+			if !d.HasErrors() && !slices.Contains(policy.WaiverCategories, w.Category) {
+				diags = append(diags, invalid(a, "%q isn't a waiver category: use %s.", w.Category, strings.Join(policy.WaiverCategories, ", "))...)
 			}
 		case "reason":
 			d := decode(a, &w.Reason)
