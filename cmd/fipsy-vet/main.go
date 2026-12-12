@@ -178,8 +178,14 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		Module:       conf.Policy.Module,
 	}
 	// The target's GOFIPS140, such as v1.26.0 or v1.26.0-cd900eea, names
-	// the module when the policy doesn't.
-	if v, _, _ := strings.Cut(conf.Target.GOFIPS140, "-"); cfg.Module == "" && policy.KnownModule(v) {
+	// the module the build uses. policy.module is a requirement on it, as in
+	// fipsy scan, so it names the module only when the target doesn't, and
+	// the two can't disagree: rules would be checked against a module the
+	// build doesn't use.
+	if v, _, _ := strings.Cut(conf.Target.GOFIPS140, "-"); policy.KnownModule(v) {
+		if cfg.Module != "" && cfg.Module != v {
+			return analyzer.Config{}, fmt.Errorf("%s: target.gofips140 %q selects module %s, but policy.module requires %s", conf.File, conf.Target.GOFIPS140, v, cfg.Module)
+		}
 		cfg.Module = v
 	}
 	if mod != "" {

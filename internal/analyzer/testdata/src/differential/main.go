@@ -305,17 +305,28 @@ func mldsaSign() error {
 	return err
 }
 
-// mldsaVerify verifies with a public key from its encoding, as a verifier
-// that only has the encoding would.
+// mldsaVerify verifies a valid signature against a public key decoded
+// from its encoding, as a verifier that has only the encoding would. With
+// module v1.0.0 there's no key to make, so Verify gets a nil key, which its
+// stub ignores, and the result is Verify's own.
 func mldsaVerify() error {
-	pk, err := mldsa.NewPublicKey(mldsa.MLDSA44(), make([]byte, mldsa.MLDSA44().PublicKeySize()))
-	if err != nil {
-		return err
+	p := mldsa.MLDSA44()
+	msg := []byte("message")
+	var pk *mldsa.PublicKey
+	var sig []byte
+	if fips140.Version() != "v1.0.0" {
+		sk, err := mldsa.NewPrivateKey(p, make([]byte, mldsa.PrivateKeySize))
+		if err != nil {
+			return err
+		}
+		if sig, err = sk.SignDeterministic(msg, nil); err != nil {
+			return err
+		}
+		if pk, err = mldsa.NewPublicKey(p, sk.PublicKey().Bytes()); err != nil {
+			return err
+		}
 	}
-	if err := mldsa.Verify(pk, []byte("message"), make([]byte, mldsa.MLDSA44().SignatureSize()), nil); err == nil {
-		return errors.New("a zero signature verified")
-	}
-	return nil
+	return mldsa.Verify(pk, msg, sig, nil)
 }
 
 func randPrime() error {

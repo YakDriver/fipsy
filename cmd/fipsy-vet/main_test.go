@@ -120,6 +120,9 @@ func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 
 // TestVet runs fipsy-vet standalone and under go vet. Standalone, it exits
 // 3 for diagnostics, as multichecker does. go vet exits 1.
+// mldsaGo calls ML-DSA, which only module v1.26.0 has.
+const mldsaGo = "package main\n\nimport \"crypto/mldsa\"\n\nfunc main() { mldsa.GenerateKey(mldsa.MLDSA65()) }\n"
+
 func TestVet(t *testing.T) {
 	t.Parallel()
 
@@ -159,6 +162,38 @@ func TestVet(t *testing.T) {
 			name:  "-fipsy.config",
 			files: map[string]string{"other.hcl": "policy {\n  fail_on = []\n}\n"},
 			args:  []string{"-fipsy.config=other.hcl"},
+		},
+		{
+			name: "ML-DSA with target module v1.0.0",
+			files: map[string]string{
+				"fipsy.hcl": "target {\n  gofips140 = \"v1.0.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			want:   []string{"main.go:5:21: crypto/mldsa.GenerateKey (not-allowed)"},
+			failed: true,
+		},
+		{
+			name: "ML-DSA with policy module v1.26.0",
+			files: map[string]string{
+				"fipsy.hcl": "policy {\n  module = \"v1.26.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			notWant: []string{"mldsa"},
+		},
+		{
+			name:   "ML-DSA with no module",
+			files:  map[string]string{"main.go": mldsaGo},
+			want:   []string{"main.go:5:21: crypto/mldsa.GenerateKey (unknown)"},
+			failed: true,
+		},
+		{
+			name: "target and policy modules disagree",
+			files: map[string]string{
+				"fipsy.hcl": "target {\n  gofips140 = \"v1.0.0-c2097c7c\"\n}\n\npolicy {\n  module = \"v1.26.0\"\n}\n",
+				"main.go":   mldsaGo,
+			},
+			want:    []string{`target.gofips140 "v1.0.0-c2097c7c" selects module v1.0.0, but policy.module requires v1.26.0`},
+			errored: true,
 		},
 		{
 			name:    "invalid fipsy.hcl",

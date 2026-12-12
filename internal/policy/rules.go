@@ -268,7 +268,7 @@ var rules = []Rule{
 	outside("circl", "github.com/cloudflare/circl/", "Part of a third-party cryptography module: outside the module", cert5581),
 	{
 		ID: "mldsa-module-unknown", Class: ClassUnknown, Modules: allModules,
-		Reason: "ML-DSA is approved from module v1.26.0, and with v1.0.0 or v1.0.1 crypto/mldsa always returns an error. fipsy doesn't know the target's module: set GOFIPS140, or module in fipsy.hcl.",
+		Reason: "ML-DSA is approved from module v1.26.0, and with v1.0.0 or v1.0.1 crypto/mldsa always returns an error. fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl.",
 		Source: mldsaStub,
 	},
 	{
@@ -643,7 +643,7 @@ var importNotes = []struct {
 }{
 	{
 		pkgs: []string{"crypto/mlkem", "crypto/hpke"},
-		note: "ML-KEM, directly or in HPKE: Security Policy 5581 (v1.26.0) §2.7 requires the application to choose a parameter set strong enough for its use (SP 800-227 RM2), confirm that the other party owns an ML-KEM encapsulation key it receives (RM3), use an ephemeral key pair for one key establishment only (RS6), and protect the channel's integrity (RM5). fipsy doesn't check these.",
+		note: "ML-KEM, directly or in HPKE: Security Policy 5581 (v1.26.0) §2.7 requires the application to choose a parameter set strong enough for its use (SP 800-227 RM2), confirm that the other party owns a static ML-KEM encapsulation key obtained from it (RM3), use an ephemeral key pair for one key establishment only and destroy it after use (RS6), and protect the channel's integrity (RM5). fipsy doesn't check these.",
 	},
 	{
 		pkgs: []string{"crypto/mldsa"},
