@@ -192,7 +192,7 @@ func staticUses(t *testing.T, cases map[string][2]int, module string, customRand
 		t.Fatalf("analyzing the program: %+v", results)
 	}
 	uses := map[string][]policy.Use{}
-	for _, u := range results[0].Result.([]policy.Use) {
+	for _, u := range results[0].Result.(analyzer.Result).Uses {
 		name := ""
 		for n, r := range cases {
 			if r[0] <= u.Line && u.Line <= r[1] {

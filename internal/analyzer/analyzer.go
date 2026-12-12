@@ -37,25 +37,42 @@ type Config struct {
 	// use a caller's random io.Reader instead of ignoring it. A package
 	// that isn't in the map may be in either kind of program.
 	CustomRand map[string]bool
+	// FailOn lists the classes of use that get a diagnostic. nil means
+	// policy.DefaultFailOn. Every use is in the result either way.
+	FailOn []string
 }
 
-// New returns an analyzer whose result is the package's uses, a
-// []policy.Use, in source order. It also reports each use as a diagnostic
-// with the rule ID as its category.
+// Result is what the analyzer finds in a package, in source order.
+type Result struct {
+	Uses []policy.Use
+	// Waivers are problems with //fipsy:waive comments.
+	Waivers []policy.WaiverFinding
+}
+
+// Doc describes the analyzer.
+const Doc = "report uses of cryptography outside the Go Cryptographic Module, and module algorithms used in ways the Security Policy doesn't allow"
+
+// New returns an analyzer whose result is a Result. It reports each unwaived
+// use whose class is in cfg.FailOn, and each waiver problem, as a
+// diagnostic with the rule ID as its category.
 func New(cfg Config) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:       "fipsy",
-		Doc:        "report uses of cryptography outside the Go Cryptographic Module, and module algorithms used in ways the Security Policy doesn't allow",
+		Doc:        Doc,
 		URL:        "https://github.com/YakDriver/fipsy",
-		ResultType: reflect.TypeFor[[]policy.Use](),
+		ResultType: reflect.TypeFor[Result](),
 		Run: func(pass *analysis.Pass) (any, error) {
-			return run(pass, cfg), nil
+			return Run(pass, cfg), nil
 		},
 	}
 }
 
-func run(pass *analysis.Pass, cfg Config) []policy.Use {
+// Run analyzes the package in pass with cfg and reports diagnostics, as the
+// analyzer from New does. It's for an analyzer that works out cfg for each
+// package, such as from the package's fipsy.hcl.
+func Run(pass *analysis.Pass, cfg Config) Result {
 	var uses []policy.Use
+	var diags []analysis.Diagnostic
 	add := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule) {
 		if !r.Covers(cfg.Module) {
 			return
@@ -78,7 +95,7 @@ func run(pass *analysis.Pass, cfg Config) []policy.Use {
 		if section != "" {
 			msg += " See " + section + "."
 		}
-		pass.Report(analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: url})
+		diags = append(diags, analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: url})
 	}
 
 	// The file's own name: a //line directive can name any file, so the
@@ -117,7 +134,121 @@ func run(pass *analysis.Pass, cfg Config) []policy.Use {
 			}
 		}
 	}
-	return uses
+
+	waivers := applyWaivers(pass, files, uses, diags)
+	failOn := cfg.FailOn
+	if failOn == nil {
+		failOn = policy.DefaultFailOn
+	}
+	for i, u := range uses {
+		if u.Waived == nil && slices.Contains(failOn, u.Class) {
+			pass.Report(diags[i])
+		}
+	}
+	r := Result{Uses: uses}
+	for _, w := range waivers {
+		pass.Report(analysis.Diagnostic{Pos: w.pos, Category: w.Rule, Message: w.Message, URL: waiverDoc})
+		r.Waivers = append(r.Waivers, w.WaiverFinding)
+	}
+	return r
+}
+
+const (
+	waiverDoc      = "https://github.com/YakDriver/fipsy/blob/main/docs/design/initial.md#waivers"
+	waiveDirective = "//fipsy:waive"
+)
+
+type waiverFinding struct {
+	policy.WaiverFinding
+	pos token.Pos
+}
+
+// applyWaivers marks the uses that //fipsy:waive comments in files waive,
+// and returns the problems with those comments, in source order. A comment
+// on its own line waives the uses on the next line, and one after code
+// waives the uses on its line. diags holds each use's position. Lines are
+// compared without //line adjustments, so a directive can't move a waiver
+// onto another line.
+func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, diags []analysis.Diagnostic) []waiverFinding {
+	type line struct {
+		file string
+		n    int
+	}
+	at := map[line][]int{}
+	for i, d := range diags {
+		p := pass.Fset.PositionFor(d.Pos, false)
+		at[line{p.Filename, p.Line}] = append(at[line{p.Filename, p.Line}], i)
+	}
+	var out []waiverFinding
+	problem := func(c *ast.Comment, rule, msg string) {
+		p := pass.Fset.Position(c.Pos())
+		out = append(out, waiverFinding{
+			Rule: rule, Message: msg, Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
+			pos: c.Pos(),
+		})
+	}
+	for _, f := range files {
+		for _, cg := range f.Comments {
+			for _, c := range cg.List {
+				category, reason, ok, invalid := parseWaiver(c.Text)
+				if !ok {
+					continue
+				}
+				if invalid != "" {
+					problem(c, policy.RuleWaiverInvalid, invalid)
+					continue
+				}
+				p := pass.Fset.PositionFor(c.Pos(), false)
+				target := line{p.Filename, p.Line}
+				if ownLine(pass, c) {
+					target.n++
+				}
+				matched := at[target]
+				if len(matched) == 0 {
+					problem(c, policy.RuleWaiverUnused, "The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line.")
+					continue
+				}
+				wp := pass.Fset.Position(c.Pos())
+				for _, i := range matched {
+					uses[i].Waived = &policy.Waived{Category: category, Reason: reason, File: wp.Filename, Line: wp.Line}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// parseWaiver parses comment text as //fipsy:waive <category> <reason>. ok
+// is false for any other comment. invalid says what's wrong with a waiver
+// fipsy can't use.
+func parseWaiver(text string) (category, reason string, ok bool, invalid string) {
+	rest, ok := strings.CutPrefix(text, waiveDirective)
+	if !ok || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return "", "", false, ""
+	}
+	rest = strings.TrimSpace(rest)
+	category, reason = rest, ""
+	if i := strings.IndexAny(rest, " \t"); i >= 0 {
+		category, reason = rest[:i], strings.TrimSpace(rest[i:])
+	}
+	switch {
+	case category == "" || reason == "":
+		return category, reason, true, "A waiver needs a category and a reason: //fipsy:waive <category> <reason>."
+	case !slices.Contains(policy.WaiverCategories, category):
+		return category, reason, true, fmt.Sprintf("%q isn't a waiver category: use %s.", category, strings.Join(policy.WaiverCategories, ", "))
+	}
+	return category, reason, true, ""
+}
+
+// ownLine reports whether comment c is the first thing on its line.
+func ownLine(pass *analysis.Pass, c *ast.Comment) bool {
+	tf := pass.Fset.File(c.Pos())
+	src, err := pass.ReadFile(tf.Name())
+	if err != nil {
+		return false
+	}
+	start := tf.Offset(tf.LineStart(tf.PositionFor(c.Pos(), false).Line))
+	return strings.TrimSpace(string(src[start:tf.Offset(c.Pos())])) == ""
 }
 
 const hashNew = "(crypto.Hash).New"

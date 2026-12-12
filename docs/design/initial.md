@@ -128,6 +128,8 @@ sum := md5.Sum(body) //fipsy:waive non-security Content-MD5 header required by t
 ```
 
 - Categories: `non-security` (checksum, cache key, identifier), `protocol` (an RFC requires the algorithm and it protects nothing, such as the WebSocket handshake), `legacy` (decrypting or verifying existing data), and `accepted-risk`.
+- An inline waiver after code applies to the uses on its line. One on its own line applies to the uses on the next line.
+- `fipsy-vet` gives a waived use no diagnostic, so `go vet` can pass. `fipsy scan` reports it as waived, and it doesn't fail the scan.
 - A waiver can match a package, a function, or a call site. It can't turn a finding into `approved`. Waived findings keep their class and are reported as waived.
 - Calls to `fips140.WithoutEnforcement` are waivers written in code. Each needs a matching waiver, or it's a finding.
 - Waivers that match nothing, or have expired, are findings.

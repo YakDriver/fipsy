@@ -55,6 +55,38 @@ type Use struct {
 	Message  string   `json:"message"`
 	Source   string   `json:"source"`
 	Evidence []string `json:"evidence"`
+	// Waived is the waiver that matched the use, or nil.
+	Waived *Waived `json:"waived,omitempty"`
+}
+
+// Waived records the waiver that matched a use. A waived use keeps its
+// class (docs/design/initial.md, Waivers).
+type Waived struct {
+	Category string `json:"category"`
+	Reason   string `json:"reason"`
+	// File and Line locate the waiver.
+	File string `json:"file"`
+	Line int    `json:"line"`
+}
+
+// WaiverCategories are the categories a waiver can give.
+var WaiverCategories = []string{"non-security", "protocol", "legacy", "accepted-risk"}
+
+// Rules for problems with inline waivers.
+const (
+	RuleWaiverInvalid = "waiver-invalid"
+	RuleWaiverUnused  = "waiver-unused"
+)
+
+// WaiverFinding is a problem with an inline waiver: one that can't be read,
+// or one that matches no use. It always fails a scan.
+type WaiverFinding struct {
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+	Package string `json:"package"`
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Column  int    `json:"column"`
 }
 
 // Rule classifies uses of the functions in a package.

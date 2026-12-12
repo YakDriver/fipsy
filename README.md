@@ -1,0 +1,76 @@
+# fipsy
+
+fipsy gathers evidence about how a Go program uses cryptography and compares it with a FIPS 140-3 policy: the Go Cryptographic Module's validated versions and the rules in their Security Policies. It reports uses outside the module, module algorithms used in ways the Security Policy doesn't allow, and uses it can't decide. It never certifies or validates anything: modules are validated, and only a program's owner can claim the program uses one correctly. See [the design](docs/design/initial.md).
+
+## Commands
+
+| Command | What it checks |
+|---|---|
+| `fipsy scan [packages]` | Build settings, and uses in the packages' source. |
+| `fipsy binary <file>` | A built program's build settings, and the cryptography linked into it. |
+| `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for CI and editors. |
+
+`fipsy scan` and `fipsy binary` print JSON by default, or text with `--format text`. They exit 0 when clean, 1 for findings, and 2 on error.
+
+```sh
+go install github.com/YakDriver/fipsy/cmd/fipsy@latest
+go install github.com/YakDriver/fipsy/cmd/fipsy-vet@latest
+```
+
+## Configuration
+
+`fipsy.hcl`, in the directory of `go.work` or else `go.mod`, sets the target build, the policy, and waivers. Every setting has a default, so no file is needed. Flags such as `--fail-on` and `--include-tests` override it.
+
+```hcl
+target {
+  gofips140 = "v1.26.0"
+}
+
+policy {
+  fail_on       = ["not-allowed", "outside-module", "unknown"]
+  include_tests = false
+}
+```
+
+## Waivers
+
+A waiver records a decision about a use. It doesn't change the use's class, but a waived use doesn't fail `fipsy scan` and gets no `fipsy-vet` diagnostic. `fipsy scan` reports it as waived, with the category and reason.
+
+```go
+sum := md5.Sum(body) //fipsy:waive non-security Content-MD5 header that the API requires
+
+//fipsy:waive protocol RFC 6455 WebSocket handshake
+h := sha1.Sum(key)
+```
+
+- A waiver after code applies to its line. A waiver on its own line applies to the next line.
+- The category is `non-security`, `protocol`, `legacy`, or `accepted-risk`, and a reason is required.
+- A waiver with another category, with no reason, or that matches no use is a finding.
+
+## fipsy-vet in CI
+
+`fipsy-vet` runs the same source rules as `fipsy scan`, one package at a time. It's faster, and it works in editors and in `go vet`. `fipsy scan` stays the full check: it knows the program's build settings and which packages each program links.
+
+```sh
+fipsy-vet ./...                                # exits 3 for diagnostics
+go vet -vettool="$(command -v fipsy-vet)" ./... # exits 1 for diagnostics
+```
+
+- `fipsy-vet` reads `fipsy.hcl`, or the file that `-fipsy.config` names, for `fail_on`, `include_tests`, and `module`. Only uses whose class is in `fail_on` get a diagnostic.
+- Module versions come from the nearest `go.mod`, which decides, for example, whether a `golang.org/x/crypto` function forwards to the standard library.
+- A random source other than `crypto/rand.Reader` is `unknown`, because `cryptocustomrand` is set per program. `fipsy scan` resolves it.
+- `go vet` caches results by source and tool, not by `fipsy.hcl`. After changing `fipsy.hcl`, run `go clean -cache`, or use the standalone form.
+
+A GitHub Actions job:
+
+```yaml
+fips:
+  runs-on: ubuntu-latest
+  steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+    - run: go install github.com/YakDriver/fipsy/cmd/fipsy-vet@latest
+    - run: fipsy-vet ./...
+```

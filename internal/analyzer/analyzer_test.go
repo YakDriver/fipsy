@@ -51,7 +51,7 @@ func TestAnalyzer_result(t *testing.T) {
 	t.Parallel()
 
 	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}), "hashes")
-	uses := results[0].Result.([]policy.Use)
+	uses := results[0].Result.(analyzer.Result).Uses
 	if len(uses) == 0 {
 		t.Fatal("no uses")
 	}

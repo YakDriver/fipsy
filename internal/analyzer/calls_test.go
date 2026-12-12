@@ -1,7 +1,9 @@
 package analyzer_test
 
 import (
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +26,7 @@ var callFixtures = []struct {
 	{name: "RSA, ECDSA, Ed25519, and ECDH", pkg: "pubkey", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkey": false}}},
 	{name: "random sources with cryptocustomrand=1", pkg: "pubkeyrand", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkeyrand": true}}},
 	{name: "random sources in no scanned program", pkg: "randunknown"},
+	{name: "inline waivers", pkg: "waivers"},
 	{
 		name: "SHA-3 with an old x/crypto/sha3 in the build", pkg: "pubkeysha3",
 		cfg: analyzer.Config{
@@ -66,5 +69,70 @@ func TestAnalyzer_diagnosticURLs(t *testing.T) {
 	}
 	if sections == 0 {
 		t.Error("no diagnostic names its Security Policy section")
+	}
+}
+
+// TestAnalyzer_waivedUses checks that waived uses stay in the result, with
+// their waiver, and that waiver problems are in it too.
+func TestAnalyzer_waivedUses(t *testing.T) {
+	t.Parallel()
+
+	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{}), "waivers")
+	res := results[0].Result.(analyzer.Result)
+	var waived []string
+	for _, u := range res.Uses {
+		if w := u.Waived; w != nil {
+			waived = append(waived, fmt.Sprintf("%s %s:%d", u.Function, w.Category, w.Line))
+		}
+	}
+	want := []string{
+		"crypto/md5.Sum non-security:14",
+		"crypto/sha1.Sum protocol:15",
+		"crypto/sha1.New legacy:18",
+		"crypto/md5.New accepted-risk:19",
+		"crypto/md5.Sum non-security:25",
+	}
+	if !slices.Equal(waived, want) {
+		t.Errorf("waived uses = %q, want %q", waived, want)
+	}
+	var rules []string
+	for _, w := range res.Waivers {
+		rules = append(rules, w.Rule)
+	}
+	if want := []string{"waiver-invalid", "waiver-unused", "waiver-unused"}; !slices.Equal(rules, want) {
+		t.Errorf("waiver findings = %q, want %q", rules, want)
+	}
+}
+
+// TestAnalyzer_failOn checks that only classes in FailOn get diagnostics,
+// and that the result keeps every use.
+func TestAnalyzer_failOn(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		failOn []string
+		want   []string
+	}{
+		{failOn: nil, want: []string{"not-allowed", "outside-module", "unknown"}},
+		{failOn: []string{"unknown"}, want: []string{"unknown"}},
+		{failOn: []string{}, want: nil},
+	}
+	for _, tt := range tests {
+		cfg := analyzer.Config{Module: "v1.26.0", FailOn: tt.failOn}
+		results := analysistest.Run(silent{}, analysistest.TestData(), analyzer.New(cfg), "kdfs")
+		classes := map[string]string{}
+		for _, u := range results[0].Result.(analyzer.Result).Uses {
+			classes[u.Rule] = u.Class
+		}
+		var got []string
+		for _, d := range results[0].Diagnostics {
+			if c := classes[d.Category]; !slices.Contains(got, c) {
+				got = append(got, c)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) || len(classes) == 0 {
+			t.Errorf("FailOn %q: diagnostics for %q, want %q (%d rules in the result)", tt.failOn, got, tt.want, len(classes))
+		}
 	}
 }
