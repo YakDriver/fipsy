@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +12,9 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strings"
+
+	"github.com/YakDriver/fipsy/internal/policy"
 )
 
 const usage = `fipsy gathers evidence about how a Go program uses cryptography and compares
@@ -156,9 +160,68 @@ func emit(w io.Writer, f format, v any, text func(io.Writer) error) error {
 	return enc.Encode(v)
 }
 
-type versionInfo struct {
+// fipsyInfo identifies the fipsy that produced a report, so a saved report
+// can be traced and rerun. Everything comes from the binary's build info.
+type fipsyInfo struct {
+	// Version is the main module's version: a release such as v1.2.3 from
+	// go install, a pseudo-version from go build in a checkout, or (devel).
 	Version string `json:"version"`
-	Go      string `json:"go"`
+	// Go is the Go version fipsy was built with.
+	Go string `json:"go"`
+	// PolicyChecked is when fipsy's module and rule data were last compared
+	// with their sources.
+	PolicyChecked string `json:"policy_checked"`
+	// Revision, Time, and Modified are the commit fipsy was built from, its
+	// time, and whether the tree had uncommitted changes. The go command
+	// records them when it builds in a checkout with VCS stamping on.
+	Revision string `json:"vcs_revision,omitempty"`
+	Time     string `json:"vcs_time,omitempty"`
+	Modified *bool  `json:"vcs_modified,omitempty"`
+}
+
+// thisFipsy describes the running fipsy.
+func thisFipsy() fipsyInfo {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		info = nil
+	}
+	return fipsyFrom(info)
+}
+
+// fipsyFrom describes the fipsy that info, which may be nil, belongs to.
+func fipsyFrom(info *debug.BuildInfo) fipsyInfo {
+	f := fipsyInfo{Version: "(devel)", Go: runtime.Version(), PolicyChecked: policy.LastChecked}
+	if info == nil {
+		return f
+	}
+	f.Version = cmp.Or(info.Main.Version, f.Version)
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			f.Revision = s.Value
+		case "vcs.time":
+			f.Time = s.Value
+		case "vcs.modified":
+			f.Modified = new(s.Value == "true")
+		}
+	}
+	return f
+}
+
+// String is the one-line form that starts each text report.
+func (f fipsyInfo) String() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "fipsy %s %s, policy data checked %s", f.Version, f.Go, f.PolicyChecked)
+	if f.Revision != "" {
+		fmt.Fprintf(&b, ", revision %s", f.Revision)
+		if f.Time != "" {
+			fmt.Fprintf(&b, " at %s", f.Time)
+		}
+		if f.Modified != nil && *f.Modified {
+			b.WriteString(", modified")
+		}
+	}
+	return b.String()
 }
 
 func cmdVersion(args []string, stdout, stderr io.Writer) error {
@@ -171,12 +234,9 @@ func cmdVersion(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%w: version takes no arguments", errUsage)
 	}
 
-	v := versionInfo{Version: "(devel)", Go: runtime.Version()}
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		v.Version = info.Main.Version
-	}
+	v := thisFipsy()
 	return emit(stdout, *f, v, func(w io.Writer) error {
-		_, err := fmt.Fprintf(w, "fipsy %s %s\n", v.Version, v.Go)
+		_, err := fmt.Fprintln(w, v)
 		return err
 	})
 }
