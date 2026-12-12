@@ -435,18 +435,21 @@ func (k *checker) hpkeDirection(c inspector.Cursor) string {
 	if d, ok := k.hpkeSink(c); ok {
 		return d
 	}
+	if isIDCall(c) {
+		return "decrypt" // Only its ID is used.
+	}
 	var lhs ast.Expr
 	switch p := c.Parent().Node().(type) {
 	case *ast.ExprStmt:
 		return "decrypt" // The AEAD is never used.
 	case *ast.AssignStmt:
-		if len(p.Rhs) == 1 && p.Rhs[0] == c.Node() {
-			lhs = p.Lhs[0]
-		}
+		lhs = boundTo(p.Lhs, p.Rhs, c.Node())
 	case *ast.ValueSpec:
-		if len(p.Values) == 1 && p.Values[0] == c.Node() {
-			lhs = p.Names[0]
+		var names []ast.Expr
+		for _, n := range p.Names {
+			names = append(names, n)
 		}
+		lhs = boundTo(names, p.Values, c.Node())
 	}
 	id, ok := lhs.(*ast.Ident)
 	if ok && id.Name == "_" {
@@ -471,6 +474,23 @@ func (k *checker) hpkeDirection(c inspector.Cursor) string {
 		}
 	}
 	return direction
+}
+
+// boundTo returns the name in lhs that value v, one of rhs, is assigned
+// to: the name at v's index when each name has a value, or the first name
+// when v is the only value, which for a call returning several is its
+// first result. It returns nil when v isn't in rhs.
+func boundTo(lhs, rhs []ast.Expr, v ast.Node) ast.Expr {
+	i := slices.IndexFunc(rhs, func(e ast.Expr) bool { return e == v })
+	switch {
+	case i < 0 || len(lhs) == 0:
+		return nil
+	case len(lhs) == len(rhs):
+		return lhs[i]
+	case len(rhs) == 1:
+		return lhs[0]
+	}
+	return nil
 }
 
 // isIDCall reports whether the identifier at c is the receiver of an ID

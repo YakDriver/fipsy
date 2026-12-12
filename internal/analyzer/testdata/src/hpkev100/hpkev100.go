@@ -50,6 +50,23 @@ func discard(k hpke.PrivateKey, ct []byte) ([]byte, error) {
 	return hpke.Open(k, kdf, aead, nil, ct)
 }
 
+// idOnly uses only the AEAD's ID.
+func idOnly() uint16 {
+	return hpke.AES128GCM().ID()
+}
+
+// parallel and parallelVar only decrypt, with the AEAD in a parallel
+// assignment.
+func parallel(k hpke.PrivateKey, ct []byte) ([]byte, error) {
+	n, aead := 0, hpke.AES128GCM()
+	return hpke.Open(k, kdf, aead, nil, ct[n:])
+}
+
+func parallelVar(k hpke.PrivateKey, ct []byte) ([]byte, error) {
+	var n, aead = 0, hpke.AES256GCM()
+	return hpke.Open(k, kdf, aead, nil, ct[n:])
+}
+
 // both decrypts and encrypts.
 func both(k hpke.PrivateKey, ct []byte) ([]byte, error) {
 	aead := hpke.AES128GCM() // want `crypto/hpke.AES128GCM \(not-allowed\): With module v1.0.0`
