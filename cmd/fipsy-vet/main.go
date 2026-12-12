@@ -1,0 +1,355 @@
+// Command fipsy-vet is fipsy's first-party analyzer: it reports uses of
+// cryptography outside the Go Cryptographic Module, and module algorithms
+// used in ways the Security Policy doesn't allow, in a package's own source.
+// It runs standalone, as fipsy-vet ./..., or under go vet, as
+// go vet -vettool=$(command -v fipsy-vet) ./....
+//
+// It reads fipsy.hcl from the module or workspace root, or the file that
+// -fipsy.config names, for the policy's fail_on, include_tests, and module.
+// Only uses whose class is in fail_on get a diagnostic. A use that a
+// //fipsy:waive comment waives gets none. fipsy scan reports it as waived.
+//
+// fipsy-vet sees one package at a time, so it doesn't know the program it's
+// in. Module versions come from the nearest go.mod, or from the workspace's
+// go.work and its modules' go.mod files. A random source other
+// than crypto/rand.Reader is unknown, because cryptocustomrand is per
+// program. fipsy scan has the full view.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/YakDriver/fipsy/internal/analyzer"
+	"github.com/YakDriver/fipsy/internal/config"
+	"github.com/YakDriver/fipsy/internal/policy"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/multichecker"
+)
+
+func main() {
+	multichecker.Main(newAnalyzer())
+}
+
+func newAnalyzer() *analysis.Analyzer {
+	a := &analysis.Analyzer{
+		Name: "fipsy",
+		Doc:  analyzer.Doc,
+		URL:  "https://github.com/YakDriver/fipsy",
+	}
+	configFile := a.Flags.String("config", "", "fipsy.hcl `file` to read (default: fipsy.hcl at the module or workspace root)")
+	var cache configs
+	a.Run = func(pass *analysis.Pass) (any, error) {
+		// Outside a module, the defaults apply, or -fipsy.config.
+		cfg, err := cache.load(packageDir(pass), *configFile)
+		if err != nil {
+			return nil, err
+		}
+		analyzer.Run(pass, cfg)
+		return nil, nil
+	}
+	return a
+}
+
+// packageDir returns the directory of the package's source, or empty: the
+// first file's own name that's in a module, or else the first position, as
+// //line directives adjust it, that's in one. A //line directive in an
+// ordinary file can't redirect it. For a cgo package, the files that are
+// analyzed are generated in a build directory. Some, such as
+// _cgo_gotypes.go, are only there, and the others have //line directives
+// that point back to the source.
+func packageDir(pass *analysis.Pass) string {
+	for _, adjusted := range []bool{false, true} {
+		for _, f := range pass.Files {
+			name := pass.Fset.File(f.FileStart).Name()
+			if adjusted {
+				name = pass.Fset.Position(f.Package).Filename
+			}
+			if !filepath.IsAbs(name) {
+				continue
+			}
+			if dir := filepath.Dir(name); up(dir, "go.mod") != "" {
+				return dir
+			}
+		}
+	}
+	return ""
+}
+
+// configs caches the analyzer settings for each module directory, because
+// a standalone run analyzes many packages, concurrently.
+type configs struct {
+	mu sync.Mutex
+	m  map[string]result
+}
+
+type result struct {
+	cfg analyzer.Config
+	err error
+}
+
+func (c *configs) load(dir, file string) (analyzer.Config, error) {
+	mod, work := findRoots(dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r, ok := c.m[mod]; ok {
+		return r.cfg, r.err
+	}
+	cfg, err := settings(mod, work, file)
+	if c.m == nil {
+		c.m = map[string]result{}
+	}
+	c.m[mod] = result{cfg, err}
+	return cfg, err
+}
+
+// findRoots returns the directory of the nearest go.mod at or above dir,
+// and the go.work file the go command would use for it: GOWORK, unless
+// it's off, or else the nearest go.work at or above the module. Both are
+// empty outside a module, and work is empty outside a workspace.
+func findRoots(dir string) (mod, work string) {
+	if dir == "" {
+		return "", ""
+	}
+	if mod = up(dir, "go.mod"); mod == "" {
+		return "", ""
+	}
+	switch gowork := os.Getenv("GOWORK"); gowork {
+	case "off":
+		return mod, ""
+	case "":
+		if w := up(mod, "go.work"); w != "" {
+			return mod, filepath.Join(w, "go.work")
+		}
+		return mod, ""
+	default:
+		return mod, gowork
+	}
+}
+
+// up returns the nearest directory at or above dir that has a file called
+// name, or empty.
+func up(dir, name string) string {
+	for {
+		if exists(filepath.Join(dir, name)) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// settings returns the analyzer's settings for the module in mod, in the
+// workspace work if it's set: the policy from file, or else fipsy.hcl at
+// the workspace or module root, and the build's module versions.
+func settings(mod, work, file string) (analyzer.Config, error) {
+	conf := config.Default()
+	var err error
+	switch {
+	case file != "":
+		conf, err = config.Load(file)
+	case work != "":
+		conf, err = config.LoadDir(filepath.Dir(work))
+	case mod != "":
+		conf, err = config.LoadDir(mod)
+	}
+	if err != nil {
+		return analyzer.Config{}, err
+	}
+	cfg := analyzer.Config{
+		FailOn:       conf.Policy.FailOn,
+		IncludeTests: conf.Policy.IncludeTests,
+		Module:       conf.Policy.Module,
+	}
+	// The target's GOFIPS140, such as v1.26.0 or v1.26.0-cd900eea, names
+	// the module when the policy doesn't.
+	if v, _, _ := strings.Cut(conf.Target.GOFIPS140, "-"); cfg.Module == "" && policy.KnownModule(v) {
+		cfg.Module = v
+	}
+	if mod != "" {
+		if cfg.Deps, err = buildDeps(mod, work); err != nil {
+			return analyzer.Config{}, err
+		}
+	}
+	return cfg, nil
+}
+
+// buildDeps returns the module versions of the build of the module in mod,
+// as policy.RuleFor wants them: a replacement with the same path gives its
+// version, and any other replacement is "=> path version". Since Go 1.17,
+// go.mod lists every module that provides a package to the build.
+//
+// In the workspace work, a version is the highest that any workspace
+// module requires, which is what minimal version selection picks from
+// those lists, and go.work's replacements come before the modules'.
+func buildDeps(mod, work string) (map[string]string, error) {
+	type module struct{ dir, file string }
+	var mods []module
+	var workReplaces []*modfile.Replace
+	if work == "" {
+		gomod, err := moduleFile(mod)
+		if err != nil {
+			return nil, err
+		}
+		mods = []module{{mod, gomod}}
+	} else {
+		data, err := readFile(filepath.Dir(work), filepath.Base(work))
+		if err != nil {
+			return nil, err
+		}
+		wf, err := modfile.ParseWork(work, data, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range wf.Use {
+			d := filepath.FromSlash(u.Path)
+			if !filepath.IsAbs(d) {
+				d = filepath.Join(filepath.Dir(work), d)
+			}
+			mods = append(mods, module{d, "go.mod"})
+		}
+		workReplaces = wf.Replace
+	}
+	reqs := map[string]string{}
+	var modReplaces []*modfile.Replace
+	// The main modules: the module, or the workspace's. Their source is
+	// local and has no version, whatever another module requires.
+	var mains []string
+	for _, m := range mods {
+		data, err := readFile(m.dir, m.file)
+		if err != nil {
+			return nil, err
+		}
+		// Parse, not ParseLax: ParseLax ignores replace directives.
+		f, err := modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
+		if err != nil {
+			return nil, err
+		}
+		if f.Module != nil {
+			mains = append(mains, f.Module.Mod.Path)
+		}
+		for _, r := range f.Require {
+			if v, ok := reqs[r.Mod.Path]; !ok || semver.Compare(r.Mod.Version, v) > 0 {
+				reqs[r.Mod.Path] = r.Mod.Version
+			}
+		}
+		modReplaces = append(modReplaces, f.Replace...)
+	}
+	deps := map[string]string{}
+	for path, v := range reqs {
+		r := replacement(workReplaces, path, v)
+		if r == nil {
+			r = replacement(modReplaces, path, v)
+		}
+		switch {
+		case r == nil:
+			deps[path] = v
+		case r.New.Path == path && r.New.Version != "":
+			deps[path] = r.New.Version
+		default:
+			deps[path] = strings.TrimSpace("=> " + r.New.Path + " " + r.New.Version)
+		}
+	}
+	for _, path := range mains {
+		deps[path] = ""
+	}
+	return deps, nil
+}
+
+// moduleFile returns the module file that the go command reads for the
+// module in mod, outside a workspace, relative to mod: go.mod, or the file
+// that -modfile in GOFLAGS names. Only then does it run the go command,
+// which knows how GOFLAGS is quoted. A relative -modfile is relative to
+// mod, where the go command runs.
+func moduleFile(mod string) (string, error) {
+	if !strings.Contains(goFlags(), "modfile") {
+		return "go.mod", nil
+	}
+	cmd := exec.Command("go", "list", "-m", "-f", "{{.GoMod}}")
+	cmd.Dir = mod
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("finding the module file for %s: %w", mod, err)
+	}
+	file := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(file) {
+		return file, nil
+	}
+	rel, err := filepath.Rel(mod, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("module file %s is outside the module at %s", file, mod)
+	}
+	return rel, nil
+}
+
+// goFlags returns GOFLAGS from the environment, or else from the go env
+// file, without parsing it.
+func goFlags() string {
+	if v, ok := os.LookupEnv("GOFLAGS"); ok {
+		return v
+	}
+	file := os.Getenv("GOENV")
+	switch file {
+	case "off":
+		return ""
+	case "":
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		file = filepath.Join(dir, "go", "env")
+	}
+	data, err := readFile(filepath.Dir(file), filepath.Base(file))
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(data)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "GOFLAGS="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// replacement returns the replacement in rs for module path at version v,
+// as the go command picks it: one for exactly v, or else one for every
+// version, or nil.
+func replacement(rs []*modfile.Replace, path, v string) *modfile.Replace {
+	var wildcard *modfile.Replace
+	for _, r := range rs {
+		switch {
+		case r.Old.Path != path:
+		case r.Old.Version == v:
+			return r
+		case r.Old.Version == "":
+			wildcard = r
+		}
+	}
+	return wildcard
+}
+
+// readFile reads the file name in dir.
+func readFile(dir, name string) (data []byte, err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	return root.ReadFile(name)
+}
