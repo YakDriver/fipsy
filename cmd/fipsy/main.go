@@ -339,11 +339,19 @@ func (r rulesReport) text(w io.Writer) error {
 	for _, u := range r.Uses {
 		fmt.Fprintf(&b, "  %s (%s, %s): %s\n    Source: %s\n", u.ID, u.Class, strings.Join(u.Modules, " "), u.Reason, u.Source)
 	}
-	ids := make([]string, len(r.Linked))
-	for i, l := range r.Linked {
-		ids[i] = l.ID
+	// Linked rules are source rules but c-crypto, which only a binary has.
+	var ids []string
+	b.WriteString("Linked rules (evidence: linked):\n")
+	for _, l := range r.Linked {
+		if slices.ContainsFunc(r.Uses, func(u policy.Rule) bool { return u.ID == l.ID }) {
+			ids = append(ids, l.ID)
+			continue
+		}
+		fmt.Fprintf(&b, "  %s (%s, %s): %s\n    Source: %s\n", l.ID, l.Class, strings.Join(l.Modules, " "), l.Reason, l.Source)
 	}
-	fmt.Fprintf(&b, "Linked rules (evidence: linked), the outside-module source rules plus c-crypto:\n  %s\n", strings.Join(ids, ", "))
+	if len(ids) > 0 {
+		fmt.Fprintf(&b, "  And the source rules %s.\n", strings.Join(ids, ", "))
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }

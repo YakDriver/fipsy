@@ -128,8 +128,13 @@ func readBuildInfo(file string) (*debug.BuildInfo, error) {
 	return w.buildInfo()
 }
 
-// fileSHA256 returns the hex SHA-256 of the file at path.
+// fileSHA256 returns the hex SHA-256 of the file at path. A symlink is
+// followed to its target, wherever that is, as the other readers follow it.
 func fileSHA256(path string) (sum string, err error) {
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("hashing %s: %w", path, err)
+	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return "", fmt.Errorf("hashing %s: %w", path, err)

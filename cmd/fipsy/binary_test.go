@@ -157,6 +157,33 @@ func TestBinary_text(t *testing.T) {
 	}
 }
 
+// TestBinary_symlink checks a binary named by a symlink in another
+// directory, as /usr/local/bin/app -> /opt/app/app.
+func TestBinary_symlink(t *testing.T) {
+	t.Parallel()
+
+	bin := buildHello(t, "v1.26.0")
+	link := filepath.Join(t.TempDir(), "app")
+	if err := os.Symlink(bin, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	want, err := fileSHA256(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"binary", link}, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	var r binaryReport
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		t.Fatalf("stdout isn't JSON: %v", err)
+	}
+	if r.Inputs.File != link || r.Inputs.SHA256 != want {
+		t.Errorf("inputs = %+v, want %s with sha256 %s", r.Inputs, link, want)
+	}
+}
+
 func TestBinary_errors(t *testing.T) {
 	t.Parallel()
 

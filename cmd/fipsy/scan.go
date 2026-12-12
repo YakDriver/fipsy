@@ -791,12 +791,12 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 			imports[path] = true
 		}
 		// A test variant has the package's path. The test main the go
-		// command generates, path.test, isn't the program's source.
-		if !strings.HasSuffix(act.Package.ID, ".test") {
+		// command generates isn't the program's source.
+		if !generatedTestMain(act.Package) {
 			pkgPaths[act.Package.PkgPath] = true
 		}
 		if m := act.Package.Module; m != nil {
-			mods[strings.TrimSuffix(m.Path+"@"+m.Version, "@")] = true
+			mods[moduleID(m)] = true
 		}
 	}
 	// With tests, a package's files are also in its test variant, so the
@@ -808,6 +808,26 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		uses: uses, waivers: slices.Compact(waivers), imports: imports,
 		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
 	}, nil
+}
+
+// generatedTestMain reports whether p is the main package the go command
+// generates for a package's tests. Its path is the package's with .test
+// appended, which a real package's can be too, but its one Go file is in
+// the build cache rather than its directory.
+func generatedTestMain(p *packages.Package) bool {
+	return p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test") && len(p.GoFiles) > 0 &&
+		!slices.ContainsFunc(p.GoFiles, func(f string) bool { return filepath.Dir(f) == p.Dir })
+}
+
+// moduleID identifies the module that provides a package's source: path or
+// path@version, and for a replacement, " => " and the replacement's path or
+// path@version.
+func moduleID(m *packages.Module) string {
+	id := strings.TrimSuffix(m.Path+"@"+m.Version, "@")
+	if r := m.Replace; r != nil {
+		id += " => " + strings.TrimSuffix(r.Path+"@"+r.Version, "@")
+	}
+	return id
 }
 
 func compareWaivers(a, b policy.WaiverFinding) int {

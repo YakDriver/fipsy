@@ -35,6 +35,7 @@ func TestRun(t *testing.T) {
 		{name: "unknown command", args: []string{"scna"}, wantCode: 2, wantStderr: `unknown command "scna"`},
 		{name: "version text", args: []string{"version", "--format", "text"}, wantCode: 0, wantStdout: runtime.Version()},
 		{name: "rules text", args: []string{"rules", "--format", "text"}, wantCode: 0, wantStdout: "Build checks (evidence: declared):\n  gofips140-unset (fail)"},
+		{name: "rules text c-crypto", args: []string{"rules", "--format", "text"}, wantCode: 0, wantStdout: "Linked rules (evidence: linked):\n  c-crypto (outside-module, v1.26.0 v1.0.1 v1.0.0): OpenSSL or BoringSSL symbols"},
 		{name: "rules for a module", args: []string{"rules", "--module", "v1.0.0", "--format", "text"}, wantCode: 0, wantStdout: "Rules for module v1.0.0.\n"},
 		{name: "rules unknown module", args: []string{"rules", "--module", "v9.9.9"}, wantCode: 2, wantStderr: `--module "v9.9.9" isn't a module version fipsy knows`},
 		{name: "rules extra argument", args: []string{"rules", "extra"}, wantCode: 2, wantStderr: "takes no arguments"},

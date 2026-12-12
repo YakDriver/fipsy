@@ -774,6 +774,11 @@ func TestScan_testModulePath(t *testing.T) {
 		if code != 0 || len(r.Packages) != 1 || r.Packages[0].Package != "example.test" {
 			t.Errorf("args %q: exit code = %d, packages = %+v; want 0 and example.test\n%s", args, code, r.Packages, stderr)
 		}
+		// The test main the go command generates, example.test.test, isn't
+		// scanned source.
+		if !slices.Equal(r.Scope.Packages, []string{"example.test"}) {
+			t.Errorf("args %q: scope packages = %q, want [example.test]", args, r.Scope.Packages)
+		}
 	}
 }
 
@@ -824,7 +829,17 @@ func TestScan_registeredSHA3(t *testing.T) {
 			if !slices.Equal(rules, want) {
 				t.Errorf("uses = %q, want %q", rules, want)
 			}
+			if !slices.Equal(r.Scope.Modules, []string{"r"}) {
+				t.Errorf("scope modules = %q, want [r]", r.Scope.Modules)
+			}
 		})
+	}
+	// Scanning the replaced package names the replacement.
+	tree := maps.Clone(files)
+	tree["main.go"] = "package main\n\nimport _ \"golang.org/x/crypto/sha3\"\n\nfunc main() {}\n"
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, tree), "--gofips140", "v1.26.0"}, validatedTarget, []string{".", "golang.org/x/crypto/sha3"})...)
+	if want := []string{"golang.org/x/crypto@v0.43.0 => ./xcrypto", "r"}; !slices.Equal(r.Scope.Modules, want) {
+		t.Errorf("scope modules = %q, want %q\n%s", r.Scope.Modules, want, stderr)
 	}
 }
 
