@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -368,6 +370,215 @@ func TestFindPclntab(t *testing.T) {
 			}
 			if findPclntab(slices.Concat([]byte("leading data"), junk)) != nil {
 				t.Error("findPclntab accepted a header that doesn't parse")
+			}
+		})
+	}
+}
+
+// TestBinary_wasm checks that build info and linked functions come from Wasm
+// modules, which debug/buildinfo can't read (go.dev/issue/73741).
+func TestBinary_wasm(t *testing.T) {
+	t.Parallel()
+
+	for _, goos := range []string{"js", "wasip1"} {
+		for _, stripped := range []bool{false, true} {
+			var args []string
+			if stripped {
+				args = []string{"-ldflags=-s -w"}
+			}
+			t.Run(fmt.Sprintf("%s stripped=%t", goos, stripped), func(t *testing.T) {
+				t.Parallel()
+
+				bin := buildFixture(t, "md5", map[string]string{"GOOS": goos, "GOARCH": "wasm"}, args...)
+				var stdout, stderr bytes.Buffer
+				if code := exitCode(run([]string{"binary", bin}, &stdout, &stderr), &stderr); code != 1 {
+					t.Fatalf("exit code = %d, want 1\nstderr: %s", code, stderr.String())
+				}
+				var r binaryReport
+				if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+					t.Fatalf("stdout isn't JSON: %v", err)
+				}
+				s := r.Settings
+				if s.GOOS != goos || s.GOARCH != "wasm" || s.GOFIPS140 != "v1.26.0-cd900eea" || !strings.HasPrefix(s.GoVersion, "go1.") {
+					t.Errorf("settings = %+v, want %s/wasm, GOFIPS140=v1.26.0-cd900eea, and a Go version", s, goos)
+				}
+				if !strings.HasPrefix(r.Main, "md5 ") {
+					t.Errorf("main = %q, want md5 and a version", r.Main)
+				}
+				var fails []string
+				for _, f := range r.Findings {
+					if f.Level == "fail" {
+						fails = append(fails, f.Rule)
+					}
+				}
+				if want := []string{"platform"}; !slices.Equal(fails, want) {
+					t.Errorf("fail rules = %q, want %q", fails, want)
+				}
+				if len(r.Linked) != 1 || r.Linked[0].Package != "crypto/md5" {
+					t.Errorf("linked = %+v, want crypto/md5", r.Linked)
+				}
+			})
+		}
+	}
+}
+
+// appendWasmSection appends a section with id and body to b.
+func appendWasmSection(b []byte, id byte, body ...[]byte) []byte {
+	cat := slices.Concat(body...)
+	b = append(b, id)
+	b = binary.AppendUvarint(b, uint64(len(cat)))
+	return append(b, cat...)
+}
+
+// wasmName encodes a Wasm name: a length, then the bytes.
+func wasmName(s string) []byte {
+	return append(binary.AppendUvarint(nil, uint64(len(s))), s...)
+}
+
+// wasmDataSegment encodes an active data segment for memory 0 at offset.
+func wasmDataSegment(offset int32, data []byte) []byte {
+	b := []byte{0, 0x41}
+	for {
+		c := byte(offset & 0x7f)
+		offset >>= 7
+		if offset == 0 && c&0x40 == 0 || offset == -1 && c&0x40 != 0 {
+			b = append(b, c)
+			break
+		}
+		b = append(b, c|0x80)
+	}
+	b = append(b, 0x0b)
+	b = binary.AppendUvarint(b, uint64(len(data)))
+	return append(b, data...)
+}
+
+func TestParseWasm(t *testing.T) {
+	t.Parallel()
+
+	producers := slices.Concat(wasmName("producers"), []byte{2},
+		wasmName("language"), []byte{1}, wasmName("Go"), wasmName("go1.27.5"),
+		wasmName("processed-by"), []byte{1}, wasmName("Go cmd/compile"), wasmName("go1.27.5"))
+	modInfo := slices.Concat(modInfoStart, []byte("path\tm\nmod\tm\t(devel)\t\nbuild\tGOOS=js\nbuild\tGOARCH=wasm\n"), modInfoEnd)
+
+	tests := []struct {
+		name string
+		// sections follow the header.
+		sections []byte
+		// wantMemory is the assembled memory, if parsing succeeds.
+		wantMemory []byte
+		// wantErr is a substring of the error from parsing or, if parsing
+		// succeeds, from reading build info. Empty means no error.
+		wantErr string
+	}{
+		{
+			name: "modinfo split by zeros",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers),
+				appendWasmSection(nil, 11, []byte{2}, wasmDataSegment(4, []byte("ab")), wasmDataSegment(16, modInfo))),
+			wantMemory: slices.Concat([]byte("ab"), make([]byte, 10), modInfo),
+		},
+		{
+			name:       "offset that needs two bytes",
+			sections:   slices.Concat(appendWasmSection(nil, 0, producers), appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(4096, modInfo))),
+			wantMemory: modInfo,
+		},
+		{
+			name:     "no producers section",
+			sections: appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, modInfo)),
+			wantErr:  "no Go version",
+		},
+		{
+			name:     "two module info strings",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers), appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, slices.Concat(modInfo, modInfo)))),
+			wantErr:  "found 2 module info strings",
+		},
+		{
+			name:     "no module info",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers), appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, []byte("ab")))),
+			wantErr:  "found 0 module info strings",
+		},
+		{
+			name:     "module info without an end",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers), appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, modInfo[:len(modInfo)-1]))),
+			wantErr:  "found 0 module info strings",
+		},
+		{
+			// A program that reads build info itself, such as fipsy, has the
+			// sentinels as constants.
+			name: "sentinel constants",
+			sections: slices.Concat(appendWasmSection(nil, 0, producers),
+				appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, slices.Concat(modInfoStart, modInfoEnd, modInfoStart, []byte("x"), modInfo, modInfoEnd)))),
+			wantMemory: slices.Concat(modInfoStart, modInfoEnd, modInfoStart, []byte("x"), modInfo, modInfoEnd),
+		},
+		{
+			name:     "passive segment",
+			sections: appendWasmSection(nil, 11, []byte{1, 1, 2}, []byte("ab")),
+			wantErr:  "kind 1",
+		},
+		{
+			name:     "offset from a global",
+			sections: appendWasmSection(nil, 11, []byte{1, 0, 0x23, 0, 0x0b, 2}, []byte("ab")),
+			wantErr:  "not i32.const",
+		},
+		{
+			name:     "segments too far apart",
+			sections: appendWasmSection(nil, 11, []byte{2}, wasmDataSegment(0, []byte("a")), wasmDataSegment(-1, []byte("a"))),
+			wantErr:  "data segments span",
+		},
+		{
+			name:     "no data section",
+			sections: appendWasmSection(nil, 0, producers),
+			wantErr:  "no data segments",
+		},
+		{
+			name:     "truncated section",
+			sections: appendWasmSection(nil, 11, []byte{1}, wasmDataSegment(0, modInfo))[:20],
+			wantErr:  "truncated",
+		},
+		{
+			name:     "truncated segment",
+			sections: appendWasmSection(nil, 11, []byte{2}, wasmDataSegment(0, modInfo)),
+			wantErr:  "truncated",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, err := parseWasm(tt.sections)
+			if err == nil {
+				if tt.wantMemory != nil && !bytes.Equal(m.memory, tt.wantMemory) {
+					t.Errorf("memory = %q, want %q", m.memory, tt.wantMemory)
+				}
+				var info *debug.BuildInfo
+				info, err = m.buildInfo()
+				if err == nil && (info.GoVersion != "go1.27.5" || info.Main.Path != "m" || len(info.Settings) != 2) {
+					t.Errorf("build info = %+v, want go1.27.5, main module m, and two settings", info)
+				}
+			}
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("error = %v, want none", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("error = %v, want one containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestReadWasm_notWasm(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	for name, data := range map[string]string{"empty": "", "short": "\x00as", "elf": "\x7fELF\x02\x01\x01\x00", "wasm v2": "\x00asm\x02\x00\x00\x00"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			file := filepath.Join(dir, name)
+			if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readWasm(file); !errors.Is(err, errNotWasm) {
+				t.Errorf("readWasm error = %v, want errNotWasm", err)
 			}
 		})
 	}
