@@ -50,9 +50,24 @@ func discard(k hpke.PrivateKey, ct []byte) ([]byte, error) {
 	return hpke.Open(k, kdf, aead, nil, ct)
 }
 
-// idOnly uses only the AEAD's ID.
+// idOnly, idOnlyParen, and idOnlyLocal use only the AEAD's ID.
 func idOnly() uint16 {
 	return hpke.AES128GCM().ID()
+}
+
+func idOnlyParen() uint16 {
+	return (hpke.AES128GCM().ID)()
+}
+
+func idOnlyLocal() uint16 {
+	aead := hpke.AES256GCM()
+	return ((aead).ID)() + (aead.ID)()
+}
+
+// discardVar discards the AEAD in a declaration.
+func discardVar() {
+	aead := hpke.AES128GCM()
+	var _ hpke.AEAD = aead
 }
 
 // parallel and parallelVar only decrypt, with the AEAD in a parallel

@@ -412,18 +412,29 @@ func outerParen(c inspector.Cursor) inspector.Cursor {
 }
 
 // isDiscard reports whether the expression at c is assigned to the blank
-// identifier, as in _ = aead, which doesn't use it.
+// identifier, as in _ = aead or var _ hpke.AEAD = aead, which doesn't use
+// it.
 func isDiscard(c inspector.Cursor) bool {
-	a, ok := c.Parent().Node().(*ast.AssignStmt)
-	if !ok || a.Tok != token.ASSIGN || len(a.Lhs) != len(a.Rhs) {
-		return false
+	var lhs ast.Expr
+	switch p := c.Parent().Node().(type) {
+	case *ast.AssignStmt:
+		if p.Tok == token.ASSIGN {
+			lhs = boundTo(p.Lhs, p.Rhs, c.Node())
+		}
+	case *ast.ValueSpec:
+		lhs = boundTo(identExprs(p.Names), p.Values, c.Node())
 	}
-	i := slices.Index(a.Rhs, c.Node().(ast.Expr))
-	if i < 0 {
-		return false
-	}
-	id, ok := a.Lhs[i].(*ast.Ident)
+	id, ok := lhs.(*ast.Ident)
 	return ok && id.Name == "_"
+}
+
+// identExprs returns names as expressions.
+func identExprs(names []*ast.Ident) []ast.Expr {
+	var e []ast.Expr
+	for _, n := range names {
+		e = append(e, n)
+	}
+	return e
 }
 
 // hpkeDirection returns how the AEAD that the call at c makes is used:
@@ -445,11 +456,7 @@ func (k *checker) hpkeDirection(c inspector.Cursor) string {
 	case *ast.AssignStmt:
 		lhs = boundTo(p.Lhs, p.Rhs, c.Node())
 	case *ast.ValueSpec:
-		var names []ast.Expr
-		for _, n := range p.Names {
-			names = append(names, n)
-		}
-		lhs = boundTo(names, p.Values, c.Node())
+		lhs = boundTo(identExprs(p.Names), p.Values, c.Node())
 	}
 	id, ok := lhs.(*ast.Ident)
 	if ok && id.Name == "_" {
@@ -493,15 +500,17 @@ func boundTo(lhs, rhs []ast.Expr, v ast.Node) ast.Expr {
 	return nil
 }
 
-// isIDCall reports whether the identifier at c is the receiver of an ID
-// method call, such as aead.ID(), which doesn't use the algorithm.
+// isIDCall reports whether the expression at c is the receiver of an ID
+// method call, such as aead.ID() or (aead.ID)(), which doesn't use the
+// algorithm.
 func isIDCall(c inspector.Cursor) bool {
 	sel, ok := c.Parent().Node().(*ast.SelectorExpr)
 	if !ok || sel.X != c.Node() || sel.Sel.Name != "ID" {
 		return false
 	}
-	call, ok := c.Parent().Parent().Node().(*ast.CallExpr)
-	return ok && call.Fun == sel
+	f := outerParen(c.Parent())
+	call, ok := f.Parent().Node().(*ast.CallExpr)
+	return ok && call.Fun == f.Node()
 }
 
 // hpkeGCM checks an HPKE AES-GCM AEAD made at the call at c, or by a
