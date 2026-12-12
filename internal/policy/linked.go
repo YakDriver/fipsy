@@ -41,8 +41,10 @@ func ClassifyLinked(funcs, cSymbols []string, deps map[string]string) []Linked {
 		if !ok {
 			continue
 		}
+		// Other classes depend on how or with which module a function is
+		// called, which a linked function doesn't show.
 		r, ok := RuleFor(pkg, fn, deps)
-		if !ok {
+		if !ok || r.Class != ClassOutsideModule {
 			continue
 		}
 		l := byPkg[pkg]

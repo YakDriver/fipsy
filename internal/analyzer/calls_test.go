@@ -26,6 +26,10 @@ var callFixtures = []struct {
 	{name: "RSA, ECDSA, Ed25519, and ECDH", pkg: "pubkey", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkey": false}}},
 	{name: "random sources with cryptocustomrand=1", pkg: "pubkeyrand", cfg: analyzer.Config{CustomRand: map[string]bool{"pubkeyrand": true}}},
 	{name: "random sources in no scanned program", pkg: "randunknown"},
+	{name: "ML-DSA under module v1.0.0", pkg: "mldsav100", cfg: analyzer.Config{Module: "v1.0.0"}},
+	{name: "ML-DSA under module v1.0.1", pkg: "mldsav100", cfg: analyzer.Config{Module: "v1.0.1"}},
+	{name: "ML-DSA under module v1.26.0", pkg: "mldsav126", cfg: analyzer.Config{Module: "v1.26.0"}},
+	{name: "ML-DSA with an unknown module", pkg: "mldsaunknown"},
 	{name: "inline waivers", pkg: "waivers"},
 	{
 		name: "SHA-3 with an old x/crypto/sha3 in the build", pkg: "pubkeysha3",

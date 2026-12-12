@@ -61,6 +61,7 @@ go vet -vettool="$(command -v fipsy-vet)" ./... # exits 1 for diagnostics
 - `fipsy-vet` reads `fipsy.hcl`, or the file that `-fipsy.config` names, for `fail_on`, `include_tests`, and `module`. Only uses whose class is in `fail_on` get a diagnostic.
 - Module versions come from the nearest `go.mod`, which decides, for example, whether a `golang.org/x/crypto` function forwards to the standard library.
 - A random source other than `crypto/rand.Reader` is `unknown`, because `cryptocustomrand` is set per program. `fipsy scan` resolves it.
+- ML-DSA is `unknown` unless `fipsy.hcl` names the module, with `target.gofips140` or `policy.module`: v1.26.0 approves it, and with v1.0.0 `crypto/mldsa` always returns an error.
 - `go vet` caches results by source and tool, not by `fipsy.hcl`. After changing `fipsy.hcl`, run `go clean -cache`, or use the standalone form.
 
 A GitHub Actions job:

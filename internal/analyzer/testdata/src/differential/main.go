@@ -24,6 +24,8 @@ import (
 	"crypto/hmac"
 	"crypto/hpke"
 	"crypto/md5"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/rc4"
@@ -57,6 +59,10 @@ var cases = []struct {
 	{"dsaParameters", dsaParameters},
 	{"x25519", x25519},
 	{"hpkeChaCha20Poly1305", hpkeChaCha20Poly1305},
+	{"hpkeXWing", hpkeXWing},
+	{"mlkemEncapsulate", mlkemEncapsulate},
+	{"mldsaSign", mldsaSign},
+	{"mldsaVerify", mldsaVerify},
 	{"randPrime", randPrime},
 	{"hmacApproved", hmacApproved},
 	{"hmacShortKey", hmacShortKey},
@@ -263,6 +269,53 @@ func hpkeChaCha20Poly1305() error {
 	}
 	_, err = hpke.Seal(k.PublicKey(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), nil, nil)
 	return err
+}
+
+// hpkeXWing uses the hybrid MLKEM768-X25519 KEM. fips140=only allows it,
+// though X25519 alone isn't. The export-only AEAD keeps AES-GCM out of the
+// case.
+func hpkeXWing() error {
+	k, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		return err
+	}
+	_, s, err := hpke.NewSender(k.PublicKey(), hpke.HKDFSHA256(), hpke.ExportOnly(), nil)
+	if err != nil {
+		return err
+	}
+	_, err = s.Export("context", 32)
+	return err
+}
+
+func mlkemEncapsulate() error {
+	dk, err := mlkem.GenerateKey1024()
+	if err != nil {
+		return err
+	}
+	dk.EncapsulationKey().Encapsulate()
+	return nil
+}
+
+func mldsaSign() error {
+	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return err
+	}
+	_, err = k.Sign(nil, []byte("message"), nil)
+	return err
+}
+
+// mldsaVerify verifies with a public key from its encoding, as a verifier
+// that only has the encoding would.
+func mldsaVerify() error {
+	pk, err := mldsa.NewPublicKey(mldsa.MLDSA44(), make([]byte, mldsa.MLDSA44().PublicKeySize()))
+	if err != nil {
+		return err
+	}
+	if err := mldsa.Verify(pk, []byte("message"), make([]byte, mldsa.MLDSA44().SignatureSize()), nil); err == nil {
+		return errors.New("a zero signature verified")
+	}
+	return nil
 }
 
 func randPrime() error {

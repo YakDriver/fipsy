@@ -52,9 +52,14 @@ func differences(module string) map[string]difference {
 }
 
 // onlyMarker is in every error and panic message from fips140=only. A
-// failure without it is about something else, such as a bad input, and
-// doesn't show enforcement.
+// failure without it or unavailableMarker is about something else, such as
+// a bad input, and doesn't show enforcement.
 const onlyMarker = "FIPS 140-only mode"
+
+// unavailableMarker is in the errors from an algorithm the module doesn't
+// have, such as ML-DSA in v1.0.0. They fail in every mode, so fipsy's class
+// for the use can only be not-allowed.
+const unavailableMarker = "unavailable in FIPS 140-3 Go Cryptographic Module"
 
 // modules are the module versions the program is built against.
 var modules = []string{"v1.26.0", "v1.0.0"}
@@ -113,7 +118,7 @@ func TestDifferential(t *testing.T) {
 							t.Errorf("%s: %s is unknown; a case has to resolve statically", name, u.Rule)
 						}
 					}
-					if got.result != "ok" && !strings.Contains(got.msg, onlyMarker) {
+					if got.result != "ok" && !strings.Contains(got.msg, onlyMarker) && !strings.Contains(got.msg, unavailableMarker) {
 						t.Errorf("%s: %s for another reason than fips140=only: %s", name, got.result, got.msg)
 						continue
 					}

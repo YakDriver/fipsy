@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	mldsaStub       = "https://github.com/golang/go/blob/go1.27.5/src/crypto/mldsa/mldsa_fips140v1.0.go"
 	fips140onlyTest = "https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go"
 	tlsFIPSDefaults = "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go"
 	cert5581        = "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581"
@@ -113,6 +114,10 @@ type Rule struct {
 	// every function.
 	forwards     []string
 	forwardsFrom string
+	// moduleUnknown, if set, is the ID of the rule that applies instead when
+	// the target's module isn't known. A rule whose answer depends on the
+	// module can't report its own class then.
+	moduleUnknown string
 }
 
 // forwardsFn reports whether fn is one of the rule's forwarding functions, a
@@ -140,6 +145,17 @@ func (r Rule) SourceURL() (url, section string) {
 // when the target's module isn't known, gets every rule.
 func (r Rule) Covers(v string) bool {
 	return v == "" || slices.Contains(r.Modules, v)
+}
+
+// ForModule returns the rule that applies with module version v, or false
+// when none does. That's r if it covers v. When v is empty, because the
+// target's module isn't known, a rule whose class depends on the module
+// gives way to its unknown rule.
+func (r Rule) ForModule(v string) (Rule, bool) {
+	if v == "" && r.moduleUnknown != "" {
+		return ruleByID(r.moduleUnknown), true
+	}
+	return r, r.Covers(v)
 }
 
 // matches reports whether the rule covers pkg. A rule ending in "/" covers
@@ -239,8 +255,22 @@ var rules = []Rule{
 		"Ed25519 implemented outside the module. From golang.org/x/crypto commit ea8f1a30c443 (June 2019), the package forwards to crypto/ed25519 on Go 1.13 and later.",
 		"https://github.com/golang/crypto/commit/ea8f1a30c4438cc8b13f05538385ad8dc6049b43"),
 		"v0.0.0-20190618222545-ea8f1a30c443", "*"),
+	{
+		ID: "mldsa-unavailable", Class: ClassNotAllowed, Modules: v10, Package: "crypto/mldsa",
+		Reason: "ML-DSA isn't in module v1.0.0 or v1.0.1 (Security Policy 5247). With either, crypto/mldsa's GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. ML-DSA is approved from v1.26.0.",
+		Source: mldsaStub,
+		fn: func(name string) bool {
+			return slices.Contains([]string{"GenerateKey", "NewPrivateKey", "NewPublicKey", "Verify"}, name)
+		},
+		moduleUnknown: "mldsa-module-unknown",
+	},
 	outside("protonmail-go-crypto", "github.com/ProtonMail/go-crypto/", "Part of a third-party cryptography module: outside the module", cert5581),
 	outside("circl", "github.com/cloudflare/circl/", "Part of a third-party cryptography module: outside the module", cert5581),
+	{
+		ID: "mldsa-module-unknown", Class: ClassUnknown, Modules: allModules,
+		Reason: "ML-DSA is approved from module v1.26.0, and with v1.0.0 or v1.0.1 crypto/mldsa always returns an error. fipsy doesn't know the target's module: set GOFIPS140, or module in fipsy.hcl.",
+		Source: mldsaStub,
+	},
 	{
 		ID: "hash-unknown", Class: ClassUnknown, Modules: allModules,
 		Reason: "The crypto.Hash isn't a known constant, so fipsy can't tell whether it's an approved hash.",
@@ -269,6 +299,10 @@ const (
 // v126 covers v1.26.0 only. Security Policy 5247 (v1.0.0 and v1.0.1) has
 // the same Table 8, but its §2.7 has none of 5581's numeric PBKDF2 rules.
 var v126 = []string{"v1.26.0"}
+
+// v10 covers v1.0.0 and v1.0.1, which share Security Policy 5247 and the
+// fips140v1.0 build tag.
+var v10 = []string{"v1.0.1", "v1.0.0"}
 
 func notAllowed(id, reason, source string) Rule {
 	return Rule{ID: id, Class: ClassNotAllowed, Modules: allModules, Reason: reason, Source: source}
@@ -598,4 +632,33 @@ func NotApprovedHashFunc(function string) bool {
 // approved hash.
 func ApprovedHashFunc(function string) bool {
 	return slices.Contains(approvedHashFuncs, function)
+}
+
+// importNotes are Security Policy requirements on the calling application
+// that static analysis can't check, with the packages whose import brings
+// them up.
+var importNotes = []struct {
+	pkgs []string
+	note string
+}{
+	{
+		pkgs: []string{"crypto/mlkem", "crypto/hpke"},
+		note: "ML-KEM, directly or in HPKE: Security Policy 5581 (v1.26.0) §2.7 requires the application to choose a parameter set strong enough for its use (SP 800-227 RM2), confirm that the other party owns an ML-KEM encapsulation key it receives (RM3), use an ephemeral key pair for one key establishment only (RS6), and protect the channel's integrity (RM5). fipsy doesn't check these.",
+	},
+	{
+		pkgs: []string{"crypto/mldsa"},
+		note: "ML-DSA with an external μ (crypto.MLDSAMu): Security Policy 5581 (v1.26.0) §2.7 requires μ to come from a module whose SHAKE256 is CAVP certified, such as crypto/sha3 in the Go Cryptographic Module. fipsy doesn't check where μ comes from.",
+	},
+}
+
+// ImportNotes returns the notes for the packages in imports, the import
+// paths of the scanned packages' imports.
+func ImportNotes(imports map[string]bool) []string {
+	var notes []string
+	for _, n := range importNotes {
+		if slices.ContainsFunc(n.pkgs, func(p string) bool { return imports[p] }) {
+			notes = append(notes, n.note)
+		}
+	}
+	return notes
 }

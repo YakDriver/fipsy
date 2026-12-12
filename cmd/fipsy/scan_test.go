@@ -1246,3 +1246,60 @@ func TestCompareUses_waived(t *testing.T) {
 		}
 	}
 }
+
+// TestScan_postQuantum checks ML-DSA by module, and that the Security
+// Policy's ML-KEM and ML-DSA requirements on the caller are notes when the
+// scanned source imports the packages.
+func TestScan_postQuantum(t *testing.T) {
+	t.Parallel()
+
+	const mldsaMain = "package main\n\nimport \"crypto/mldsa\"\n\nfunc main() { mldsa.GenerateKey(mldsa.MLDSA65()) }\n"
+	const mlkemMain = "package main\n\nimport \"crypto/mlkem\"\n\nfunc main() { mlkem.GenerateKey768() }\n"
+	const hpkeMain = "package main\n\nimport \"crypto/hpke\"\n\nfunc main() { hpke.MLKEM768().GenerateKey() }\n"
+	const plainMain = "package main\n\nfunc main() {}\n"
+	tests := []struct {
+		name      string
+		main      string
+		gofips140 string
+		wantCode  int
+		wantRules []string
+		wantNotes []string
+	}{
+		{name: "ML-DSA, v1.0.0", main: mldsaMain, gofips140: "v1.0.0", wantCode: 1, wantRules: []string{"mldsa-unavailable"}, wantNotes: []string{"ML-DSA with an external μ"}},
+		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantNotes: []string{"ML-DSA with an external μ"}},
+		// GOFIPS140=latest names no module, so fipsy can't tell.
+		{name: "ML-DSA, latest", main: mldsaMain, gofips140: "latest", wantCode: 1, wantRules: []string{"mldsa-module-unknown"}, wantNotes: []string{"ML-DSA with an external μ"}},
+		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		{name: "HPKE", main: hpkeMain, gofips140: "v1.26.0", wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		{name: "neither", main: plainMain, gofips140: "v1.26.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, map[string]string{"go.mod": "module pq\n\ngo 1.27.5\n", "main.go": tt.main})
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			var rules []string
+			for _, u := range r.Uses {
+				rules = append(rules, u.Rule)
+			}
+			if code != tt.wantCode || !slices.Equal(rules, tt.wantRules) {
+				t.Errorf("exit code = %d, rules = %q; want %d and %q\n%s", code, rules, tt.wantCode, tt.wantRules, stderr)
+			}
+			var notes []string
+			for _, n := range r.Notes {
+				if strings.HasPrefix(n, "ML-KEM") || strings.HasPrefix(n, "ML-DSA") {
+					notes = append(notes, n)
+				}
+			}
+			if len(notes) != len(tt.wantNotes) {
+				t.Fatalf("post-quantum notes = %q, want %q", notes, tt.wantNotes)
+			}
+			for i, want := range tt.wantNotes {
+				if !strings.HasPrefix(notes[i], want) {
+					t.Errorf("note %d = %q, want it to start with %q", i, notes[i], want)
+				}
+			}
+		})
+	}
+}
