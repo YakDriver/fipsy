@@ -27,6 +27,8 @@ import (
 
 // scanReport is the output of fipsy scan.
 type scanReport struct {
+	// Fipsy is the fipsy that wrote the report.
+	Fipsy fipsyInfo `json:"fipsy"`
 	// Target is the build the scan assumes. DefaultGODEBUG is per package.
 	Target policy.Settings `json:"target"`
 	// Module is the module version the target's GOFIPS140 names, or nil.
@@ -183,7 +185,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		testsNote = withTestsNote
 	}
 	r := scanReport{
-		Target: target, Module: base.Module, Config: rootPath(root, conf.File), FailOn: failOn,
+		Fipsy: thisFipsy(), Target: target, Module: base.Module, Config: rootPath(root, conf.File), FailOn: failOn,
 		Notes: slices.Concat(scanNotes, []string{testsNote}, base.Notes),
 	}
 	for _, p := range pkgs {
@@ -247,6 +249,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 func (r scanReport) text(w io.Writer) error {
 	t := r.Target
 	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", r.Fipsy)
 	fmt.Fprintf(&b, "Target: %s %s/%s, CGO_ENABLED=%s, GOFIPS140=%s", t.GoVersion, t.GOOS, t.GOARCH, t.CGOEnabled, orUnset(t.GOFIPS140))
 	if t.GOEXPERIMENT != "" {
 		fmt.Fprintf(&b, ", GOEXPERIMENT=%s", t.GOEXPERIMENT)

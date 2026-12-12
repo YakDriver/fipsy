@@ -140,6 +140,8 @@ JSON by default, with a schema version. `--format text` for people. SARIF for Gi
 
 Every finding carries its rule ID, its source citation, and its evidence kinds. Build settings come first in the report, because a wrong module version or a disabled FIPS mode makes every other finding moot.
 
+Above the build settings, every report names the fipsy that wrote it, from fipsy's own build info: its version, its Go version, the date its policy data was last checked, and any VCS revision, time, and modified flag. A saved report can be traced to a fipsy and rerun with it, and a report from a dirty local build says so.
+
 ## Interface
 
 | Command | Purpose |

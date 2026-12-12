@@ -12,6 +12,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 `fipsy scan` and `fipsy binary` print JSON by default, or text with `--format text`. They exit 0 when clean, 1 for findings, and 2 on error.
 
+Each report starts with the fipsy that wrote it: its version, the Go it was built with, when its policy data was last checked, and, for a build from a checkout, the commit and whether the tree was modified. `fipsy version` prints the same.
+
 ```sh
 go install github.com/YakDriver/fipsy/cmd/fipsy@latest
 go install github.com/YakDriver/fipsy/cmd/fipsy-vet@latest

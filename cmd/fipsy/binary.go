@@ -20,7 +20,9 @@ import (
 
 // binaryReport is the output of fipsy binary.
 type binaryReport struct {
-	File string `json:"file"`
+	// Fipsy is the fipsy that wrote the report.
+	Fipsy fipsyInfo `json:"fipsy"`
+	File  string    `json:"file"`
 	// Main is the main module path and version from build info.
 	Main string `json:"main"`
 	policy.Build
@@ -56,6 +58,7 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("reading symbols: %w", err)
 	}
 	r := binaryReport{
+		Fipsy:  thisFipsy(),
 		File:   file,
 		Main:   strings.TrimSpace(info.Main.Path + " " + info.Main.Version),
 		Build:  policy.CheckBuild(policy.SettingsFromBuildInfo(info)),
@@ -94,7 +97,7 @@ func moduleVersions(info *debug.BuildInfo) map[string]string {
 func (r binaryReport) text(w io.Writer) error {
 	s := r.Settings
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s\n", r.File, r.Main)
+	fmt.Fprintf(&b, "%s\n%s: %s\n", r.Fipsy, r.File, r.Main)
 	fmt.Fprintf(&b, "  %s %s/%s, CGO_ENABLED=%s", s.GoVersion, s.GOOS, s.GOARCH, s.CGOEnabled)
 	if s.Tags != "" {
 		fmt.Fprintf(&b, ", -tags=%s", s.Tags)

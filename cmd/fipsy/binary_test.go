@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -96,6 +97,9 @@ func TestBinary(t *testing.T) {
 			if (r.Module != nil) != tt.wantModule {
 				t.Errorf("module = %+v, want a module: %t", r.Module, tt.wantModule)
 			}
+			if want := thisFipsy(); !reflect.DeepEqual(r.Fipsy, want) {
+				t.Errorf("fipsy = %+v, want %+v", r.Fipsy, want)
+			}
 			if r.File != bin || !strings.HasPrefix(r.Main, "hello ") {
 				t.Errorf("file, main = %q, %q; want %q, %q and a version", r.File, r.Main, bin, "hello")
 			}
@@ -110,6 +114,9 @@ func TestBinary_text(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"binary", "--format", "text", bin}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if want := thisFipsy().String() + "\n" + bin + ": hello "; !strings.HasPrefix(stdout.String(), want) {
+		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: "} {
 		if !strings.Contains(stdout.String(), want) {

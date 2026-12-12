@@ -2,12 +2,19 @@ package main
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
 )
 
 func TestRun(t *testing.T) {
@@ -61,17 +68,136 @@ func TestRun_versionJSON(t *testing.T) {
 			if err := run(args, &stdout, &stderr); err != nil {
 				t.Fatalf("run: %v", err)
 			}
-			var got versionInfo
+			var got fipsyInfo
 			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 				t.Fatalf("stdout isn't JSON: %v\n%s", err, stdout.String())
 			}
-			if got.Version == "" {
-				t.Error("version is empty")
-			}
-			if got.Go != runtime.Version() {
-				t.Errorf("go = %q, want %q", got.Go, runtime.Version())
+			if want := thisFipsy(); !reflect.DeepEqual(got, want) {
+				t.Errorf("version = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestFipsyFrom(t *testing.T) {
+	t.Parallel()
+
+	vcs := func(modified string) []debug.BuildSetting {
+		return []debug.BuildSetting{
+			{Key: "-trimpath", Value: "true"},
+			{Key: "vcs", Value: "git"},
+			{Key: "vcs.revision", Value: "3b17abb305c2a2a6b5d3c0c6f2e0d63f3d6f0b1e"},
+			{Key: "vcs.time", Value: "2026-12-11T21:18:16Z"},
+			{Key: "vcs.modified", Value: modified},
+		}
+	}
+	const checked = ", policy data checked " + policy.LastChecked
+	tests := []struct {
+		name     string
+		info     *debug.BuildInfo
+		want     fipsyInfo
+		wantText string
+	}{
+		{
+			name:     "no build info",
+			want:     fipsyInfo{Version: "(devel)"},
+			wantText: "fipsy (devel) " + runtime.Version() + checked,
+		},
+		{
+			name:     "go run",
+			info:     &debug.BuildInfo{Main: debug.Module{Path: "github.com/YakDriver/fipsy", Version: "(devel)"}},
+			want:     fipsyInfo{Version: "(devel)"},
+			wantText: "fipsy (devel) " + runtime.Version() + checked,
+		},
+		{
+			name:     "go install",
+			info:     &debug.BuildInfo{Main: debug.Module{Path: "github.com/YakDriver/fipsy", Version: "v1.2.3"}},
+			want:     fipsyInfo{Version: "v1.2.3"},
+			wantText: "fipsy v1.2.3 " + runtime.Version() + checked,
+		},
+		{
+			name: "checkout",
+			info: &debug.BuildInfo{
+				Main:     debug.Module{Path: "github.com/YakDriver/fipsy", Version: "v0.0.0-20261211211816-3b17abb305c2"},
+				Settings: vcs("false"),
+			},
+			want: fipsyInfo{
+				Version:  "v0.0.0-20261211211816-3b17abb305c2",
+				Revision: "3b17abb305c2a2a6b5d3c0c6f2e0d63f3d6f0b1e",
+				Time:     "2026-12-11T21:18:16Z",
+				Modified: new(false),
+			},
+			wantText: "fipsy v0.0.0-20261211211816-3b17abb305c2 " + runtime.Version() + checked +
+				", revision 3b17abb305c2a2a6b5d3c0c6f2e0d63f3d6f0b1e at 2026-12-11T21:18:16Z",
+		},
+		{
+			name: "modified checkout",
+			info: &debug.BuildInfo{
+				Main:     debug.Module{Path: "github.com/YakDriver/fipsy", Version: "v0.0.0-20261211211816-3b17abb305c2+dirty"},
+				Settings: vcs("true"),
+			},
+			want: fipsyInfo{
+				Version:  "v0.0.0-20261211211816-3b17abb305c2+dirty",
+				Revision: "3b17abb305c2a2a6b5d3c0c6f2e0d63f3d6f0b1e",
+				Time:     "2026-12-11T21:18:16Z",
+				Modified: new(true),
+			},
+			wantText: "fipsy v0.0.0-20261211211816-3b17abb305c2+dirty " + runtime.Version() + checked +
+				", revision 3b17abb305c2a2a6b5d3c0c6f2e0d63f3d6f0b1e at 2026-12-11T21:18:16Z, modified",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.want.Go, tt.want.PolicyChecked = runtime.Version(), policy.LastChecked
+			got := fipsyFrom(tt.info)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("fipsyFrom = %+v, want %+v", got, tt.want)
+			}
+			if got.String() != tt.wantText {
+				t.Errorf("text = %q, want %q", got.String(), tt.wantText)
+			}
+		})
+	}
+}
+
+// TestFipsy_buildInfo builds fipsy from this checkout and checks that its
+// version and VCS details are the ones the go command stamped.
+func TestFipsy_buildInfo(t *testing.T) {
+	t.Parallel()
+
+	head, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Skipf("not a git checkout: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "fipsy")
+	if b, err := exec.Command("go", "build", "-buildvcs=true", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("building fipsy: %v\n%s", err, b)
+	}
+	info, err := buildinfo.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "version").Output()
+	if err != nil {
+		t.Fatalf("fipsy version: %v", err)
+	}
+	var got fipsyInfo
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("output isn't JSON: %v\n%s", err, out)
+	}
+	if got.Version != info.Main.Version || got.Version == "(devel)" {
+		t.Errorf("version = %q, want the stamped %q", got.Version, info.Main.Version)
+	}
+	if want := strings.TrimSpace(string(head)); got.Revision != want {
+		t.Errorf("revision = %q, want %q", got.Revision, want)
+	}
+	if got.Time == "" || got.Modified == nil {
+		t.Errorf("vcs time, modified = %q, %v; want both", got.Time, got.Modified)
+	}
+	if got.Go != info.GoVersion || got.PolicyChecked != policy.LastChecked {
+		t.Errorf("go, policy checked = %q, %q; want %q, %q", got.Go, got.PolicyChecked, info.GoVersion, policy.LastChecked)
 	}
 }
 

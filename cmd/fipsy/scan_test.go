@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -155,6 +156,9 @@ func TestScan_certified(t *testing.T) {
 		t.Fatalf("stdout isn't JSON: %v", err)
 	}
 	// Which snapshot "certified" selects depends on the Go toolchain.
+	if want := thisFipsy(); !reflect.DeepEqual(r.Fipsy, want) {
+		t.Errorf("fipsy = %+v, want %+v", r.Fipsy, want)
+	}
 	if r.Module == nil || r.Target.GOFIPS140 != r.Module.Snapshot {
 		t.Errorf("certified resolved to %q, module %+v; want a known snapshot", r.Target.GOFIPS140, r.Module)
 	}
@@ -166,6 +170,9 @@ func TestScan_text(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded, want findings")
+	}
+	if want := thisFipsy().String() + "\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
+		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{
 		"GOFIPS140=v1.26.0-cd900eea",
