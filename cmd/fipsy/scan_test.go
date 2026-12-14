@@ -838,7 +838,8 @@ func TestScan_textNoUses(t *testing.T) {
 	if err := run(args, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "No uses in the scanned packages.") {
+	// The summary states the zeros too.
+	if !strings.Contains(stdout.String(), "No uses in the scanned packages.\nUses by class: 0 not-allowed, 0 outside-module, 0 unknown, 0 unassessed\n") {
 		t.Errorf("text output lacks the no-uses line:\n%s", stdout.String())
 	}
 }
@@ -989,6 +990,13 @@ func TestScan_moduleRules(t *testing.T) {
 			slices.Sort(got)
 			if code != tt.wantCode || !slices.Equal(got, tt.want) {
 				t.Errorf("exit code = %d, uses = %q; want %d and %q\n%s", code, got, tt.wantCode, tt.want, stderr)
+			}
+			// The summary counts entries, so the PBKDF2 call that breaks two
+			// rules counts twice, as it's listed twice.
+			for _, c := range r.Summary {
+				if n := len(slices.DeleteFunc(slices.Clone(r.Uses), func(u policy.Use) bool { return u.Class != c.Class })); c.Uses != n {
+					t.Errorf("summary for %s = %d, want %d", c.Class, c.Uses, n)
+				}
 			}
 		})
 	}

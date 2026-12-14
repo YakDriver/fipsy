@@ -38,7 +38,9 @@ type scanReport struct {
 	Scope    scanScope      `json:"scope"`
 	Criteria criteria       `json:"criteria"`
 	Packages []scanPackage  `json:"packages"`
-	// Summary counts the uses of each class, in policy.Classes order.
+	// Summary counts the entries in Uses of each class, in policy.Classes
+	// order. A reference that two rules flag, such as a PBKDF2 key with too
+	// few iterations and too short a length, is two entries.
 	Summary []classCount `json:"summary"`
 	// Uses are references in the scanned packages' source to cryptography,
 	// sorted by position. A waived use keeps its class and doesn't fail the
@@ -393,9 +395,8 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	if len(r.Uses) == 0 {
 		b.WriteString("No uses in the scanned packages.\n")
-	} else {
-		writeSummary(&b, r.Summary)
 	}
+	writeSummary(&b, r.Summary)
 	// An unassessed use isn't a finding, so unless it fails the scan, the
 	// text counts it by function and leaves its positions to the JSON.
 	listed := func(u policy.Use) bool {
