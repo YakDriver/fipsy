@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +34,11 @@ func TestRun(t *testing.T) {
 		{name: "--help", args: []string{"--help"}, wantCode: 0, wantStdout: "Usage:"},
 		{name: "unknown command", args: []string{"scna"}, wantCode: 2, wantStderr: `unknown command "scna"`},
 		{name: "version text", args: []string{"version", "--format", "text"}, wantCode: 0, wantStdout: runtime.Version()},
+		{name: "rules text", args: []string{"rules", "--format", "text"}, wantCode: 0, wantStdout: "Build checks (evidence: declared):\n  gofips140-unset (fail)"},
+		{name: "rules text c-crypto", args: []string{"rules", "--format", "text"}, wantCode: 0, wantStdout: "Linked rules (evidence: linked):\n  c-crypto (outside-module, v1.26.0 v1.0.1 v1.0.0): OpenSSL or BoringSSL symbols"},
+		{name: "rules for a module", args: []string{"rules", "--module", "v1.0.0", "--format", "text"}, wantCode: 0, wantStdout: "Rules for module v1.0.0.\n"},
+		{name: "rules unknown module", args: []string{"rules", "--module", "v9.9.9"}, wantCode: 2, wantStderr: `--module "v9.9.9" isn't a module version fipsy knows`},
+		{name: "rules extra argument", args: []string{"rules", "extra"}, wantCode: 2, wantStderr: "takes no arguments"},
 		{name: "version help", args: []string{"version", "-h"}, wantCode: 0, wantStderr: "-format"},
 		{name: "version bad format", args: []string{"version", "--format", "yaml"}, wantCode: 2, wantStderr: `unknown format "yaml"`},
 		{name: "version bad flag", args: []string{"version", "--nope"}, wantCode: 2, wantStderr: "nope"},
@@ -74,6 +80,55 @@ func TestRun_versionJSON(t *testing.T) {
 			}
 			if want := thisFipsy(); !reflect.DeepEqual(got, want) {
 				t.Errorf("version = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestRun_rulesJSON(t *testing.T) {
+	t.Parallel()
+
+	ids := func(rules []policy.Rule) []string {
+		var out []string
+		for _, r := range rules {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	all := ids(slices.DeleteFunc(policy.Rules(), func(r policy.Rule) bool { return r.ID == "c-crypto" }))
+	tests := []struct {
+		module    string
+		wantBuild []policy.BuildRule
+		wantUses  []string
+	}{
+		{module: "", wantBuild: policy.AllBuildRules(), wantUses: all},
+		{module: "v1.0.0", wantUses: ids(policy.SourceRules("v1.0.0"))},
+		{module: "v1.26.0", wantUses: ids(policy.SourceRules("v1.26.0"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.module, func(t *testing.T) {
+			t.Parallel()
+
+			if tt.module != "" {
+				m, _ := policy.ModuleByVersion(tt.module)
+				tt.wantBuild = policy.BuildRules(&m)
+			}
+			var stdout, stderr bytes.Buffer
+			if err := run([]string{"rules", "--module", tt.module}, &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr.String())
+			}
+			var got rulesReport
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("stdout isn't JSON: %v", err)
+			}
+			if got.Schema != reportSchema || got.Module != tt.module {
+				t.Errorf("schema, module = %d, %q", got.Schema, got.Module)
+			}
+			if !reflect.DeepEqual(got.Build, tt.wantBuild) {
+				t.Errorf("build = %+v, want %+v", got.Build, tt.wantBuild)
+			}
+			if !slices.Equal(ids(got.Uses), tt.wantUses) || !slices.Equal(ids(got.Linked), ids(policy.LinkedRules())) {
+				t.Errorf("uses = %q, linked = %q; want %q and the linked rules", ids(got.Uses), ids(got.Linked), tt.wantUses)
 			}
 		})
 	}

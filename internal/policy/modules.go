@@ -119,6 +119,15 @@ func newestActive() (Module, bool) {
 	return Module{}, false
 }
 
+// ModuleByVersion returns the module with version v, such as "v1.26.0".
+func ModuleByVersion(v string) (Module, bool) {
+	i := slices.IndexFunc(modules, func(m Module) bool { return m.Version == v })
+	if i < 0 {
+		return Module{}, false
+	}
+	return modules[i], true
+}
+
 // ModuleVersions lists the module versions fipsy knows, newest first.
 func ModuleVersions() []string {
 	return slices.Clone(allModules)

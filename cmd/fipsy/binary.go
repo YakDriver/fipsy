@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
 	"debug/elf"
 	"debug/gosym"
 	"debug/macho"
 	"debug/pe"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,25 +25,52 @@ import (
 
 // binaryReport is the output of fipsy binary.
 type binaryReport struct {
+	Schema int `json:"schema"`
 	// Fipsy is the fipsy that wrote the report.
-	Fipsy fipsyInfo `json:"fipsy"`
-	File  string    `json:"file"`
+	Fipsy  fipsyInfo    `json:"fipsy"`
+	Inputs binaryInputs `json:"inputs"`
 	// Main is the main module path and version from build info.
 	Main string `json:"main"`
 	policy.Build
+	Scope    binaryScope `json:"scope"`
+	Criteria criteria    `json:"criteria"`
 	// Linked lists packages with functions linked into the binary that
 	// implement cryptography outside the module. They don't change the exit
 	// code: linked isn't executed.
 	Linked []policy.Linked `json:"linked"`
+	Notes  []string        `json:"notes"`
 }
 
-// linkedNotes explain what linked evidence can and can't show.
+// binaryInputs identify the file the report is about.
+type binaryInputs struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+}
+
+// binaryScope is what the binary's checks covered and what they didn't.
+type binaryScope struct {
+	In  []scopeItem `json:"in"`
+	Out []scopeItem `json:"out"`
+}
+
+// binaryScopeItems are what fipsy binary covers and doesn't.
+var binaryScopeItems = binaryScope{
+	In: []scopeItem{
+		{Item: "Build info", Reason: "The Go version, GOFIPS140, DefaultGODEBUG, GOEXPERIMENT, CGO_ENABLED, tags, and platform that the go command recorded."},
+		{Item: "Linked functions", Reason: "Go function names from the symbol table or pclntab, and C symbols."},
+	},
+	Out: slices.Concat([]scopeItem{
+		{Item: "Whether linked functions run", Reason: "Linked functions are in the binary, but that doesn't mean they run. A function behind a runtime condition is still linked."},
+		{Item: "How functions are called", Reason: "A binary doesn't show arguments, such as key sizes or nonces. fipsy scan checks them in source."},
+	}, buildLimits),
+}
+
+// linkedNotes explain what linked evidence can show.
 var linkedNotes = []string{
-	"Linked functions are in the binary, but that doesn't mean they run. A function behind a runtime condition is still linked.",
 	"crypto/tls and crypto/x509 link several of these for protocols and certificates that FIPS 140-3 mode rejects. A call graph (milestone 3) separates the program's own uses.",
 }
 
-func cmdBinary(args []string, stdout, stderr io.Writer) error {
+func cmdBinary(args []string, stdout, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("binary", flag.ContinueOnError)
 	f := addFormat(fs)
 	if help, err := parse(fs, args, stderr); help || err != nil {
@@ -51,23 +80,38 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%w: binary takes one file", errUsage)
 	}
 
+	// One open file for everything, so the hash, build info, and symbols
+	// are all of the same file, even if another replaces it at the path
+	// meanwhile.
 	file := fs.Arg(0)
-	info, err := readBuildInfo(file)
+	bin, err := os.Open(file) //nolint:gosec // G304: reading the file the user names is the command's job.
 	if err != nil {
 		return fmt.Errorf("reading build info: %w", err)
 	}
-	funcs, cSyms, err := symbols(file)
+	defer func() { err = errors.Join(err, bin.Close()) }()
+	sum, err := readerSHA256(bin)
+	if err != nil {
+		return fmt.Errorf("hashing %s: %w", file, err)
+	}
+	info, err := readBuildInfo(bin)
+	if err != nil {
+		return fmt.Errorf("reading build info: %w", err)
+	}
+	funcs, cSyms, err := symbols(bin)
 	if err != nil {
 		return fmt.Errorf("reading symbols: %w", err)
 	}
 	r := binaryReport{
+		Schema: reportSchema,
 		Fipsy:  thisFipsy(),
-		File:   file,
+		Inputs: binaryInputs{File: file, SHA256: sum},
 		Main:   strings.TrimSpace(info.Main.Path + " " + info.Main.Version),
 		Build:  policy.CheckBuild(policy.SettingsFromBuildInfo(info)),
+		Scope:  binaryScopeItems,
 		Linked: policy.ClassifyLinked(funcs, cSyms, moduleVersions(info)),
+		Notes:  slices.Clone(linkedNotes),
 	}
-	r.Notes = append(r.Notes, linkedNotes...)
+	r.Criteria = criteria{Build: policy.BuildRules(r.Module), Linked: policy.LinkedRules()}
 	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
 		return err
 	}
@@ -80,15 +124,24 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 // readBuildInfo reads a binary's build info. debug/buildinfo can't read a Wasm
 // module because the Go linker doesn't write the build info blob into one
 // (go.dev/issue/73741), so a Wasm module's comes from readWasm.
-func readBuildInfo(file string) (*debug.BuildInfo, error) {
-	w, err := readWasm(file)
+func readBuildInfo(r io.ReaderAt) (*debug.BuildInfo, error) {
+	w, err := readWasm(r)
 	if errors.Is(err, errNotWasm) {
-		return buildinfo.ReadFile(file)
+		return buildinfo.Read(r)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return w.buildInfo()
+}
+
+// readerSHA256 returns the hex SHA-256 of all of r.
+func readerSHA256(r io.ReaderAt) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(r, 0, math.MaxInt64)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // moduleVersions maps the main module and each dependency to the version
@@ -114,7 +167,8 @@ func moduleVersions(info *debug.BuildInfo) map[string]string {
 func (r binaryReport) text(w io.Writer) error {
 	s := r.Settings
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n%s: %s\n", r.Fipsy, r.File, r.Main)
+	fmt.Fprintf(&b, "%s\n%s: %s\n", r.Fipsy, r.Inputs.File, r.Main)
+	fmt.Fprintf(&b, "  sha256:%s\n", r.Inputs.SHA256)
 	fmt.Fprintf(&b, "  %s %s/%s, CGO_ENABLED=%s", s.GoVersion, s.GOOS, s.GOARCH, s.CGOEnabled)
 	if s.Tags != "" {
 		fmt.Fprintf(&b, ", -tags=%s", s.Tags)
@@ -127,6 +181,9 @@ func (r binaryReport) text(w io.Writer) error {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",
 			m.Version, m.CMVP, m.Status, m.Sunset, strings.Join(m.CAVP, ", "))
 	}
+	b.WriteString("Scope:\n")
+	writeScope(&b, r.Scope.In, r.Scope.Out)
+	r.Criteria.text(&b, moduleVersion(r.Module))
 	for _, f := range r.Findings {
 		fmt.Fprintf(&b, "%s %s (%s): %s\n  Source: %s\n",
 			strings.ToUpper(f.Level), f.Rule, strings.Join(f.Evidence, ", "), f.Message, f.Source)
@@ -179,8 +236,8 @@ func orUnset(v string) string {
 // symbols returns the Go function names from a binary's pclntab and its C
 // symbols: dynamic imports and, when the binary isn't stripped, its symbol
 // table. The pclntab survives -ldflags=-s, which removes the symbol table.
-func symbols(file string) (funcs, cSyms []string, err error) {
-	obj, err := readObject(file)
+func symbols(r io.ReaderAt) (funcs, cSyms []string, err error) {
+	obj, err := readObject(r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -202,24 +259,21 @@ func symbols(file string) (funcs, cSyms []string, err error) {
 	return funcs, obj.cSyms, nil
 }
 
-// readObject reads what symbols needs from an ELF, Mach-O, or PE file. An
-// error closing the file is returned too.
-func readObject(file string) (o object, err error) {
-	if f, ferr := elf.Open(file); ferr == nil {
-		defer func() { err = errors.Join(err, f.Close()) }()
+// readObject reads what symbols needs from an ELF, Mach-O, PE, or Wasm
+// file.
+func readObject(r io.ReaderAt) (object, error) {
+	if f, err := elf.NewFile(r); err == nil {
 		return elfObject(f)
 	}
-	if f, ferr := macho.Open(file); ferr == nil {
-		defer func() { err = errors.Join(err, f.Close()) }()
+	if f, err := macho.NewFile(r); err == nil {
 		return machoObject(f)
 	}
-	if f, ferr := pe.Open(file); ferr == nil {
-		defer func() { err = errors.Join(err, f.Close()) }()
+	if f, err := pe.NewFile(r); err == nil {
 		return peObject(f)
 	}
 	// A Wasm module has no C symbols: cgo doesn't support js/wasm or
 	// wasip1/wasm.
-	w, err := readWasm(file)
+	w, err := readWasm(r)
 	if errors.Is(err, errNotWasm) {
 		return object{}, errors.New("unsupported format: want ELF, Mach-O, PE, or Wasm")
 	}
@@ -470,13 +524,8 @@ func (m *wasmModule) buildInfo() (*debug.BuildInfo, error) {
 }
 
 // readWasm reads a Wasm module, or returns errNotWasm.
-func readWasm(file string) (_ *wasmModule, err error) {
-	f, err := os.Open(file) //nolint:gosec // G304: reading the file the user names is the command's job.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-
+func readWasm(r io.ReaderAt) (*wasmModule, error) {
+	f := io.NewSectionReader(r, 0, math.MaxInt64)
 	header := make([]byte, 8)
 	if _, err := io.ReadFull(f, header); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, errNotWasm

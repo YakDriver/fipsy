@@ -27,17 +27,17 @@ import (
 
 // scanReport is the output of fipsy scan.
 type scanReport struct {
+	Schema int `json:"schema"`
 	// Fipsy is the fipsy that wrote the report.
-	Fipsy fipsyInfo `json:"fipsy"`
+	Fipsy  fipsyInfo  `json:"fipsy"`
+	Inputs scanInputs `json:"inputs"`
 	// Target is the build the scan assumes. DefaultGODEBUG is per package.
 	Target policy.Settings `json:"target"`
 	// Module is the module version the target's GOFIPS140 names, or nil.
-	Module *policy.Module `json:"module"`
-	// Config is the fipsy.hcl the scan loaded, or empty for the defaults.
-	Config string `json:"config"`
-	// FailOn lists the classes of use that fail the scan.
-	FailOn   []string      `json:"fail_on"`
-	Packages []scanPackage `json:"packages"`
+	Module   *policy.Module `json:"module"`
+	Scope    scanScope      `json:"scope"`
+	Criteria criteria       `json:"criteria"`
+	Packages []scanPackage  `json:"packages"`
 	// Uses are references in the scanned packages' source to cryptography
 	// that a rule covers, sorted by position. A waived use keeps its class
 	// and doesn't fail the scan.
@@ -46,6 +46,37 @@ type scanReport struct {
 	// the scan.
 	Waivers []policy.WaiverFinding `json:"waiver_findings"`
 	Notes   []string               `json:"notes"`
+}
+
+// scanInputs are what the scan was given, after fipsy.hcl and flags: with
+// the same inputs and fipsy, a scan gives the same report.
+type scanInputs struct {
+	// Patterns are the package patterns, from the command line or the
+	// config.
+	Patterns []string `json:"patterns"`
+	// Config is the fipsy.hcl the scan loaded, or empty for the defaults.
+	Config string `json:"config"`
+	// Sources are the files the config was read from, with their SHA-256.
+	Sources []config.Source `json:"sources"`
+	// FailOn lists the classes of use that fail the scan.
+	FailOn       []string `json:"fail_on"`
+	IncludeTests bool     `json:"include_tests"`
+	// Module is the module version the policy requires, or empty.
+	Module string `json:"module"`
+	// GOFLAGS are the go environment's flags, as go env reports them, which
+	// can choose the source: -modfile, -mod, -overlay, or -tags. A path
+	// inside the scanned tree is relative to it.
+	GOFLAGS []string `json:"GOFLAGS"`
+}
+
+// scanScope is what the scan's checks covered and what they didn't.
+type scanScope struct {
+	In  []scopeItem `json:"in"`
+	Out []scopeItem `json:"out"`
+	// Packages are the packages whose source was scanned for uses, and
+	// Modules the modules that provide them, as path or path@version.
+	Packages []string `json:"packages"`
+	Modules  []string `json:"modules"`
 }
 
 // scanPackage is one main package's declared settings and findings.
@@ -69,13 +100,40 @@ type goDebugLine struct {
 var scanNotes = []string{
 	"GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.",
 	"Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
-	"Uses are references in the scanned packages, not in their dependencies. A reference doesn't mean main can reach it.",
 }
 
-const (
-	noTestsNote   = "Test files are out of scope: their uses aren't reported, and their //go:debug directives affect only test binaries. --include-tests adds their uses."
-	withTestsNote = "Test files are in scope (--include-tests) for uses. Their //go:debug directives still don't count: they affect only test binaries."
-)
+// count returns n and noun, plural unless n is 1, as in "2 packages".
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// scanScopeFor returns what a scan of pkgs, with mains among them, covers
+// and doesn't.
+func scanScopeFor(pkgs, mods []string, mains int, includeTests bool) scanScope {
+	s := scanScope{
+		In: []scopeItem{
+			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to cryptography that a rule covers."},
+			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
+		},
+		Out: []scopeItem{
+			{Item: "Dependencies' source", Reason: "Only references in the scanned packages are uses. A dependency's own uses of cryptography aren't checked."},
+			{Item: "Whether a use runs", Reason: "A reference in source doesn't mean the program reaches or calls it."},
+		},
+		Packages: pkgs,
+		Modules:  mods,
+	}
+	if includeTests {
+		s.In = append(s.In, scopeItem{Item: "Test files", Reason: "include_tests or --include-tests is set, so their uses are reported."})
+	} else {
+		s.Out = append(s.Out, scopeItem{Item: "Test files", Reason: "Tests don't ship, so their uses aren't reported by default. --include-tests adds them."})
+	}
+	s.Out = append(s.Out, scopeItem{Item: "//go:debug directives in test files", Reason: "They affect only test binaries."})
+	s.Out = append(s.Out, buildLimits...)
+	return s
+}
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -180,19 +238,29 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 
 	base := policy.CheckBuild(target)
-	testsNote := noTestsNote
-	if *includeTests {
-		testsNote = withTestsNote
+	inputs := scanInputs{
+		Patterns: patterns, Config: rootPath(root, conf.File), Sources: []config.Source{},
+		FailOn: failOn, IncludeTests: *includeTests, Module: conf.Policy.Module,
+	}
+	for _, src := range conf.Sources {
+		inputs.Sources = append(inputs.Sources, config.Source{Path: rootPath(root, src.Path), SHA256: src.SHA256})
 	}
 	r := scanReport{
-		Fipsy: thisFipsy(), Target: target, Module: base.Module, Config: rootPath(root, conf.File), FailOn: failOn,
-		Notes: slices.Concat(scanNotes, []string{testsNote}, base.Notes),
+		Schema: reportSchema, Fipsy: thisFipsy(), Inputs: inputs, Target: target, Module: base.Module,
+		Criteria: criteria{Build: policy.BuildRules(base.Module), Uses: policy.SourceRules(moduleVersion(base.Module))},
+		Notes:    slices.Clone(scanNotes),
+	}
+	if conf.Policy.Module != "" {
+		r.Criteria.Build = append(r.Criteria.Build, policy.BuildRule{
+			ID: "module-required", Level: policy.LevelFail,
+			Check: "GOFIPS140 selects module " + conf.Policy.Module + ", which the policy requires.", Source: inputs.Config,
+		})
 	}
 	for _, p := range pkgs {
 		s := target
 		s.DefaultGODEBUG = p.DefaultGODEBUG
 		b := policy.CheckBuild(s)
-		b.RequireModule(conf.Policy.Module, r.Config)
+		b.RequireModule(conf.Policy.Module, inputs.Config)
 
 		lines, err := sourceGoDebug(p)
 		if err != nil {
@@ -219,11 +287,14 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
-	var imports map[string]bool
-	if r.Uses, r.Waivers, imports, err = sourceUses(*dir, env, patterns, buildFlags, cfg); err != nil {
+	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg)
+	if err != nil {
 		return err
 	}
-	r.Notes = append(r.Notes, policy.ImportNotes(imports)...)
+	r.Uses, r.Waivers = src.uses, src.waivers
+	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
+	r.Scope = scanScopeFor(src.packages, src.modules, len(pkgs), *includeTests)
+	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
 		if w := r.Uses[i].Waived; w != nil {
@@ -252,16 +323,32 @@ func (r scanReport) text(w io.Writer) error {
 	t := r.Target
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", r.Fipsy)
+	in := r.Inputs
+	fmt.Fprintf(&b, "Inputs: %s, config %s", strings.Join(in.Patterns, " "), cmp.Or(in.Config, "none"))
+	for _, src := range in.Sources {
+		fmt.Fprintf(&b, ", %s sha256:%s", src.Path, src.SHA256)
+	}
+	if len(in.GOFLAGS) > 0 {
+		fmt.Fprintf(&b, ", GOFLAGS %s", strings.Join(in.GOFLAGS, " "))
+	}
+	b.WriteString("\n")
 	fmt.Fprintf(&b, "Target: %s %s/%s, CGO_ENABLED=%s, GOFIPS140=%s", t.GoVersion, t.GOOS, t.GOARCH, t.CGOEnabled, orUnset(t.GOFIPS140))
 	if t.GOEXPERIMENT != "" {
 		fmt.Fprintf(&b, ", GOEXPERIMENT=%s", t.GOEXPERIMENT)
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "Policy: fail on %s (config: %s)\n", cmp.Or(strings.Join(r.FailOn, ", "), "no class of use"), cmp.Or(r.Config, "none"))
+	fmt.Fprintf(&b, "Policy: fail on %s", cmp.Or(strings.Join(in.FailOn, ", "), "no class of use"))
+	if in.Module != "" {
+		fmt.Fprintf(&b, ", module %s required", in.Module)
+	}
+	b.WriteString("\n")
 	if m := r.Module; m != nil {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",
 			m.Version, m.CMVP, m.Status, m.Sunset, strings.Join(m.CAVP, ", "))
 	}
+	fmt.Fprintf(&b, "Scope: %s in %s\n", count(len(r.Scope.Packages), "package"), cmp.Or(strings.Join(r.Scope.Modules, ", "), "no module"))
+	writeScope(&b, r.Scope.In, r.Scope.Out)
+	r.Criteria.text(&b, moduleVersion(r.Module))
 	for _, p := range r.Packages {
 		fmt.Fprintf(&b, "%s: DefaultGODEBUG=%s\n", p.Package, orUnset(p.DefaultGODEBUG))
 		for _, l := range p.GoDebug {
@@ -306,10 +393,15 @@ func (r scanReport) text(w io.Writer) error {
 
 // rootPath returns path, a file at the module or workspace root, relative to
 // base, which is at or below that root. Like relPath, it keeps reports from
-// depending on where the tree is checked out.
+// depending on where the tree is checked out. base has its symlinks
+// resolved, so path is resolved too: the go command reports GOMOD and
+// GOWORK as it found them, such as /var/... for /private/var/... on macOS.
 func rootPath(base, path string) string {
 	if path == "" {
 		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
 	rel, err := filepath.Rel(base, path)
 	if err != nil {
@@ -629,12 +721,24 @@ func loadConfig(dir string) (config.Config, error) {
 	return config.Default(), nil
 }
 
-// sourceUses runs the analyzer, with acfg, on the packages matching patterns
-// and returns their uses, sorted by position, their waiver findings, and the
-// paths they import. A package that doesn't load or
-// type-check is an error, because the analyzer would skip it and the report
-// would look clean.
-func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) ([]policy.Use, []policy.WaiverFinding, map[string]bool, error) {
+// sourceResult is what sourceUses finds in the scanned packages.
+type sourceResult struct {
+	// uses are sorted by position.
+	uses    []policy.Use
+	waivers []policy.WaiverFinding
+	// imports holds the paths the packages import.
+	imports map[string]bool
+	// packages are the scanned packages' paths, and modules the modules
+	// that provide them, as path or path@version, both sorted.
+	packages, modules []string
+	// goflags are go env GOFLAGS, split.
+	goflags []string
+}
+
+// sourceUses runs the analyzer, with acfg, on the packages matching
+// patterns. A package that doesn't load or type-check is an error, because
+// the analyzer would skip it and the report would look clean.
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) (sourceResult, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
@@ -648,11 +752,11 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	// includes the go env file.
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
-		return nil, nil, nil, err
+		return sourceResult{}, err
 	}
 	flags, err := splitQuoted(strings.TrimSpace(string(out)))
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("parsing GOFLAGS: %w", err)
+		return sourceResult{}, fmt.Errorf("parsing GOFLAGS: %w", err)
 	}
 	if slices.ContainsFunc(flags, isModfileFlag) {
 		var rest []string
@@ -665,35 +769,44 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		}
 		goflags, err := joinQuoted(rest)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("GOFLAGS: %w", err)
+			return sourceResult{}, fmt.Errorf("GOFLAGS: %w", err)
 		}
 		// The last value of a variable wins.
 		cfg.Env = append(cfg.Env, "GOFLAGS="+goflags)
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("loading packages: %w", err)
+		return sourceResult{}, fmt.Errorf("loading packages: %w", err)
 	}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return nil, nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+			return sourceResult{}, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
 		}
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
 	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, pkgs, nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return sourceResult{}, err
 	}
 	uses, waivers, imports := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}
+	pkgPaths, mods := map[string]bool{}, map[string]bool{}
 	for _, act := range g.Roots {
 		if act.Err != nil {
-			return nil, nil, nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
+			return sourceResult{}, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
 		}
 		res := act.Result.(analyzer.Result)
 		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
 		for path := range act.Package.Imports {
 			imports[path] = true
+		}
+		// A test variant has the package's path. The test main the go
+		// command generates isn't the program's source.
+		if !generatedTestMain(act.Package) {
+			pkgPaths[act.Package.PkgPath] = true
+		}
+		if m := act.Package.Module; m != nil {
+			mods[moduleID(m)] = true
 		}
 	}
 	// With tests, a package's files are also in its test variant, so the
@@ -701,7 +814,47 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	slices.SortFunc(uses, compareUses)
 	slices.SortFunc(waivers, compareWaivers)
 	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
-	return uses, slices.Compact(waivers), imports, nil
+	return sourceResult{
+		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags,
+		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
+	}, nil
+}
+
+// goFlagsPaths returns flags with the values of path flags (-modfile and
+// -overlay) made relative to root when they're absolute paths inside it.
+func goFlagsPaths(root string, flags []string) []string {
+	out := []string{}
+	for _, f := range flags {
+		for _, name := range []string{"-modfile=", "--modfile=", "-overlay=", "--overlay="} {
+			if v, ok := strings.CutPrefix(f, name); ok && filepath.IsAbs(v) {
+				if rel := relPath(root, v); rel != v {
+					f = name + rel
+				}
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// generatedTestMain reports whether p is the main package the go command
+// generates for a package's tests. Its path is the package's with .test
+// appended, which a real package's can be too, but its one Go file is in
+// the build cache rather than its directory.
+func generatedTestMain(p *packages.Package) bool {
+	return p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test") && len(p.GoFiles) > 0 &&
+		!slices.ContainsFunc(p.GoFiles, func(f string) bool { return filepath.Dir(f) == p.Dir })
+}
+
+// moduleID identifies the module that provides a package's source: path or
+// path@version, and for a replacement, " => " and the replacement's path or
+// path@version.
+func moduleID(m *packages.Module) string {
+	id := strings.TrimSuffix(m.Path+"@"+m.Version, "@")
+	if r := m.Replace; r != nil {
+		id += " => " + strings.TrimSuffix(r.Path+"@"+r.Version, "@")
+	}
+	return id
 }
 
 func compareWaivers(a, b policy.WaiverFinding) int {

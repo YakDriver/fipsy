@@ -4,6 +4,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,10 +28,24 @@ const FileName = "fipsy.hcl"
 // Config is a loaded fipsy.hcl, with defaults for what it doesn't set.
 type Config struct {
 	// File is the path the config came from, or empty for the defaults.
-	File    string
+	File string
+	// Sources are the files read, the config first and then its waiver
+	// files, so a report can show exactly what it was given.
+	Sources []Source
 	Target  Target
 	Policy  Policy
 	Waivers []Waiver
+}
+
+// Source is a file a config was read from.
+type Source struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+func source(path string, data []byte) Source {
+	sum := sha256.Sum256(data)
+	return Source{Path: path, SHA256: hex.EncodeToString(sum[:])}
 }
 
 // Target is the build a scan assumes. Empty fields leave the choice to the
@@ -128,6 +144,7 @@ func Load(path string) (c Config, err error) {
 	if err != nil {
 		return c, fmt.Errorf("reading config: %w", err)
 	}
+	c.Sources = []Source{source(path, src)}
 	body, diags := parse(src, path)
 	if diags.HasErrors() {
 		return c, errors.Join(diags.Errs()...)
@@ -154,8 +171,11 @@ func Load(path string) (c Config, err error) {
 		}
 	}
 	for _, f := range files {
-		ws, d := loadWaivers(root, filepath.Dir(path), f, filesAttr)
+		ws, src, d := loadWaivers(root, filepath.Dir(path), f, filesAttr)
 		c.Waivers, diags = append(c.Waivers, ws...), append(diags, d...)
+		if src != nil {
+			c.Sources = append(c.Sources, *src)
+		}
 	}
 	diags = append(diags, uniqueWaivers(c.Waivers)...)
 	// One line for each error, each with its file and line.
@@ -173,14 +193,16 @@ func parse(src []byte, path string) (hcl.Body, hcl.Diagnostics) {
 // loadWaivers reads the waiver file name in root, the config file's
 // directory dir. It holds only waiver blocks. from is the waiver_files
 // attribute that names it.
-func loadWaivers(root *os.Root, dir, name string, from *hcl.Attribute) ([]Waiver, hcl.Diagnostics) {
-	src, err := root.ReadFile(filepath.FromSlash(name))
+func loadWaivers(root *os.Root, dir, name string, from *hcl.Attribute) ([]Waiver, *Source, hcl.Diagnostics) {
+	data, err := root.ReadFile(filepath.FromSlash(name))
 	if err != nil {
-		return nil, invalid(from, "Can't read waiver file %q: %s.", name, err)
+		return nil, nil, invalid(from, "Can't read waiver file %q: %s.", name, err)
 	}
-	body, diags := parse(src, filepath.Join(dir, filepath.FromSlash(name)))
+	path := filepath.Join(dir, filepath.FromSlash(name))
+	src := source(path, data)
+	body, diags := parse(data, path)
 	if diags.HasErrors() {
-		return nil, diags
+		return nil, &src, diags
 	}
 	content, d := body.Content(waiverFileSchema)
 	diags = append(diags, d...)
@@ -189,7 +211,7 @@ func loadWaivers(root *os.Root, dir, name string, from *hcl.Attribute) ([]Waiver
 		w, d := decodeWaiver(b)
 		ws, diags = append(ws, w), append(diags, d...)
 	}
-	return ws, diags
+	return ws, &src, diags
 }
 
 // once reports b if an earlier block in blocks has its type.

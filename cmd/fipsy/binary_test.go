@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
 )
 
 // buildHello builds testdata/hello for linux/amd64 with GOFIPS140 set.
@@ -102,8 +106,25 @@ func TestBinary(t *testing.T) {
 			if want := thisFipsy(); !reflect.DeepEqual(r.Fipsy, want) {
 				t.Errorf("fipsy = %+v, want %+v", r.Fipsy, want)
 			}
-			if r.File != bin || !strings.HasPrefix(r.Main, "hello ") {
-				t.Errorf("file, main = %q, %q; want %q, %q and a version", r.File, r.Main, bin, "hello")
+			if sum := fileSum(t, bin); r.Schema != reportSchema || r.Inputs.SHA256 != sum {
+				t.Errorf("schema, sha256 = %d, %s; want %d, %s", r.Schema, r.Inputs.SHA256, reportSchema, sum)
+			}
+			// Rules carry unexported fields that JSON doesn't, so compare IDs.
+			var linked, want []string
+			for _, l := range r.Criteria.Linked {
+				linked = append(linked, l.ID)
+			}
+			for _, l := range policy.LinkedRules() {
+				want = append(want, l.ID)
+			}
+			if !reflect.DeepEqual(r.Criteria.Build, policy.BuildRules(r.Module)) || !slices.Equal(linked, want) || r.Criteria.Uses != nil {
+				t.Errorf("criteria = %+v, want the build rules for the module and the linked rules", r.Criteria)
+			}
+			if !reflect.DeepEqual(r.Scope, binaryScopeItems) {
+				t.Errorf("scope = %+v, want %+v", r.Scope, binaryScopeItems)
+			}
+			if r.Inputs.File != bin || !strings.HasPrefix(r.Main, "hello ") {
+				t.Errorf("file, main = %q, %q; want %q, %q and a version", r.Inputs.File, r.Main, bin, "hello")
 			}
 		})
 	}
@@ -120,10 +141,50 @@ func TestBinary_text(t *testing.T) {
 	if want := thisFipsy().String() + "\n" + bin + ": hello "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
-	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: "} {
+	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: ", "\n  sha256:", "Scope:\n  In: Build info. ", "  Out: Whether linked functions run. ", "Criteria for module v1.26.0, with sources in the JSON report:\n  12 build checks: gofips140-unset, ", "\n  41 linked rules: des, ", ", c-crypto\n"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
+	}
+}
+
+// fileSum returns the hex SHA-256 of the file at path.
+func fileSum(t *testing.T, path string) string {
+	t.Helper()
+
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := dir.ReadFile(filepath.Base(path))
+	if err := errors.Join(err, dir.Close()); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// TestBinary_symlink checks a binary named by a symlink in another
+// directory, as /usr/local/bin/app -> /opt/app/app.
+func TestBinary_symlink(t *testing.T) {
+	t.Parallel()
+
+	bin := buildHello(t, "v1.26.0")
+	link := filepath.Join(t.TempDir(), "app")
+	if err := os.Symlink(bin, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	want := fileSum(t, bin)
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"binary", link}, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	var r binaryReport
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		t.Fatalf("stdout isn't JSON: %v", err)
+	}
+	if r.Inputs.File != link || r.Inputs.SHA256 != want {
+		t.Errorf("inputs = %+v, want %s with sha256 %s", r.Inputs, link, want)
 	}
 }
 
@@ -608,16 +669,11 @@ func TestParseWasm(t *testing.T) {
 func TestReadWasm_notWasm(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
 	for name, data := range map[string]string{"empty": "", "short": "\x00as", "elf": "\x7fELF\x02\x01\x01\x00", "wasm v2": "\x00asm\x02\x00\x00\x00"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			file := filepath.Join(dir, name)
-			if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := readWasm(file); !errors.Is(err, errNotWasm) {
+			if _, err := readWasm(strings.NewReader(data)); !errors.Is(err, errNotWasm) {
 				t.Errorf("readWasm error = %v, want errNotWasm", err)
 			}
 		})

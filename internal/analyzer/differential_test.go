@@ -90,6 +90,7 @@ var notCompared = map[string]string{
 	"tls-chacha20poly1305": "linked only, inside crypto/tls",
 	"tls-chacha20":         "linked only, inside crypto/tls",
 	"tls-poly1305":         "linked only, inside crypto/tls",
+	"c-crypto":             "linked only, C symbols in a binary",
 }
 
 // moduleRule reports whether a rule covers code outside the standard

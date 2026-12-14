@@ -27,6 +27,13 @@ type Linked struct {
 	Evidence  []string `json:"evidence"`
 }
 
+// cCrypto is the rule for C symbols of OpenSSL or BoringSSL.
+var cCrypto = Rule{
+	ID: "c-crypto", Class: ClassOutsideModule, Modules: allModules,
+	Reason: "OpenSSL or BoringSSL symbols: a C library, not the Go Cryptographic Module",
+	Source: goDoc,
+}
+
 // cPrefixes are C symbol prefixes of OpenSSL and BoringSSL.
 var cPrefixes = []string{"EVP_", "OPENSSL_", "CRYPTO_", "BN_", "SSL_"}
 
@@ -63,7 +70,7 @@ func ClassifyLinked(funcs, cSymbols []string, deps map[string]string) []Linked {
 		}
 		l := byPkg["C"]
 		if l == nil {
-			l = &Linked{Package: "C", Rule: "c-crypto", Reason: "OpenSSL or BoringSSL symbols: a C library, not the Go Cryptographic Module", Source: goDoc, Evidence: []string{EvidenceLinked}}
+			l = &Linked{Package: "C", Rule: cCrypto.ID, Reason: cCrypto.Reason, Source: cCrypto.Source, Evidence: []string{EvidenceLinked}}
 			byPkg["C"] = l
 		}
 		l.Functions = append(l.Functions, s)

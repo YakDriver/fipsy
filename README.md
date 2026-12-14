@@ -9,10 +9,19 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `fipsy scan [packages]` | Build settings, and uses in the packages' source. |
 | `fipsy binary <file>` | A built program's build settings, and the cryptography linked into it. |
 | `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for CI and editors. |
+| `fipsy rules [--module v]` | Lists the build checks and rules, with their module versions and sources. |
 
 `fipsy scan` and `fipsy binary` print JSON by default, or text with `--format text`. They exit 0 when clean, 1 for findings, and 2 on error.
 
 Each report starts with the fipsy that wrote it: its version, the Go it was built with, when its policy data was last checked, and, for a build from a checkout, the commit and whether the tree was modified. `fipsy version` prints the same.
+
+Each report also records what it checked, so it can be read and rerun without knowing fipsy:
+
+- **Inputs:** the package patterns, `fail_on`, `include_tests`, the required module, the go environment's `GOFLAGS`, and the SHA-256 of `fipsy.hcl` and its waiver files. `fipsy binary` records the file's SHA-256, read from the same open file as everything else it reports.
+- **Scope:** what the checks covered and what they didn't, each with a reason, such as dependencies' source, test files, and a runtime `GODEBUG`. `fipsy scan` lists the packages and modules it scanned.
+- **Criteria:** the build checks and rules that apply to the target's module, with their sources. Text reports list them by ID.
+
+The JSON has a `schema` version, which changes when a field is removed or its meaning changes.
 
 ```sh
 go install github.com/YakDriver/fipsy/cmd/fipsy@latest

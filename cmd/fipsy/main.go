@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/YakDriver/fipsy/internal/policy"
@@ -23,6 +24,7 @@ it with a FIPS 140-3 policy.
 Usage:
   fipsy binary [flags] <file>    Check a built program's build settings.
   fipsy scan [flags] [packages]  Check declared build settings and crypto uses in source.
+  fipsy rules [flags]            List the rules, with their module versions and sources.
   fipsy version [flags]          Show fipsy's version.
   fipsy help                     Show this help.
 
@@ -73,6 +75,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdBinary(args[1:], stdout, stderr)
 	case "scan":
 		return cmdScan(args[1:], stdout, stderr)
+	case "rules":
+		return cmdRules(args[1:], stdout, stderr)
 	case "version":
 		return cmdVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -160,6 +164,64 @@ func emit(w io.Writer, f format, v any, text func(io.Writer) error) error {
 	return enc.Encode(v)
 }
 
+// reportSchema is the version of the JSON report format. It changes when a
+// field is removed or its meaning changes.
+const reportSchema = 1
+
+// scopeItem is something a report's checks cover or don't, and why.
+type scopeItem struct {
+	Item   string `json:"item"`
+	Reason string `json:"reason"`
+}
+
+// buildLimits are what build settings can't show, for every report.
+var buildLimits = []scopeItem{
+	{Item: "Runtime GODEBUG", Reason: "A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info."},
+	{Item: "Operating system versions and hardware", Reason: "fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware."},
+}
+
+// writeScope writes what a report covers and doesn't, one item a line.
+func writeScope(b *strings.Builder, in, out []scopeItem) {
+	for _, s := range in {
+		fmt.Fprintf(b, "  In: %s. %s\n", s.Item, s.Reason)
+	}
+	for _, s := range out {
+		fmt.Fprintf(b, "  Out: %s. %s\n", s.Item, s.Reason)
+	}
+}
+
+// criteria are the rules a report applied: the build checks, and the rules
+// for uses in source or for linked functions.
+type criteria struct {
+	Build  []policy.BuildRule `json:"build"`
+	Uses   []policy.Rule      `json:"uses,omitempty"`
+	Linked []policy.Rule      `json:"linked,omitempty"`
+}
+
+// text lists the criteria by ID. Their checks and sources are in the JSON
+// report.
+func (c criteria) text(b *strings.Builder, module string) {
+	target := "an unknown module"
+	if module != "" {
+		target = "module " + module
+	}
+	fmt.Fprintf(b, "Criteria for %s, with sources in the JSON report:\n", target)
+	ids := func(n int, id func(int) string) string {
+		s := make([]string, n)
+		for i := range n {
+			s[i] = id(i)
+		}
+		return strings.Join(s, ", ")
+	}
+	fmt.Fprintf(b, "  %s: %s\n", count(len(c.Build), "build check"), ids(len(c.Build), func(i int) string { return c.Build[i].ID }))
+	if len(c.Uses) > 0 {
+		fmt.Fprintf(b, "  %s: %s\n", count(len(c.Uses), "source rule"), ids(len(c.Uses), func(i int) string { return c.Uses[i].ID }))
+	}
+	if len(c.Linked) > 0 {
+		fmt.Fprintf(b, "  %s: %s\n", count(len(c.Linked), "linked rule"), ids(len(c.Linked), func(i int) string { return c.Linked[i].ID }))
+	}
+}
+
 // fipsyInfo identifies the fipsy that produced a report, so a saved report
 // can be traced and rerun. Everything comes from the binary's build info.
 type fipsyInfo struct {
@@ -239,4 +301,71 @@ func cmdVersion(args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(w, v)
 		return err
 	})
+}
+
+// rulesReport is the output of fipsy rules.
+type rulesReport struct {
+	Schema int `json:"schema"`
+	// Module is the module version the rules are for, or empty for every
+	// version.
+	Module string `json:"module"`
+	criteria
+}
+
+func cmdRules(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("rules", flag.ContinueOnError)
+	f := addFormat(fs)
+	module := fs.String("module", "", "list the rules for module `version`, such as v1.26.0 (default: every version)")
+	if help, err := parse(fs, args, stderr); help || err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%w: rules takes no arguments", errUsage)
+	}
+
+	r := rulesReport{Schema: reportSchema, Module: *module}
+	switch *module {
+	case "":
+		r.Build = policy.AllBuildRules()
+		// c-crypto is for C symbols in a binary, so it's only linked.
+		r.Uses = slices.DeleteFunc(policy.Rules(), func(x policy.Rule) bool { return x.ID == "c-crypto" })
+	default:
+		m, ok := policy.ModuleByVersion(*module)
+		if !ok {
+			return fmt.Errorf("%w: --module %q isn't a module version fipsy knows: %s", errUsage, *module, strings.Join(policy.ModuleVersions(), ", "))
+		}
+		r.Build, r.Uses = policy.BuildRules(&m), policy.SourceRules(*module)
+	}
+	r.Linked = policy.LinkedRules()
+	return emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) })
+}
+
+func (r rulesReport) text(w io.Writer) error {
+	var b strings.Builder
+	if r.Module != "" {
+		fmt.Fprintf(&b, "Rules for module %s.\n", r.Module)
+	}
+	b.WriteString("Build checks (evidence: declared):\n")
+	for _, c := range r.Build {
+		fmt.Fprintf(&b, "  %s (%s): %s\n    Source: %s\n", c.ID, c.Level, c.Check, c.Source)
+	}
+	b.WriteString("Source rules (evidence: referenced):\n")
+	for _, u := range r.Uses {
+		fmt.Fprintf(&b, "  %s (%s, %s): %s\n    Source: %s\n", u.ID, u.Class, strings.Join(u.Modules, " "), u.Reason, u.Source)
+	}
+	// Linked rules are source rules but c-crypto, which only a binary has.
+	var ids []string
+	b.WriteString("Linked rules (evidence: linked):\n")
+	for _, l := range r.Linked {
+		if slices.ContainsFunc(r.Uses, func(u policy.Rule) bool { return u.ID == l.ID }) {
+			ids = append(ids, l.ID)
+			continue
+		}
+		fmt.Fprintf(&b, "  %s (%s, %s): %s\n    Source: %s\n", l.ID, l.Class, strings.Join(l.Modules, " "), l.Reason, l.Source)
+	}
+	if len(ids) > 0 {
+		fmt.Fprintf(&b, "  And the source rules %s.\n", strings.Join(ids, ", "))
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }

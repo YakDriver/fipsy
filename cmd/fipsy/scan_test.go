@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -12,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/YakDriver/fipsy/internal/config"
 	"github.com/YakDriver/fipsy/internal/policy"
 )
 
@@ -171,7 +175,7 @@ func TestScan_text(t *testing.T) {
 	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded, want findings")
 	}
-	if want := thisFipsy().String() + "\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
+	if want := thisFipsy().String() + "\nInputs: ./..., config none\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{
@@ -569,10 +573,15 @@ func TestScan_defaultGoDebug(t *testing.T) {
 func TestScan_modfile(t *testing.T) {
 	tests := []struct {
 		name, goflags, modfile string
+		// abs puts the scanned directory before the modfile in GOFLAGS.
+		abs         bool
+		wantGOFLAGS []string
 	}{
-		{name: "plain", goflags: "-modfile=alt.mod", modfile: "alt.mod"},
-		{name: "quoted modfile with a space", goflags: "'-modfile=alt file.mod'", modfile: "alt file.mod"},
-		{name: "another quoted flag", goflags: `-modfile=alt.mod "-ldflags=-s -w"`, modfile: "alt.mod"},
+		{name: "plain", goflags: "-modfile=alt.mod", modfile: "alt.mod", wantGOFLAGS: []string{"-modfile=alt.mod"}},
+		{name: "quoted modfile with a space", goflags: "'-modfile=alt file.mod'", modfile: "alt file.mod", wantGOFLAGS: []string{"-modfile=alt file.mod"}},
+		{name: "another quoted flag", goflags: `-modfile=alt.mod "-ldflags=-s -w"`, modfile: "alt.mod", wantGOFLAGS: []string{"-modfile=alt.mod", "-ldflags=-s -w"}},
+		// The report doesn't depend on where the tree is.
+		{name: "absolute modfile", goflags: "-modfile=", modfile: "alt.mod", abs: true, wantGOFLAGS: []string{"-modfile=alt.mod"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -581,7 +590,11 @@ func TestScan_modfile(t *testing.T) {
 				tt.modfile: "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
 				"main.go":  "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
 			})
-			t.Setenv("GOFLAGS", tt.goflags)
+			goflags := tt.goflags
+			if tt.abs {
+				goflags += filepath.Join(dir, tt.modfile)
+			}
+			t.Setenv("GOFLAGS", goflags)
 
 			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
 			if code != 1 {
@@ -595,7 +608,30 @@ func TestScan_modfile(t *testing.T) {
 			if len(r.Uses) != 1 || r.Uses[0].Rule != "md5" {
 				t.Errorf("uses = %+v, want the md5 use", r.Uses)
 			}
+			if !slices.Equal(r.Inputs.GOFLAGS, tt.wantGOFLAGS) {
+				t.Errorf("inputs GOFLAGS = %q, want %q", r.Inputs.GOFLAGS, tt.wantGOFLAGS)
+			}
 		})
+	}
+}
+
+func TestGoFlagsPaths(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(string(filepath.Separator)+"src", "m")
+	got := goFlagsPaths(root, []string{
+		"-modfile=" + filepath.Join(root, "alt.mod"),
+		"--overlay=" + filepath.Join(root, "o", "overlay.json"),
+		"-modfile=" + filepath.Join(string(filepath.Separator)+"elsewhere", "x.mod"),
+		"-modfile=rel.mod",
+		"-mod=mod",
+	})
+	want := []string{"-modfile=alt.mod", "--overlay=o/overlay.json", "-modfile=" + filepath.Join(string(filepath.Separator)+"elsewhere", "x.mod"), "-modfile=rel.mod", "-mod=mod"}
+	if !slices.Equal(got, want) {
+		t.Errorf("goFlagsPaths = %q, want %q", got, want)
+	}
+	if got := goFlagsPaths(root, nil); got == nil || len(got) != 0 {
+		t.Errorf("goFlagsPaths(nil) = %#v, want empty and not nil", got)
 	}
 }
 
@@ -771,6 +807,11 @@ func TestScan_testModulePath(t *testing.T) {
 		if code != 0 || len(r.Packages) != 1 || r.Packages[0].Package != "example.test" {
 			t.Errorf("args %q: exit code = %d, packages = %+v; want 0 and example.test\n%s", args, code, r.Packages, stderr)
 		}
+		// The test main the go command generates, example.test.test, isn't
+		// scanned source.
+		if !slices.Equal(r.Scope.Packages, []string{"example.test"}) {
+			t.Errorf("args %q: scope packages = %q, want [example.test]", args, r.Scope.Packages)
+		}
 	}
 }
 
@@ -821,7 +862,17 @@ func TestScan_registeredSHA3(t *testing.T) {
 			if !slices.Equal(rules, want) {
 				t.Errorf("uses = %q, want %q", rules, want)
 			}
+			if !slices.Equal(r.Scope.Modules, []string{"r"}) {
+				t.Errorf("scope modules = %q, want [r]", r.Scope.Modules)
+			}
 		})
+	}
+	// Scanning the replaced package names the replacement.
+	tree := maps.Clone(files)
+	tree["main.go"] = "package main\n\nimport _ \"golang.org/x/crypto/sha3\"\n\nfunc main() {}\n"
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, tree), "--gofips140", "v1.26.0"}, validatedTarget, []string{".", "golang.org/x/crypto/sha3"})...)
+	if want := []string{"golang.org/x/crypto@v0.43.0 => ./xcrypto", "r"}; !slices.Equal(r.Scope.Modules, want) {
+		t.Errorf("scope modules = %q, want %q\n%s", r.Scope.Modules, want, stderr)
 	}
 }
 
@@ -996,9 +1047,9 @@ func TestScan_config(t *testing.T) {
 				pkgs = append(pkgs, p.Package)
 			}
 			if code != tt.wantCode || !slices.Equal(rules, tt.wantRules) || !slices.Equal(pkgs, tt.wantPackages) ||
-				r.Target.GOARCH != tt.wantGOARCH || !slices.Equal(r.FailOn, tt.wantFailOn) || r.Config != tt.wantConfig {
+				r.Target.GOARCH != tt.wantGOARCH || !slices.Equal(r.Inputs.FailOn, tt.wantFailOn) || r.Inputs.Config != tt.wantConfig {
 				t.Errorf("exit code %d, rules %q, packages %q, GOARCH %s, fail_on %q, config %q;\nwant %d, %q, %q, %s, %q, %q\n%s",
-					code, rules, pkgs, r.Target.GOARCH, r.FailOn, r.Config,
+					code, rules, pkgs, r.Target.GOARCH, r.Inputs.FailOn, r.Inputs.Config,
 					tt.wantCode, tt.wantRules, tt.wantPackages, tt.wantGOARCH, tt.wantFailOn, tt.wantConfig, stderr)
 			}
 		})
@@ -1114,9 +1165,9 @@ func TestScan_configBelowRoot(t *testing.T) {
 	}
 	dir := configModule(t, "target {\n  goarch = \""+goarch+"\"\n}\npolicy {\n  module = \"v1.0.0\"\n}\n")
 	r, code, stderr := scanJSON(t, "-C", filepath.Join(dir, "cmd"), "--gofips140", "v1.26.0", "--goos", "linux", "--goarch=", "./b")
-	if code != 1 || r.Config != "../fipsy.hcl" || r.Target.GOARCH != runtime.GOARCH || len(r.Packages) != 1 {
+	if code != 1 || r.Inputs.Config != "../fipsy.hcl" || r.Target.GOARCH != runtime.GOARCH || len(r.Packages) != 1 {
 		t.Fatalf("exit code %d, config %q, GOARCH %s, packages %d; want 1, ../fipsy.hcl, %s, 1\n%s",
-			code, r.Config, r.Target.GOARCH, len(r.Packages), runtime.GOARCH, stderr)
+			code, r.Inputs.Config, r.Target.GOARCH, len(r.Packages), runtime.GOARCH, stderr)
 	}
 	i := slices.IndexFunc(r.Packages[0].Findings, func(f policy.Finding) bool { return f.Rule == "module-required" })
 	if i < 0 || r.Packages[0].Findings[i].Source != "../fipsy.hcl" {
@@ -1172,8 +1223,9 @@ func TestScan_symlinkedDir(t *testing.T) {
 	t.Parallel()
 
 	dir := writeTree(t, map[string]string{
-		"go.mod":  "module s\n\ngo 1.27.5\n",
-		"main.go": "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"go.mod":    "module s\n\ngo 1.27.5\n",
+		"main.go":   "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"fipsy.hcl": "policy {\n  include_tests = false\n}\n",
 	})
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
@@ -1182,6 +1234,45 @@ func TestScan_symlinkedDir(t *testing.T) {
 	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", link, "--gofips140", "v1.26.0"}, validatedTarget)...)
 	if len(r.Uses) != 1 || r.Uses[0].File != "main.go" {
 		t.Errorf("uses = %+v, want one in main.go\n%s", r.Uses, stderr)
+	}
+	if r.Inputs.Config != "fipsy.hcl" || len(r.Inputs.Sources) != 1 || r.Inputs.Sources[0].Path != "fipsy.hcl" {
+		t.Errorf("config, sources = %q, %+v; want fipsy.hcl", r.Inputs.Config, r.Inputs.Sources)
+	}
+}
+
+// TestScan_symlinkedCwd checks that report paths are relative when the
+// working directory is reached through a symlink, as a shell's PWD often
+// is, such as /var for /private/var on macOS. The go command reports GOMOD
+// under PWD, and the scan's root has its symlinks resolved.
+//
+// Not parallel: t.Chdir changes the process's working directory and PWD.
+func TestScan_symlinkedCwd(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":    "module s\n\ngo 1.27.5\n",
+		"main.go":   "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"fipsy.hcl": "policy {\n  include_tests = false\n}\n",
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	t.Chdir(link)
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"--gofips140", "v1.26.0"}, validatedTarget)...)
+	if r.Inputs.Config != "fipsy.hcl" || len(r.Inputs.Sources) != 1 || r.Inputs.Sources[0].Path != "fipsy.hcl" {
+		t.Errorf("config, sources = %q, %+v; want fipsy.hcl\n%s", r.Inputs.Config, r.Inputs.Sources, stderr)
+	}
+	if len(r.Uses) != 1 || r.Uses[0].File != "main.go" {
+		t.Errorf("uses = %+v, want one in main.go", r.Uses)
+	}
+}
+
+func TestCount(t *testing.T) {
+	t.Parallel()
+
+	for n, want := range map[int]string{0: "0 packages", 1: "1 package", 2: "2 packages"} {
+		if got := count(n, "package"); got != want {
+			t.Errorf("count(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
 
@@ -1256,5 +1347,133 @@ func TestScan_postQuantum(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestScan_report checks what a report records about its own scan: the
+// schema, the inputs with the config's hash, the scope, and the criteria.
+func TestScan_report(t *testing.T) {
+	t.Parallel()
+
+	const hcl = "target {\n  packages = [\"./cmd/...\"]\n}\n\npolicy {\n  module = \"v1.26.0\"\n  include_tests = true\n}\n"
+	sum := sha256.Sum256([]byte(hcl))
+	m, _ := policy.ModuleByVersion("v1.26.0")
+	ids := func(n int, id func(int) string) []string {
+		var out []string
+		for i := range n {
+			out = append(out, id(i))
+		}
+		return out
+	}
+	buildIDs := func(rules []policy.BuildRule) []string {
+		return ids(len(rules), func(i int) string { return rules[i].ID })
+	}
+	ruleIDs := func(rules []policy.Rule) []string {
+		return ids(len(rules), func(i int) string { return rules[i].ID })
+	}
+	items := func(s []scopeItem) []string {
+		return ids(len(s), func(i int) string { return s[i].Item })
+	}
+
+	tests := []struct {
+		name        string
+		hcl         string
+		gofips140   string
+		wantInputs  scanInputs
+		wantBuild   []string
+		wantUses    []string
+		wantTestsIn bool
+	}{
+		{
+			name: "config", hcl: hcl, gofips140: "v1.26.0",
+			wantInputs: scanInputs{
+				Patterns: []string{"./cmd/..."}, Config: "fipsy.hcl",
+				Sources: []config.Source{{Path: "fipsy.hcl", SHA256: hex.EncodeToString(sum[:])}},
+				FailOn:  policy.DefaultFailOn, IncludeTests: true, Module: "v1.26.0",
+			},
+			wantBuild:   append(buildIDs(policy.BuildRules(&m)), "module-required"),
+			wantUses:    ruleIDs(policy.SourceRules("v1.26.0")),
+			wantTestsIn: true,
+		},
+		{
+			// latest names no module, so rules that depend on it are unknown.
+			name: "defaults", gofips140: "latest",
+			wantInputs: scanInputs{Patterns: []string{"./..."}, Sources: []config.Source{}, FailOn: policy.DefaultFailOn},
+			wantBuild:  buildIDs(policy.BuildRules(nil)),
+			wantUses:   ruleIDs(policy.SourceRules("")),
+		},
+	}
+	// The inputs record the go environment's GOFLAGS, whatever runs the test.
+	out, err := exec.Command("go", "env", "GOFLAGS").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goflags, err := splitQuoted(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := configModule(t, tt.hcl)
+			tt.wantInputs.GOFLAGS = goFlagsPaths(dir, goflags)
+			r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			if r.Schema != reportSchema {
+				t.Errorf("schema = %d, want %d\n%s", r.Schema, reportSchema, stderr)
+			}
+			if !reflect.DeepEqual(r.Inputs, tt.wantInputs) {
+				t.Errorf("inputs = %+v, want %+v", r.Inputs, tt.wantInputs)
+			}
+			if got := buildIDs(r.Criteria.Build); !slices.Equal(got, tt.wantBuild) {
+				t.Errorf("build criteria = %q, want %q", got, tt.wantBuild)
+			}
+			if got := ruleIDs(r.Criteria.Uses); !slices.Equal(got, tt.wantUses) || r.Criteria.Linked != nil {
+				t.Errorf("use criteria = %q, linked %v; want %q and none", got, r.Criteria.Linked, tt.wantUses)
+			}
+			wantPkgs := []string{"cfg/cmd/a", "cfg/cmd/b"}
+			if !slices.Equal(r.Scope.Packages, wantPkgs) || !slices.Equal(r.Scope.Modules, []string{"cfg"}) {
+				t.Errorf("scope packages, modules = %q, %q; want %q and [cfg]", r.Scope.Packages, r.Scope.Modules, wantPkgs)
+			}
+			if want := []string{"Source of 2 packages", "Build settings of 2 main packages"}; !slices.Equal(items(r.Scope.In)[:2], want) {
+				t.Errorf("scope in = %q, want it to start with %q", items(r.Scope.In), want)
+			}
+			if in, out := slices.Contains(items(r.Scope.In), "Test files"), slices.Contains(items(r.Scope.Out), "Test files"); in != tt.wantTestsIn || out == tt.wantTestsIn {
+				t.Errorf("test files in scope: %t, out of scope: %t; want in %t", in, out, tt.wantTestsIn)
+			}
+			for _, want := range []string{"Runtime GODEBUG", "Dependencies' source"} {
+				if !slices.Contains(items(r.Scope.Out), want) {
+					t.Errorf("scope out = %q, want %q", items(r.Scope.Out), want)
+				}
+			}
+		})
+	}
+}
+
+// TestScan_reportText checks that the text report shows the inputs, scope,
+// and criteria.
+func TestScan_reportText(t *testing.T) {
+	t.Parallel()
+
+	const hcl = "policy {\n  module = \"v1.26.0\"\n}\n"
+	sum := sha256.Sum256([]byte(hcl))
+	dir := configModule(t, hcl)
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget)
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr.String())
+	}
+	for _, want := range []string{
+		"Inputs: ./..., config fipsy.hcl, fipsy.hcl sha256:" + hex.EncodeToString(sum[:]) + "\n",
+		"Policy: fail on not-allowed, outside-module, unknown, module v1.26.0 required\n",
+		"Scope: 2 packages in cfg\n",
+		"  In: Source of 2 packages. ",
+		"  Out: Test files. ",
+		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
+		", module-required\n  76 source rules: des, dsa, md5, ",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+		}
 	}
 }
