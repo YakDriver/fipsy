@@ -256,6 +256,6 @@ Notes:
 In the scanned module's root, with the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
 
 ```sh
-fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --fail-on not-allowed,outside-module,unknown ./...
+CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown -- ./...
 ```
 

@@ -450,36 +450,43 @@ func (r scanReport) markdown(w io.Writer) error {
 	}
 	fmt.Fprintf(&b, "- **Policy:** fail on %s; test files %s; required module %s\n", md(failOn), tests, mdCode(cmp.Or(in.Module, "none")))
 	b.WriteString("\nIn the scanned module's root, with the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
-	mdFence(&b, "sh", r.command())
+	command, err := r.command()
+	if err != nil {
+		return err
+	}
+	mdFence(&b, "sh", command)
 
-	_, err := io.WriteString(w, b.String())
+	_, err = io.WriteString(w, b.String())
 	return err
 }
 
-// command returns the fipsy scan command line that repeats the scan, with
-// the target and policy made explicit.
-func (r scanReport) command() string {
+// command returns the shell command that repeats the scan. Every setting
+// that chose the source is explicit, even when it's off or empty, so
+// neither the shell's environment nor fipsy.hcl can change it: the go
+// environment that has no flag, then the target and policy flags.
+func (r scanReport) command() (string, error) {
 	in, t := r.Inputs, r.Target
-	var args []string
-	if len(in.GOFLAGS) > 0 {
-		args = append(args, "GOFLAGS="+shellQuote(strings.Join(in.GOFLAGS, " ")))
+	goflags, err := joinQuoted(in.GOFLAGS)
+	if err != nil {
+		return "", fmt.Errorf("GOFLAGS: %w", err)
 	}
-	args = append(args, "fipsy", "scan", "--format", "markdown")
-	if t.GOFIPS140 != "" {
-		args = append(args, "--gofips140", shellQuote(t.GOFIPS140))
+	args := []string{
+		"CGO_ENABLED=" + shellQuote(t.CGOEnabled),
+		"GOEXPERIMENT=" + shellQuote(t.GOEXPERIMENT),
+		"GOFLAGS=" + shellQuote(goflags),
+		"fipsy", "scan", "--format", "markdown",
+		// go env reports an unset GOFIPS140 as empty, which means off.
+		"--gofips140", shellQuote(cmp.Or(t.GOFIPS140, "off")),
+		"--goos", shellQuote(t.GOOS), "--goarch", shellQuote(t.GOARCH),
+		"--tags", shellQuote(t.Tags),
+		"--include-tests=" + strconv.FormatBool(in.IncludeTests),
+		"--fail-on", shellQuote(strings.Join(in.FailOn, ",")),
+		"--",
 	}
-	args = append(args, "--goos", shellQuote(t.GOOS), "--goarch", shellQuote(t.GOARCH))
-	if t.Tags != "" {
-		args = append(args, "--tags", shellQuote(t.Tags))
-	}
-	if in.IncludeTests {
-		args = append(args, "--include-tests")
-	}
-	args = append(args, "--fail-on", shellQuote(strings.Join(in.FailOn, ",")))
 	for _, p := range in.Patterns {
 		args = append(args, shellQuote(p))
 	}
-	return strings.Join(args, " ")
+	return strings.Join(args, " "), nil
 }
 
 func (r binaryReport) markdown(w io.Writer) error {
@@ -542,7 +549,7 @@ func (r binaryReport) markdown(w io.Writer) error {
 	b.WriteString("## Reproduce\n\n")
 	fmt.Fprintf(&b, "- **fipsy:** %s\n", md(r.Fipsy.String()))
 	fmt.Fprintf(&b, "- **File SHA-256:** %s\n\n", mdCode(r.Inputs.SHA256))
-	mdFence(&b, "sh", "fipsy binary --format markdown "+shellQuote(r.Inputs.File))
+	mdFence(&b, "sh", "fipsy binary --format markdown -- "+shellQuote(r.Inputs.File))
 
 	_, err := io.WriteString(w, b.String())
 	return err

@@ -23,7 +23,9 @@ func markdownFixture(name string) string {
 
 // scanMarkdown runs fipsy scan with --format markdown on a fixture, and
 // returns the report, with the fipsy line, which depends on how the test was
-// built, replaced by FIPSY.
+// built, replaced by FIPSY. CGO_ENABLED comes from the host, which tests
+// can't set without giving up t.Parallel, and the fixtures have no cgo
+// files, so it reads 0 either way.
 func scanMarkdown(t *testing.T, dir string) (string, int) {
 	t.Helper()
 
@@ -33,7 +35,9 @@ func scanMarkdown(t *testing.T, dir string) (string, int) {
 	if code == 2 {
 		t.Fatalf("exit code 2\n%s", stderr.String())
 	}
-	return strings.ReplaceAll(stdout.String(), md(thisFipsy().String()), "FIPSY"), code
+	doc := strings.ReplaceAll(stdout.String(), md(thisFipsy().String()), "FIPSY")
+	doc = strings.NewReplacer("- **CGO_ENABLED:** `1`", "- **CGO_ENABLED:** `0`", "CGO_ENABLED=1 ", "CGO_ENABLED=0 ").Replace(doc)
+	return doc, code
 }
 
 // TestScan_markdownGolden checks the audit summary of a passing and a
@@ -171,12 +175,41 @@ func TestBinary_markdown(t *testing.T) {
 					t.Errorf("no row for linked package %s", l.Package)
 				}
 			}
-			for _, want := range []string{"## Summary", "## Scope", "## Criteria", "## Results", "## Exceptions", "## Limitations", "## Reproduce", mdCode(r.Inputs.SHA256)} {
+			// -- keeps a file name that starts with - from reading as a flag.
+			for _, want := range []string{"## Summary", "## Scope", "## Criteria", "## Results", "## Exceptions", "## Limitations", "## Reproduce", mdCode(r.Inputs.SHA256), "fipsy binary --format markdown -- " + shellQuote(bin) + "\n"} {
 				if !strings.Contains(doc, want) {
 					t.Errorf("report lacks %q", want)
 				}
 			}
 		})
+	}
+}
+
+// TestScanReport_command checks that the command repeating a scan makes
+// every setting explicit, even off or empty, and keeps GOFLAGS' quoting.
+func TestScanReport_command(t *testing.T) {
+	t.Parallel()
+
+	r := scanReport{
+		Inputs: scanInputs{Patterns: []string{"./...", "-weird"}, FailOn: []string{}, GOFLAGS: []string{"-modfile=alt file.mod", "-mod=mod"}},
+		Target: policy.Settings{GOOS: "linux", GOARCH: "amd64", CGOEnabled: "0"},
+	}
+	got, err := r.command()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS=''\''-modfile=alt file.mod'\'' -mod=mod' fipsy scan --format markdown --gofips140 off --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on '' -- ./... -weird`
+	if got != want {
+		t.Errorf("command =\n%s\nwant\n%s", got, want)
+	}
+	// GOFLAGS round-trips: the shell gives the go command the quoted value,
+	// which it splits as it did for the scan.
+	if fields, err := splitQuoted("'-modfile=alt file.mod' -mod=mod"); err != nil || !slices.Equal(fields, r.Inputs.GOFLAGS) {
+		t.Errorf("GOFLAGS splits to %q, %v", fields, err)
+	}
+	r.Inputs.GOFLAGS = []string{`-ldflags=-X 'a' "b"`}
+	if _, err := r.command(); err == nil {
+		t.Error("command accepted GOFLAGS that can't be quoted")
 	}
 }
 
