@@ -352,8 +352,8 @@ func resolve(dir string) (string, error) {
 // CheckClasses checks a fail_on list: known classes, each once.
 func CheckClasses(classes []string) error {
 	for i, c := range classes {
-		if !slices.Contains(policy.Classes, c) {
-			return fmt.Errorf("%q isn't a class: use %s", c, strings.Join(policy.Classes, ", "))
+		if !slices.Contains(policy.FailClasses, c) {
+			return fmt.Errorf("%q isn't a class fail_on takes: use %s", c, strings.Join(policy.FailClasses, ", "))
 		}
 		if slices.Contains(classes[:i], c) {
 			return fmt.Errorf("%q is listed twice", c)

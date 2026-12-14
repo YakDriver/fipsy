@@ -31,6 +31,8 @@ var fixtures = []struct {
 	{name: "test files in scope", pkg: "tests", cfg: analyzer.Config{IncludeTests: true}},
 	{name: "test files out of scope", pkg: "skiptests"},
 	{name: "a //line directive naming a test file", pkg: "linedirective"},
+	{name: "approved services of v1.26.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes}},
+	{name: "approved services of v1.0.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
 	{
 		name: "unassessed uses in fail_on", pkg: "unassessed",
 		cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, Module: "v1.26.0", FailOn: policy.Classes},
@@ -82,6 +84,38 @@ func TestAnalyzer_result(t *testing.T) {
 		if a, b := uses[i-1], uses[i]; a.Line > b.Line || a.Line == b.Line && a.Column >= b.Column {
 			t.Errorf("uses out of source order at %d: %d:%d then %d:%d", i, a.Line, a.Column, b.Line, b.Column)
 		}
+	}
+}
+
+// TestAnalyzer_approvedNeedsModule checks that with the target's module
+// unknown, each use that module v1.26.0 approves is unassessed instead, and
+// every other use is the same.
+func TestAnalyzer_approvedNeedsModule(t *testing.T) {
+	t.Parallel()
+
+	run := func(module string) []policy.Use {
+		results := analysistest.Run(silent{}, analysistest.TestData(), analyzer.New(analyzer.Config{Module: module}), "approved")
+		return results[0].Result.(analyzer.Result).Uses
+	}
+	known, unknown := run("v1.26.0"), run("")
+	if len(known) != len(unknown) {
+		t.Fatalf("%d uses with v1.26.0, %d with no module", len(known), len(unknown))
+	}
+	approved := 0
+	for i, k := range known {
+		u := unknown[i]
+		want := k.Class
+		if k.Class == policy.ClassApproved {
+			want = policy.ClassUnassessed
+			approved++
+		}
+		if u.Line != k.Line || u.Column != k.Column || u.Function != k.Function || u.Class != want {
+			t.Errorf("with no module, %s at %d:%d is %s; with v1.26.0, %s at %d:%d is %s, so want %s",
+				u.Function, u.Line, u.Column, u.Class, k.Function, k.Line, k.Column, k.Class, want)
+		}
+	}
+	if approved == 0 {
+		t.Error("no use is approved with v1.26.0")
 	}
 }
 

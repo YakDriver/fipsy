@@ -82,7 +82,7 @@ Entry points are the program's `main` packages. Test code is out of scope by def
 | `unknown` | A deciding value isn't known statically. The finding names it. |
 | `unassessed` | A cryptography use that no rule flags and that fipsy has no basis to classify as approved. It isn't a finding: it lists what fipsy didn't judge. |
 
-Every reference in scanned source to a function or method of `crypto`, a package below it, or a package of `golang.org/x/crypto` is a use with a class, and so is a reference to third-party cryptography that a rule covers. A call through an interface is a use only when a rule flags it, such as `cipher.Block.Encrypt` for ECB. Otherwise the call that made the value chose the algorithm, and that call is the use. `approved` needs a positive basis, so a use without one is `unassessed`, never `approved` by default.
+Every reference in scanned source to a function or method of `crypto`, a package below it, or a package of `golang.org/x/crypto` is a use with a class, and so is a reference to third-party cryptography that a rule covers. A call through an interface is a use only when a rule flags it, such as `cipher.Block.Encrypt` for ECB. Otherwise the call that made the value chose the algorithm, and that call is the use. `approved` needs a positive basis: the function is in the approved-services table for the target's module, citing the Security Policy's Approved Algorithms and Approved Services tables, and every argument check that covers it resolved and passed. A use without one is `unassessed`, never `approved` by default. A service that depends on state the whole program can change, such as `crypto/rand.Reader` or the hash `crypto.RegisterHash` registered last, isn't in the table, because a dependency fipsy doesn't scan can change it.
 
 `crypto/tls` is a special case. In FIPS mode the module drops non-approved versions, suites, and curves without an error. A `tls.Config` that lists non-approved options is `approved` with a note that they have no effect. A config that leaves nothing approved is `not-allowed`, because its handshakes will fail.
 
@@ -250,5 +250,6 @@ Each reuses the inventory and adds a policy or a small input scanner. None adds 
 - **2026-12-10: Test code is out of scope by default.** FIPS 140-3 applies to the shipped product. `include_tests` opts in.
 - **2026-12-10: HCL configuration.** `fipsy.hcl` holds the target, policy, and waivers. No setting is required.
 - **2026-12-14: Unassessed uses.** Reports list every cryptography use, including those no rule flags, as `unassessed`, so a clean result shows what fipsy didn't check. `unassessed` isn't in the default `fail_on`, and a strict policy can add it.
+- **2026-12-14: Approved uses.** `approved` comes from a cited table of approved services per module and an explicit pass from every argument check, never from the absence of a finding. `approved` can't be in `fail_on`.
 
 [goblog]: https://go.dev/blog/fips140

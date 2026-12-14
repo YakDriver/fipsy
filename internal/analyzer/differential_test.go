@@ -104,8 +104,9 @@ func moduleRule(r policy.Rule) bool {
 // TestDifferential builds testdata/src/differential with GOFIPS140 set to
 // each module version, runs it under GODEBUG=fips140=only with
 // cryptocustomrand off and on, and checks that each case's result agrees
-// with the analyzer's class for it: approved cases run, and cases with a
-// not-allowed or outside-module use fail with an error or a panic.
+// with the analyzer's class for it: cases whose uses are all approved run,
+// and cases with a not-allowed or outside-module use fail with an error or a
+// panic.
 func TestDifferential(t *testing.T) {
 	t.Parallel()
 
@@ -131,10 +132,15 @@ func TestDifferential(t *testing.T) {
 						t.Errorf("%s: the program didn't run it", name)
 						continue
 					}
+					// An approved use isn't a finding, so a case whose
+					// other uses are all approved has to run.
 					var rules []string
 					for _, u := range uses {
-						rules = append(rules, u.Rule)
 						seen[u.Rule] = true
+						if u.Class == policy.ClassApproved {
+							continue
+						}
+						rules = append(rules, u.Rule)
 						if u.Class == policy.ClassUnknown {
 							t.Errorf("%s: %s is unknown; a case has to resolve statically", name, u.Rule)
 						}
@@ -154,7 +160,7 @@ func TestDifferential(t *testing.T) {
 					switch {
 					case listed && (!slices.Equal(rules, d.rules) || outcome != d.result):
 						t.Errorf("%s: listed as a difference (%s) with %q and %s, got %q and %s (%s)", name, d.rule, d.rules, d.result, rules, outcome, got.msg)
-					case !listed && (len(uses) > 0) != (outcome == "rejected"):
+					case !listed && (len(rules) > 0) != (outcome == "rejected"):
 						t.Errorf("%s: fips140=only %s (%s), fipsy reports %q", name, got.result, got.msg, rules)
 					}
 				}

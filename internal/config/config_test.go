@@ -237,9 +237,10 @@ func TestLoad_allErrors(t *testing.T) {
 func TestCheckClasses(t *testing.T) {
 	t.Parallel()
 
-	if err := config.CheckClasses(policy.Classes); err != nil {
-		t.Errorf("CheckClasses(%q) = %v", policy.Classes, err)
+	if err := config.CheckClasses(policy.FailClasses); err != nil {
+		t.Errorf("CheckClasses(%q) = %v", policy.FailClasses, err)
 	}
+	// Approved never fails a scan.
 	if err := config.CheckClasses([]string{"approved"}); err == nil {
 		t.Error("CheckClasses accepted approved")
 	}

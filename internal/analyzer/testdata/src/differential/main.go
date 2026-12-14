@@ -32,9 +32,12 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha3"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/fnv"
 	"strings"
 )
@@ -110,6 +113,9 @@ var cases = []struct {
 	{"ed25519GenerateCustomReader", ed25519GenerateCustomReader},
 	{"ecdhGenerate", ecdhGenerate},
 	{"ecdhGenerateCustomReader", ecdhGenerateCustomReader},
+	{"sha512Sum", sha512Sum},
+	{"sha3Digest", sha3Digest},
+	{"hmacSHA3", hmacSHA3},
 }
 
 func main() {
@@ -147,6 +153,20 @@ type blockWrap struct{ cipher.Block }
 
 func sha256Sum() error {
 	sha256.Sum256(nil)
+	return nil
+}
+
+func sha512Sum() error {
+	sha512.Sum512_256(nil)
+	sha512.New384().Sum(nil)
+	return nil
+}
+
+func sha3Digest() error {
+	h := sha3.New256()
+	h.Write([]byte("message"))
+	h.Sum(nil)
+	sha3.Sum512(nil)
 	return nil
 }
 
@@ -407,6 +427,11 @@ func randPrime() error {
 
 func hmacApproved() error {
 	hmac.New(sha256.New, make([]byte, 32))
+	return nil
+}
+
+func hmacSHA3() error {
+	hmac.New(func() hash.Hash { return sha3.New384() }, make([]byte, 32))
 	return nil
 }
 

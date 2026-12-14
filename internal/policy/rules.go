@@ -28,12 +28,20 @@ const (
 // Security Policy forbids.
 const ClassNotAllowed = "not-allowed"
 
+// ClassApproved is the class of an approved service of the target's module,
+// with every deciding argument known and allowed.
+const ClassApproved = "approved"
+
 // ClassUnassessed is the class of a cryptography use that fipsy has no
 // basis to judge. It isn't a finding: it lists what fipsy didn't check.
 const ClassUnassessed = "unassessed"
 
 // Classes lists the classes of a use.
-var Classes = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown, ClassUnassessed}
+var Classes = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown, ClassUnassessed, ClassApproved}
+
+// FailClasses lists the classes that fail_on can name: every class but
+// approved, which never fails a scan.
+var FailClasses = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown, ClassUnassessed}
 
 // DefaultFailOn lists the classes that fail a scan by default.
 var DefaultFailOn = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown}
@@ -115,6 +123,9 @@ type Rule struct {
 	// Only says how GODEBUG=fips140=only treats the uses differently, for
 	// the differential test. Empty means it agrees.
 	Only string `json:"only,omitempty"`
+	// Functions lists the functions an approved-service rule covers, by
+	// symbol name, such as "Sum256" or "(*SHA3).Write".
+	Functions []string `json:"functions,omitempty"`
 
 	// fn, if set, limits the rule to functions whose name it accepts.
 	fn func(name string) bool
@@ -418,6 +429,73 @@ var useRules = []Rule{
 	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
 }
 
+// approvedRules are the approved services of each module, from its Security
+// Policy: the algorithm in Table 6 (Approved Algorithms) and the service in
+// Table 14 of 5581 or Table 12 of 5247 (Approved Services). A use gets one
+// only when the analyzer has no finding for it and every argument check that
+// covers its function passed. Services that depend on state the whole
+// program can change, such as crypto/rand.Reader or the hash that
+// crypto.RegisterHash registered last, aren't here.
+var approvedRules = []Rule{
+	approved("sha256-5581", v126, "crypto/sha256", sha2v126, sha256Funcs...),
+	approved("sha512-5581", v126, "crypto/sha512", sha2v126, sha512Funcs...),
+	approved("sha3-5581", v126, "crypto/sha3", sha3v126, sha3Funcs...),
+	approved("hmac-5581", v126, "crypto/hmac", hmacv126, "New"),
+	approved("sha256-5247", v10, "crypto/sha256", sha2v10, sha256Funcs...),
+	approved("sha512-5247", v10, "crypto/sha512", sha2v10, sha512Funcs...),
+	approved("sha3-5247", v10, "crypto/sha3", sha3v10, sha3Funcs...),
+	approved("hmac-5247", v10, "crypto/hmac", hmacv10, "New"),
+}
+
+var (
+	sha256Funcs = []string{"New", "New224", "Sum224", "Sum256"}
+	sha512Funcs = []string{"New", "New384", "New512_224", "New512_256", "Sum384", "Sum512", "Sum512_224", "Sum512_256"}
+	// SHAKE and cSHAKE are the Extendable Output service, not Message
+	// Digest. Of SHA3's methods, those that hash or describe the hash:
+	// marshaling and cloning its state aren't the service.
+	sha3Funcs = []string{
+		"New224", "New256", "New384", "New512", "Sum224", "Sum256", "Sum384", "Sum512",
+		"(*SHA3).Write", "(*SHA3).Sum", "(*SHA3).Reset", "(*SHA3).Size", "(*SHA3).BlockSize",
+	}
+)
+
+const (
+	sha2v126 = "SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	sha3v126 = "SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	hmacv126 = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	sha2v10  = "SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+	sha3v10  = "SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+	hmacv10  = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+)
+
+// approved returns an approved-service rule. With the target's module
+// unknown, the use is unassessed instead.
+func approved(id string, modules []string, pkg, reason string, fns ...string) Rule {
+	source := sp5581 + " Table 6"
+	if slices.Equal(modules, v10) {
+		source = sp5247 + " Table 6"
+	}
+	return Rule{
+		ID: id, Class: ClassApproved, Modules: modules, Package: pkg, Reason: reason, Source: source,
+		Functions: fns, moduleUnknown: unassessed.ID,
+	}
+}
+
+// ApprovedRule returns the approved-service rule for function fn of package
+// pkg, both as in a Go symbol name, with module version v. ok is false when
+// v is empty: with the target's module unknown, nothing is approved.
+func ApprovedRule(pkg, fn, v string) (r Rule, ok bool) {
+	if v == "" {
+		return Rule{}, false
+	}
+	for _, r := range approvedRules {
+		if r.matches(pkg) && r.Covers(v) && slices.Contains(r.Functions, fn) {
+			return r, true
+		}
+	}
+	return Rule{}, false
+}
+
 // unassessed is the rule for a use that no other rule flags. Argument
 // checks may have passed, as for an HMAC key that's long enough.
 var unassessed = Rule{
@@ -452,9 +530,10 @@ func RuleByID(id string) (Rule, bool) {
 }
 
 // Rules returns every rule: those RuleFor checks, in order, the rule for C
-// symbols in a binary, the use rules, and the rule for unassessed uses.
+// symbols in a binary, the use rules, the approved services, and the rule
+// for unassessed uses.
 func Rules() []Rule {
-	return slices.Concat(rules, []Rule{cCrypto}, useRules, []Rule{unassessed})
+	return slices.Concat(rules, []Rule{cCrypto}, useRules, approvedRules, []Rule{unassessed})
 }
 
 // SourceRules returns the rules that apply to source with module version

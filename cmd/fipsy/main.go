@@ -352,6 +352,9 @@ func (r rulesReport) text(w io.Writer) error {
 	b.WriteString("Source rules (evidence: referenced):\n")
 	for _, u := range r.Uses {
 		fmt.Fprintf(&b, "  %s (%s, %s): %s\n    Source: %s\n", u.ID, u.Class, strings.Join(u.Modules, " "), u.Reason, u.Source)
+		if len(u.Functions) > 0 {
+			fmt.Fprintf(&b, "    Functions: %s %s\n", u.Package, strings.Join(u.Functions, ", "))
+		}
 	}
 	// Linked rules are source rules but c-crypto, which only a binary has.
 	var ids []string

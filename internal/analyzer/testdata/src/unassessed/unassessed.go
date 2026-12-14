@@ -1,5 +1,6 @@
-// Package unassessed uses cryptography that no rule flags, with
-// unassessed in fail_on, so each use gets a diagnostic.
+// Package unassessed uses cryptography that no rule flags and that isn't an
+// approved service, with unassessed in fail_on, so each use gets a
+// diagnostic.
 package unassessed
 
 import (
@@ -8,22 +9,21 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/mldsa"
-	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/x509"
 
-	"golang.org/x/crypto/sha3"
+	xsha3 "golang.org/x/crypto/sha3"
 )
 
 func uses(b []byte, aead cipher.AEAD) {
-	sha256.Sum256(b)      // want `crypto/sha256.Sum256 \(unassessed\): No rule flags this use, but fipsy has no basis`
-	crypto.SHA256.New()   // want `\(crypto.Hash\).New with crypto.SHA256 \(unassessed\)`
-	newHash := sha256.New // want `crypto/sha256.New \(unassessed\)`
-	_ = newHash
-	// The HMAC checks pass, and nothing says HMAC-SHA-256 is approved yet.
-	hmac.New(sha256.New, make([]byte, 32)) // want `crypto/hmac.New \(unassessed\)` `crypto/sha256.New \(unassessed\)`
-	x509.ParseCertificate(b)               // want `crypto/x509.ParseCertificate \(unassessed\)`
+	sha3.SumSHAKE128(b, 32)    // want `crypto/sha3.SumSHAKE128 \(unassessed\): No rule flags this use, but fipsy has no basis`
+	crypto.SHA256.New()        // want `\(crypto.Hash\).New with crypto.SHA256 \(unassessed\)`
+	newXOF := sha3.NewSHAKE256 // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	_ = newXOF
+	x509.ParseCertificate(b) // want `crypto/x509.ParseCertificate \(unassessed\)`
+	hmac.Equal(b, b)         // want `crypto/hmac.Equal \(unassessed\)`
 	// x/crypto/sha3 forwards to crypto/sha3 at this version.
-	sha3.New256() // want `x/crypto/sha3.New256 \(unassessed\)`
+	xsha3.New256() // want `x/crypto/sha3.New256 \(unassessed\)`
 	// mldsa-unavailable covers only v1.0.0 and v1.0.1.
 	mldsa.GenerateKey(mldsa.MLDSA65()) // want `crypto/mldsa.GenerateKey \(unassessed\)` `crypto/mldsa.MLDSA65 \(unassessed\)`
 	// A use that a rule covers isn't unassessed too.
@@ -32,5 +32,5 @@ func uses(b []byte, aead cipher.AEAD) {
 	_ = aead.Overhead()
 	// A waiver can waive an unassessed use.
 	//fipsy:waive non-security a cache key
-	sha256.Sum256(b)
+	sha3.SumSHAKE128(b, 32)
 }

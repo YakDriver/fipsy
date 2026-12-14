@@ -1,6 +1,9 @@
 package policy_test
 
 import (
+	"go/importer"
+	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 	"testing"
@@ -30,11 +33,89 @@ func TestRules(t *testing.T) {
 			t.Errorf("%s: modules %q, want versions among %q", r.ID, r.Modules, versions)
 		}
 		// A rule that gives way when the module isn't known gives way to an
-		// unknown rule.
-		if u, ok := r.ForModule(""); !ok || u.ID != r.ID && u.Class != policy.ClassUnknown {
-			t.Errorf("%s: with no module, %q (%s), %t; want itself or an unknown rule", r.ID, u.ID, u.Class, ok)
+		// unknown rule, or, for an approved service, to unassessed: with
+		// the module unknown, nothing is approved.
+		u, ok := r.ForModule("")
+		want := policy.ClassUnknown
+		if r.Class == policy.ClassApproved {
+			want = policy.ClassUnassessed
+		}
+		if !ok || u.ID != r.ID && u.Class != want || u.Class == policy.ClassApproved {
+			t.Errorf("%s: with no module, %q (%s), %t; want itself or a rule of class %s", r.ID, u.ID, u.Class, ok, want)
 		}
 	}
+}
+
+func TestApprovedRule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		pkg, fn, module string
+		want            string
+	}{
+		{pkg: "crypto/sha256", fn: "Sum256", module: "v1.26.0", want: "sha256-5581"},
+		{pkg: "crypto/sha256", fn: "Sum256", module: "v1.0.0", want: "sha256-5247"},
+		{pkg: "crypto/sha256", fn: "Sum256", module: "v1.0.1", want: "sha256-5247"},
+		{pkg: "crypto/sha512", fn: "New512_224", module: "v1.26.0", want: "sha512-5581"},
+		{pkg: "crypto/sha3", fn: "(*SHA3).Write", module: "v1.26.0", want: "sha3-5581"},
+		{pkg: "crypto/hmac", fn: "New", module: "v1.0.0", want: "hmac-5247"},
+		// With the module unknown, nothing is approved.
+		{pkg: "crypto/sha256", fn: "Sum256", module: ""},
+		{pkg: "crypto/sha3", fn: "SumSHAKE128", module: "v1.26.0"},
+		{pkg: "crypto/sha3", fn: "(*SHA3).MarshalBinary", module: "v1.26.0"},
+		{pkg: "crypto/hmac", fn: "Equal", module: "v1.26.0"},
+		{pkg: "golang.org/x/crypto/sha3", fn: "New256", module: "v1.26.0"},
+	}
+	for _, tt := range tests {
+		r, ok := policy.ApprovedRule(tt.pkg, tt.fn, tt.module)
+		if ok != (tt.want != "") || r.ID != tt.want || ok && r.Class != policy.ClassApproved {
+			t.Errorf("ApprovedRule(%q, %q, %q) = %q (%s), %t; want %q", tt.pkg, tt.fn, tt.module, r.ID, r.Class, ok, tt.want)
+		}
+	}
+}
+
+// TestApprovedRule_functions checks that every function an approved
+// service names exists in the standard library this fipsy was built with,
+// so a typo can't hide a row.
+func TestApprovedRule_functions(t *testing.T) {
+	t.Parallel()
+
+	imp := importer.ForCompiler(token.NewFileSet(), "source", nil)
+	for _, r := range policy.Rules() {
+		if r.Class != policy.ClassApproved {
+			continue
+		}
+		if len(r.Functions) == 0 {
+			t.Errorf("%s: no functions", r.ID)
+		}
+		pkg, err := imp.Import(r.Package)
+		if err != nil {
+			t.Fatalf("%s: %v", r.ID, err)
+		}
+		for _, fn := range r.Functions {
+			if !declared(pkg, fn) {
+				t.Errorf("%s: %s.%s isn't declared", r.ID, r.Package, fn)
+			}
+		}
+	}
+}
+
+// declared reports whether pkg has the exported function fn, by symbol
+// name: "Sum256" or "(*SHA3).Write".
+func declared(pkg *types.Package, fn string) bool {
+	recv, method, isMethod := strings.Cut(fn, ").")
+	if !isMethod {
+		f, ok := pkg.Scope().Lookup(fn).(*types.Func)
+		return ok && f.Exported()
+	}
+	name := strings.TrimPrefix(recv, "(*")
+	tn, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+	if !ok {
+		return false
+	}
+	obj, _, _ := types.LookupFieldOrMethod(types.NewPointer(tn.Type()), true, pkg, method)
+	f, ok := obj.(*types.Func)
+	return ok && f.Exported()
 }
 
 func TestRule_ForModule(t *testing.T) {
@@ -211,6 +292,12 @@ func TestSourceRules(t *testing.T) {
 		t.Error("with no module, mldsa-module-unknown should be listed")
 	case has("v1.0.0", "pbkdf2-iterations"), !has("v1.26.0", "pbkdf2-iterations"):
 		t.Error("pbkdf2-iterations should be in v1.26.0's rules only")
+	case !has("v1.26.0", "sha256-5581"), has("v1.26.0", "sha256-5247"), !has("v1.0.1", "sha256-5247"), has("", "sha256-5581"), has("", "sha256-5247"):
+		t.Error("sha256-5581 should be in v1.26.0's rules only, and sha256-5247 in v1.0.0's and v1.0.1's")
+	}
+	// With no module, nothing is approved.
+	if slices.ContainsFunc(policy.SourceRules(""), func(r policy.Rule) bool { return r.Class == policy.ClassApproved }) {
+		t.Error("an approved service is in the rules for no module")
 	}
 }
 

@@ -184,9 +184,9 @@ func TestScan_text(t *testing.T) {
 		"  fips140=off at off/main.go:3",
 		"  FAIL fips-mode-off (declared): ",
 		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
-		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 1 unassessed\nUses (evidence: referenced):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
+		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 0 unassessed, 1 approved\nUses (evidence: referenced):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
 		"  lib/lib.go:18:9: UNKNOWN hash-unknown: (crypto.Hash).New with h: ",
-		"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
+		"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 		"Note: GOFIPS140 can't be declared in source.",
 	} {
 		if !strings.Contains(stdout.String(), want) {
@@ -703,7 +703,7 @@ func TestScan_uses(t *testing.T) {
 		line                                  int
 	}
 	md5Sum := use{"md5", "outside-module", "crypto/md5.Sum", "", "lib/lib.go", 13}
-	sha256Sum := use{"unassessed", "unassessed", "crypto/sha256.Sum256", "", "lib/lib.go", 13}
+	sha256Sum := use{"sha256-5581", "approved", "crypto/sha256.Sum256", "", "lib/lib.go", 13}
 	hashNew := use{"hash-unknown", "unknown", "(crypto.Hash).New", "h", "lib/lib.go", 18}
 	sha1Sum := use{"sha1", "outside-module", "crypto/sha1.Sum", "", "lib/lib_test.go", 9}
 	tests := []struct {
@@ -732,7 +732,7 @@ func TestScan_uses(t *testing.T) {
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("uses = %+v, want %+v", got, tt.want)
 			}
-			wantSummary := []classCount{{"not-allowed", 0, 0}, {"outside-module", 1, 0}, {"unknown", 1, 0}, {"unassessed", 1, 0}}
+			wantSummary := []classCount{{"not-allowed", 0, 0}, {"outside-module", 1, 0}, {"unknown", 1, 0}, {"unassessed", 0, 0}, {"approved", 1, 0}}
 			if tt.name == "with tests" {
 				wantSummary[1].Uses = 2
 			}
@@ -745,13 +745,14 @@ func TestScan_uses(t *testing.T) {
 
 // TestScan_failOnUnassessed checks that unassessed uses don't fail a scan by
 // default, and that with unassessed in fail_on, they do, and the text lists
-// each one rather than counting them by function.
+// each one rather than counting them by function. Approved uses are counted
+// either way.
 func TestScan_failOnUnassessed(t *testing.T) {
 	t.Parallel()
 
 	dir := writeTree(t, map[string]string{
 		"go.mod":  "module u\n\ngo 1.27.5\n",
-		"main.go": "package main\n\nimport \"crypto/sha256\"\n\nfunc main() {\n\tsha256.Sum256(nil)\n\t//fipsy:waive non-security a cache key\n\tsha256.Sum256(nil)\n}\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/sha256\"\n\t\"crypto/sha3\"\n)\n\nfunc main() {\n\tsha3.SumSHAKE128(nil, 32)\n\t//fipsy:waive non-security a cache key\n\tsha3.SumSHAKE128(nil, 32)\n\tsha256.Sum256(nil)\n}\n",
 	})
 	tests := []struct {
 		name     string
@@ -763,17 +764,20 @@ func TestScan_failOnUnassessed(t *testing.T) {
 		{
 			name: "default",
 			want: []string{
-				"Uses by class: 0 not-allowed, 0 outside-module, 0 unknown, 2 unassessed (1 waived)\n",
-				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 2 uses\n",
+				"Uses by class: 0 not-allowed, 0 outside-module, 0 unknown, 2 unassessed (1 waived), 1 approved\n",
+				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha3.SumSHAKE128: 2 uses\n",
+				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 			},
 			wantNot: "Uses (evidence: referenced):",
 		},
 		{
 			name: "in fail_on", args: []string{"--fail-on", "unassessed"}, wantCode: 1,
 			want: []string{
-				"Uses (evidence: referenced):\n  main.go:6:9: UNASSESSED unassessed: crypto/sha256.Sum256: No rule flags this use",
-				"  main.go:8:9: UNASSESSED unassessed: crypto/sha256.Sum256: ",
-				"    WAIVED non-security at main.go:7: a cache key\n",
+				"Uses (evidence: referenced):\n  main.go:9:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: No rule flags this use",
+				"  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
+				"    WAIVED non-security at main.go:10: a cache key\n",
+				// Approved never fails, so it's still counted.
+				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 			},
 			wantNot: "Unassessed uses by function",
 		},
@@ -839,7 +843,7 @@ func TestScan_textNoUses(t *testing.T) {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
 	}
 	// The summary states the zeros too.
-	if !strings.Contains(stdout.String(), "No uses in the scanned packages.\nUses by class: 0 not-allowed, 0 outside-module, 0 unknown, 0 unassessed\n") {
+	if !strings.Contains(stdout.String(), "No uses in the scanned packages.\nUses by class: 0 not-allowed, 0 outside-module, 0 unknown, 0 unassessed, 0 approved\n") {
 		t.Errorf("text output lacks the no-uses line:\n%s", stdout.String())
 	}
 }
@@ -974,9 +978,10 @@ func TestScan_moduleRules(t *testing.T) {
 		wantCode  int
 		want      []string
 	}{
-		// sha256.New, a function value here, is unassessed.
-		{gofips140: "v1.26.0", wantCode: 1, want: []string{"pbkdf2-iterations", "pbkdf2-key", "unassessed"}},
-		{gofips140: "v1.0.0-c2097c7c", wantCode: 0, want: []string{"unassessed", "unassessed"}},
+		// sha256.New, a function value here, is approved. pbkdf2.Key isn't
+		// in the approved table yet.
+		{gofips140: "v1.26.0", wantCode: 1, want: []string{"pbkdf2-iterations", "pbkdf2-key", "sha256-5581"}},
+		{gofips140: "v1.0.0-c2097c7c", wantCode: 0, want: []string{"sha256-5247", "unassessed"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.gofips140, func(t *testing.T) {
@@ -1551,7 +1556,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  77 source rules: des, dsa, md5, ",
+		", module-required\n  81 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

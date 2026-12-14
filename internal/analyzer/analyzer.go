@@ -1,7 +1,8 @@
 // Package analyzer is fipsy's go/analysis analyzer. It finds references in a
 // package's source to cryptography, such as crypto/md5.Sum or
 // crypto.SHA1.New, and classifies them with the rules in package policy. A
-// reference that no rule covers is unassessed.
+// reference that no rule flags is approved when it's an approved service of
+// the target's module, and unassessed otherwise.
 package analyzer
 
 import (
@@ -129,7 +130,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 				continue
 			}
 			before := len(uses)
-			k.use(c, fn)
+			args := k.use(c, fn)
 			switch {
 			case fn.FullName() == "crypto.RegisterHash":
 				add(n.Pos(), fn, "", "", policy.RegisterHashRule())
@@ -141,9 +142,14 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 				}
 			}
 			// A use no rule covers is unassessed, including one whose rule
-			// doesn't cover the target's module.
+			// doesn't cover the target's module, unless it's an approved
+			// service whose argument checks, if any, passed.
 			if len(uses) == before && !isInterfaceMethod(fn) && policy.Inventoried(fn.Pkg().Path()) {
-				add(n.Pos(), fn, "", "", policy.UnassessedRule())
+				r, ok := policy.ApprovedRule(fn.Pkg().Path(), symbolName(fn), cfg.Module)
+				if !ok || args == argsNotPassed {
+					r = policy.UnassessedRule()
+				}
+				add(n.Pos(), fn, "", "", r)
 			}
 		}
 	}
