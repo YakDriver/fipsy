@@ -29,7 +29,8 @@ Usage:
   fipsy help                     Show this help.
 
 Common flags:
-  --format fmt    Output format: json (default) or text
+  --format fmt    Output format: json (default) or text, and for binary and
+                  scan, markdown: an audit summary
 
 Exit codes: 0 clean, 1 findings, 2 error.
 
@@ -127,37 +128,63 @@ func (r *recordingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// format is the --format flag. Set rejects unknown values, so a bad format
-// fails before a command does any work.
+// format is an output format.
 type format string
 
 const (
-	formatJSON format = "json"
-	formatText format = "text"
+	formatJSON     format = "json"
+	formatText     format = "text"
+	formatMarkdown format = "markdown"
 )
 
-func (f *format) String() string { return string(*f) }
-
-func (f *format) Set(s string) error {
-	switch format(s) {
-	case formatJSON, formatText:
-		*f = format(s)
-		return nil
-	}
-	return fmt.Errorf("unknown format %q: want json or text", s)
+// formatFlag is the --format flag. Set rejects a format the command doesn't
+// write, so a bad format fails before the command does any work.
+type formatFlag struct {
+	f       *format
+	allowed []format
 }
 
-// addFormat registers --format on fs with JSON as the default.
-func addFormat(fs *flag.FlagSet) *format {
+func (v formatFlag) String() string {
+	if v.f == nil {
+		return ""
+	}
+	return string(*v.f)
+}
+
+func (v formatFlag) Set(s string) error {
+	if !slices.Contains(v.allowed, format(s)) {
+		return fmt.Errorf("unknown format %q: want %s", s, formatList(v.allowed))
+	}
+	*v.f = format(s)
+	return nil
+}
+
+func formatList(fs []format) string {
+	s := make([]string, len(fs))
+	for i, f := range fs {
+		s[i] = string(f)
+	}
+	return strings.Join(s, ", ")
+}
+
+// addFormat registers --format on fs with JSON as the default. JSON and
+// text are always allowed, and more lists the command's other formats.
+func addFormat(fs *flag.FlagSet, more ...format) *format {
 	f := formatJSON
-	fs.Var(&f, "format", "output format: json or text")
+	allowed := append([]format{formatJSON, formatText}, more...)
+	fs.Var(formatFlag{f: &f, allowed: allowed}, "format", "output format: "+formatList(allowed))
 	return &f
 }
 
-// emit writes v as indented JSON, or calls text for --format text.
-func emit(w io.Writer, f format, v any, text func(io.Writer) error) error {
-	if f == formatText {
+// emit writes v as indented JSON, or calls text or markdown for those
+// formats. markdown is nil for a command without one, which addFormat
+// doesn't allow.
+func emit(w io.Writer, f format, v any, text, markdown func(io.Writer) error) error {
+	switch f {
+	case formatText:
 		return text(w)
+	case formatMarkdown:
+		return markdown(w)
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -300,7 +327,7 @@ func cmdVersion(args []string, stdout, stderr io.Writer) error {
 	return emit(stdout, *f, v, func(w io.Writer) error {
 		_, err := fmt.Fprintln(w, v)
 		return err
-	})
+	}, nil)
 }
 
 // rulesReport is the output of fipsy rules.
@@ -337,7 +364,7 @@ func cmdRules(args []string, stdout, stderr io.Writer) error {
 		r.Build, r.Uses = policy.BuildRules(&m), policy.SourceRules(*module)
 	}
 	r.Linked = policy.LinkedRules()
-	return emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) })
+	return emit(stdout, *f, r, r.text, nil)
 }
 
 func (r rulesReport) text(w io.Writer) error {

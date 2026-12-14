@@ -167,7 +167,7 @@ func scanScopeFor(pkgs, mods []string, mains int, includeTests bool) scanScope {
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	f := addFormat(fs)
+	f := addFormat(fs, formatMarkdown)
 	dir := fs.String("C", "", "change to `dir` before scanning")
 	gofips140 := fs.String("gofips140", "", "GOFIPS140 of the target build (default: go env GOFIPS140)")
 	goos := fs.String("goos", "", "GOOS of the target build (default: go env GOOS)")
@@ -336,18 +336,33 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		r.Waivers[i].File = relPath(root, r.Waivers[i].File)
 	}
 
-	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
+	if err := emit(stdout, *f, r, r.text, r.markdown); err != nil {
 		return err
 	}
-	for _, p := range r.Packages {
-		if slices.ContainsFunc(p.Findings, func(f policy.Finding) bool { return f.Level == policy.LevelFail }) {
-			return errFindings
-		}
-	}
-	if len(r.Waivers) > 0 || slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return u.Waived == nil && slices.Contains(failOn, u.Class) }) {
+	if r.failed() {
 		return errFindings
 	}
 	return nil
+}
+
+// failingPackages returns the main packages with a failing build check.
+func (r scanReport) failingPackages() []scanPackage {
+	return slices.DeleteFunc(slices.Clone(r.Packages), func(p scanPackage) bool {
+		return !slices.ContainsFunc(p.Findings, func(f policy.Finding) bool { return f.Level == policy.LevelFail })
+	})
+}
+
+// failingUses returns the unwaived uses whose class is in fail_on.
+func (r scanReport) failingUses() []policy.Use {
+	return slices.DeleteFunc(slices.Clone(r.Uses), func(u policy.Use) bool {
+		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class)
+	})
+}
+
+// failed reports whether the scan fails: a build check fails, an unwaived
+// use has a class in fail_on, or a waiver has a problem.
+func (r scanReport) failed() bool {
+	return len(r.failingPackages()) > 0 || len(r.failingUses()) > 0 || len(r.Waivers) > 0
 }
 
 func (r scanReport) text(w io.Writer) error {

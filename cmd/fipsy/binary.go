@@ -72,7 +72,7 @@ var linkedNotes = []string{
 
 func cmdBinary(args []string, stdout, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("binary", flag.ContinueOnError)
-	f := addFormat(fs)
+	f := addFormat(fs, formatMarkdown)
 	if help, err := parse(fs, args, stderr); help || err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func cmdBinary(args []string, stdout, stderr io.Writer) (err error) {
 		Notes:  slices.Clone(linkedNotes),
 	}
 	r.Criteria = criteria{Build: policy.BuildRules(r.Module), Linked: policy.LinkedRules()}
-	if err := emit(stdout, *f, r, func(w io.Writer) error { return r.text(w) }); err != nil {
+	if err := emit(stdout, *f, r, r.text, r.markdown); err != nil {
 		return err
 	}
 	if r.Failed() {
