@@ -63,6 +63,10 @@ type scanInputs struct {
 	IncludeTests bool     `json:"include_tests"`
 	// Module is the module version the policy requires, or empty.
 	Module string `json:"module"`
+	// GOFLAGS are the go environment's flags, as go env reports them, which
+	// can choose the source: -modfile, -mod, -overlay, or -tags. A path
+	// inside the scanned tree is relative to it.
+	GOFLAGS []string `json:"GOFLAGS"`
 }
 
 // scanScope is what the scan's checks covered and what they didn't.
@@ -288,6 +292,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
+	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
 	r.Scope = scanScopeFor(src.packages, src.modules, len(pkgs), *includeTests)
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
 	for i := range r.Uses {
@@ -322,6 +327,9 @@ func (r scanReport) text(w io.Writer) error {
 	fmt.Fprintf(&b, "Inputs: %s, config %s", strings.Join(in.Patterns, " "), cmp.Or(in.Config, "none"))
 	for _, src := range in.Sources {
 		fmt.Fprintf(&b, ", %s sha256:%s", src.Path, src.SHA256)
+	}
+	if len(in.GOFLAGS) > 0 {
+		fmt.Fprintf(&b, ", GOFLAGS %s", strings.Join(in.GOFLAGS, " "))
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "Target: %s %s/%s, CGO_ENABLED=%s, GOFIPS140=%s", t.GoVersion, t.GOOS, t.GOARCH, t.CGOEnabled, orUnset(t.GOFIPS140))
@@ -723,6 +731,8 @@ type sourceResult struct {
 	// packages are the scanned packages' paths, and modules the modules
 	// that provide them, as path or path@version, both sorted.
 	packages, modules []string
+	// goflags are go env GOFLAGS, split.
+	goflags []string
 }
 
 // sourceUses runs the analyzer, with acfg, on the packages matching
@@ -805,9 +815,26 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	slices.SortFunc(waivers, compareWaivers)
 	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
 	return sourceResult{
-		uses: uses, waivers: slices.Compact(waivers), imports: imports,
+		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags,
 		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
 	}, nil
+}
+
+// goFlagsPaths returns flags with the values of path flags (-modfile and
+// -overlay) made relative to root when they're absolute paths inside it.
+func goFlagsPaths(root string, flags []string) []string {
+	out := []string{}
+	for _, f := range flags {
+		for _, name := range []string{"-modfile=", "--modfile=", "-overlay=", "--overlay="} {
+			if v, ok := strings.CutPrefix(f, name); ok && filepath.IsAbs(v) {
+				if rel := relPath(root, v); rel != v {
+					f = name + rel
+				}
+			}
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // generatedTestMain reports whether p is the main package the go command

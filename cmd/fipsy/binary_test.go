@@ -106,17 +106,8 @@ func TestBinary(t *testing.T) {
 			if want := thisFipsy(); !reflect.DeepEqual(r.Fipsy, want) {
 				t.Errorf("fipsy = %+v, want %+v", r.Fipsy, want)
 			}
-			dir, err := os.OpenRoot(filepath.Dir(bin))
-			if err != nil {
-				t.Fatal(err)
-			}
-			data, err := dir.ReadFile(filepath.Base(bin))
-			if err := errors.Join(err, dir.Close()); err != nil {
-				t.Fatal(err)
-			}
-			sum := sha256.Sum256(data)
-			if r.Schema != reportSchema || r.Inputs.SHA256 != hex.EncodeToString(sum[:]) {
-				t.Errorf("schema, sha256 = %d, %s; want %d, %x", r.Schema, r.Inputs.SHA256, reportSchema, sum)
+			if sum := fileSum(t, bin); r.Schema != reportSchema || r.Inputs.SHA256 != sum {
+				t.Errorf("schema, sha256 = %d, %s; want %d, %s", r.Schema, r.Inputs.SHA256, reportSchema, sum)
 			}
 			// Rules carry unexported fields that JSON doesn't, so compare IDs.
 			var linked, want []string
@@ -150,11 +141,27 @@ func TestBinary_text(t *testing.T) {
 	if want := thisFipsy().String() + "\n" + bin + ": hello "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
-	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: ", "\n  sha256:", "Scope:\n  In: Build info. ", "  Out: Whether linked functions run. ", "Criteria: 12 build checks and 41 rules for module v1.26.0. "} {
+	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: ", "\n  sha256:", "Scope:\n  In: Build info. ", "  Out: Whether linked functions run. ", "Criteria for module v1.26.0, with sources in the JSON report:\n  12 build checks: gofips140-unset, ", "\n  41 linked rules: des, ", ", c-crypto\n"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
 	}
+}
+
+// fileSum returns the hex SHA-256 of the file at path.
+func fileSum(t *testing.T, path string) string {
+	t.Helper()
+
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := dir.ReadFile(filepath.Base(path))
+	if err := errors.Join(err, dir.Close()); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // TestBinary_symlink checks a binary named by a symlink in another
@@ -167,10 +174,7 @@ func TestBinary_symlink(t *testing.T) {
 	if err := os.Symlink(bin, link); err != nil {
 		t.Skip("no symlinks:", err)
 	}
-	want, err := fileSHA256(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := fileSum(t, bin)
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"binary", link}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
@@ -665,16 +669,11 @@ func TestParseWasm(t *testing.T) {
 func TestReadWasm_notWasm(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
 	for name, data := range map[string]string{"empty": "", "short": "\x00as", "elf": "\x7fELF\x02\x01\x01\x00", "wasm v2": "\x00asm\x02\x00\x00\x00"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			file := filepath.Join(dir, name)
-			if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := readWasm(file); !errors.Is(err, errNotWasm) {
+			if _, err := readWasm(strings.NewReader(data)); !errors.Is(err, errNotWasm) {
 				t.Errorf("readWasm error = %v, want errNotWasm", err)
 			}
 		})

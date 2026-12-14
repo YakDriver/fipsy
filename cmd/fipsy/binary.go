@@ -16,7 +16,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -71,7 +70,7 @@ var linkedNotes = []string{
 	"crypto/tls and crypto/x509 link several of these for protocols and certificates that FIPS 140-3 mode rejects. A call graph (milestone 3) separates the program's own uses.",
 }
 
-func cmdBinary(args []string, stdout, stderr io.Writer) error {
+func cmdBinary(args []string, stdout, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("binary", flag.ContinueOnError)
 	f := addFormat(fs)
 	if help, err := parse(fs, args, stderr); help || err != nil {
@@ -81,18 +80,26 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%w: binary takes one file", errUsage)
 	}
 
+	// One open file for everything, so the hash, build info, and symbols
+	// are all of the same file, even if another replaces it at the path
+	// meanwhile.
 	file := fs.Arg(0)
-	info, err := readBuildInfo(file)
+	bin, err := os.Open(file) //nolint:gosec // G304: reading the file the user names is the command's job.
 	if err != nil {
 		return fmt.Errorf("reading build info: %w", err)
 	}
-	funcs, cSyms, err := symbols(file)
+	defer func() { err = errors.Join(err, bin.Close()) }()
+	sum, err := readerSHA256(bin)
+	if err != nil {
+		return fmt.Errorf("hashing %s: %w", file, err)
+	}
+	info, err := readBuildInfo(bin)
+	if err != nil {
+		return fmt.Errorf("reading build info: %w", err)
+	}
+	funcs, cSyms, err := symbols(bin)
 	if err != nil {
 		return fmt.Errorf("reading symbols: %w", err)
-	}
-	sum, err := fileSHA256(file)
-	if err != nil {
-		return err
 	}
 	r := binaryReport{
 		Schema: reportSchema,
@@ -117,10 +124,10 @@ func cmdBinary(args []string, stdout, stderr io.Writer) error {
 // readBuildInfo reads a binary's build info. debug/buildinfo can't read a Wasm
 // module because the Go linker doesn't write the build info blob into one
 // (go.dev/issue/73741), so a Wasm module's comes from readWasm.
-func readBuildInfo(file string) (*debug.BuildInfo, error) {
-	w, err := readWasm(file)
+func readBuildInfo(r io.ReaderAt) (*debug.BuildInfo, error) {
+	w, err := readWasm(r)
 	if errors.Is(err, errNotWasm) {
-		return buildinfo.ReadFile(file)
+		return buildinfo.Read(r)
 	}
 	if err != nil {
 		return nil, err
@@ -128,26 +135,11 @@ func readBuildInfo(file string) (*debug.BuildInfo, error) {
 	return w.buildInfo()
 }
 
-// fileSHA256 returns the hex SHA-256 of the file at path. A symlink is
-// followed to its target, wherever that is, as the other readers follow it.
-func fileSHA256(path string) (sum string, err error) {
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", fmt.Errorf("hashing %s: %w", path, err)
-	}
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return "", fmt.Errorf("hashing %s: %w", path, err)
-	}
-	defer func() { err = errors.Join(err, root.Close()) }()
-	f, err := root.Open(filepath.Base(path))
-	if err != nil {
-		return "", fmt.Errorf("hashing %s: %w", path, err)
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
+// readerSHA256 returns the hex SHA-256 of all of r.
+func readerSHA256(r io.ReaderAt) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("hashing %s: %w", path, err)
+	if _, err := io.Copy(h, io.NewSectionReader(r, 0, math.MaxInt64)); err != nil {
+		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -244,8 +236,8 @@ func orUnset(v string) string {
 // symbols returns the Go function names from a binary's pclntab and its C
 // symbols: dynamic imports and, when the binary isn't stripped, its symbol
 // table. The pclntab survives -ldflags=-s, which removes the symbol table.
-func symbols(file string) (funcs, cSyms []string, err error) {
-	obj, err := readObject(file)
+func symbols(r io.ReaderAt) (funcs, cSyms []string, err error) {
+	obj, err := readObject(r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -267,24 +259,21 @@ func symbols(file string) (funcs, cSyms []string, err error) {
 	return funcs, obj.cSyms, nil
 }
 
-// readObject reads what symbols needs from an ELF, Mach-O, or PE file. An
-// error closing the file is returned too.
-func readObject(file string) (o object, err error) {
-	if f, ferr := elf.Open(file); ferr == nil {
-		defer func() { err = errors.Join(err, f.Close()) }()
+// readObject reads what symbols needs from an ELF, Mach-O, PE, or Wasm
+// file.
+func readObject(r io.ReaderAt) (object, error) {
+	if f, err := elf.NewFile(r); err == nil {
 		return elfObject(f)
 	}
-	if f, ferr := macho.Open(file); ferr == nil {
-		defer func() { err = errors.Join(err, f.Close()) }()
+	if f, err := macho.NewFile(r); err == nil {
 		return machoObject(f)
 	}
-	if f, ferr := pe.Open(file); ferr == nil {
-		defer func() { err = errors.Join(err, f.Close()) }()
+	if f, err := pe.NewFile(r); err == nil {
 		return peObject(f)
 	}
 	// A Wasm module has no C symbols: cgo doesn't support js/wasm or
 	// wasip1/wasm.
-	w, err := readWasm(file)
+	w, err := readWasm(r)
 	if errors.Is(err, errNotWasm) {
 		return object{}, errors.New("unsupported format: want ELF, Mach-O, PE, or Wasm")
 	}
@@ -535,13 +524,8 @@ func (m *wasmModule) buildInfo() (*debug.BuildInfo, error) {
 }
 
 // readWasm reads a Wasm module, or returns errNotWasm.
-func readWasm(file string) (_ *wasmModule, err error) {
-	f, err := os.Open(file) //nolint:gosec // G304: reading the file the user names is the command's job.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-
+func readWasm(r io.ReaderAt) (*wasmModule, error) {
+	f := io.NewSectionReader(r, 0, math.MaxInt64)
 	header := make([]byte, 8)
 	if _, err := io.ReadFull(f, header); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, errNotWasm

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -572,10 +573,15 @@ func TestScan_defaultGoDebug(t *testing.T) {
 func TestScan_modfile(t *testing.T) {
 	tests := []struct {
 		name, goflags, modfile string
+		// abs puts the scanned directory before the modfile in GOFLAGS.
+		abs         bool
+		wantGOFLAGS []string
 	}{
-		{name: "plain", goflags: "-modfile=alt.mod", modfile: "alt.mod"},
-		{name: "quoted modfile with a space", goflags: "'-modfile=alt file.mod'", modfile: "alt file.mod"},
-		{name: "another quoted flag", goflags: `-modfile=alt.mod "-ldflags=-s -w"`, modfile: "alt.mod"},
+		{name: "plain", goflags: "-modfile=alt.mod", modfile: "alt.mod", wantGOFLAGS: []string{"-modfile=alt.mod"}},
+		{name: "quoted modfile with a space", goflags: "'-modfile=alt file.mod'", modfile: "alt file.mod", wantGOFLAGS: []string{"-modfile=alt file.mod"}},
+		{name: "another quoted flag", goflags: `-modfile=alt.mod "-ldflags=-s -w"`, modfile: "alt.mod", wantGOFLAGS: []string{"-modfile=alt.mod", "-ldflags=-s -w"}},
+		// The report doesn't depend on where the tree is.
+		{name: "absolute modfile", goflags: "-modfile=", modfile: "alt.mod", abs: true, wantGOFLAGS: []string{"-modfile=alt.mod"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -584,7 +590,11 @@ func TestScan_modfile(t *testing.T) {
 				tt.modfile: "module d\n\ngo 1.27.5\n\ngodebug fips140=off\n",
 				"main.go":  "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
 			})
-			t.Setenv("GOFLAGS", tt.goflags)
+			goflags := tt.goflags
+			if tt.abs {
+				goflags += filepath.Join(dir, tt.modfile)
+			}
+			t.Setenv("GOFLAGS", goflags)
 
 			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
 			if code != 1 {
@@ -598,7 +608,30 @@ func TestScan_modfile(t *testing.T) {
 			if len(r.Uses) != 1 || r.Uses[0].Rule != "md5" {
 				t.Errorf("uses = %+v, want the md5 use", r.Uses)
 			}
+			if !slices.Equal(r.Inputs.GOFLAGS, tt.wantGOFLAGS) {
+				t.Errorf("inputs GOFLAGS = %q, want %q", r.Inputs.GOFLAGS, tt.wantGOFLAGS)
+			}
 		})
+	}
+}
+
+func TestGoFlagsPaths(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(string(filepath.Separator)+"src", "m")
+	got := goFlagsPaths(root, []string{
+		"-modfile=" + filepath.Join(root, "alt.mod"),
+		"--overlay=" + filepath.Join(root, "o", "overlay.json"),
+		"-modfile=" + filepath.Join(string(filepath.Separator)+"elsewhere", "x.mod"),
+		"-modfile=rel.mod",
+		"-mod=mod",
+	})
+	want := []string{"-modfile=alt.mod", "--overlay=o/overlay.json", "-modfile=" + filepath.Join(string(filepath.Separator)+"elsewhere", "x.mod"), "-modfile=rel.mod", "-mod=mod"}
+	if !slices.Equal(got, want) {
+		t.Errorf("goFlagsPaths = %q, want %q", got, want)
+	}
+	if got := goFlagsPaths(root, nil); got == nil || len(got) != 0 {
+		t.Errorf("goFlagsPaths(nil) = %#v, want empty and not nil", got)
 	}
 }
 
@@ -1370,11 +1403,21 @@ func TestScan_report(t *testing.T) {
 			wantUses:   ruleIDs(policy.SourceRules("")),
 		},
 	}
+	// The inputs record the go environment's GOFLAGS, whatever runs the test.
+	out, err := exec.Command("go", "env", "GOFLAGS").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goflags, err := splitQuoted(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			dir := configModule(t, tt.hcl)
+			tt.wantInputs.GOFLAGS = goFlagsPaths(dir, goflags)
 			r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
 			if r.Schema != reportSchema {
 				t.Errorf("schema = %d, want %d\n%s", r.Schema, reportSchema, stderr)
@@ -1426,8 +1469,8 @@ func TestScan_reportText(t *testing.T) {
 		"Scope: 2 packages in cfg\n",
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
-		"Criteria: 13 build checks and ",
-		" rules for module v1.26.0. Run fipsy rules --module v1.26.0 to list them.\n",
+		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
+		", module-required\n  76 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

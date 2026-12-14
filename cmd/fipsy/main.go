@@ -198,14 +198,28 @@ type criteria struct {
 	Linked []policy.Rule      `json:"linked,omitempty"`
 }
 
-// text writes a line that counts the criteria and says where to see them.
+// text lists the criteria by ID. Their checks and sources are in the JSON
+// report.
 func (c criteria) text(b *strings.Builder, module string) {
-	target, args := "an unknown module", ""
+	target := "an unknown module"
 	if module != "" {
-		target, args = "module "+module, " --module "+module
+		target = "module " + module
 	}
-	fmt.Fprintf(b, "Criteria: %d build checks and %d rules for %s. Run fipsy rules%s to list them.\n",
-		len(c.Build), len(c.Uses)+len(c.Linked), target, args)
+	fmt.Fprintf(b, "Criteria for %s, with sources in the JSON report:\n", target)
+	ids := func(n int, id func(int) string) string {
+		s := make([]string, n)
+		for i := range n {
+			s[i] = id(i)
+		}
+		return strings.Join(s, ", ")
+	}
+	fmt.Fprintf(b, "  %s: %s\n", count(len(c.Build), "build check"), ids(len(c.Build), func(i int) string { return c.Build[i].ID }))
+	if len(c.Uses) > 0 {
+		fmt.Fprintf(b, "  %s: %s\n", count(len(c.Uses), "source rule"), ids(len(c.Uses), func(i int) string { return c.Uses[i].ID }))
+	}
+	if len(c.Linked) > 0 {
+		fmt.Fprintf(b, "  %s: %s\n", count(len(c.Linked), "linked rule"), ids(len(c.Linked), func(i int) string { return c.Linked[i].ID }))
+	}
 }
 
 // fipsyInfo identifies the fipsy that produced a report, so a saved report
