@@ -1,6 +1,8 @@
 # fipsy
 
-fipsy gathers evidence about how a Go program uses cryptography and compares it with a FIPS 140-3 policy: the Go Cryptographic Module's validated versions and the rules in their Security Policies. It reports uses outside the module, module algorithms used in ways the Security Policy doesn't allow, and uses it can't decide. It never certifies or validates anything: modules are validated, and only a program's owner can claim the program uses one correctly. See [the design](docs/design/initial.md).
+_Everybody raise the bar, gettin' fipsy!_
+
+fipsy gathers evidence about how a Go program uses cryptography and compares it with a FIPS 140-3 (_One, here comes the four to the oh dash three_) policy: the Go Cryptographic Module's validated versions and the rules in their Security Policies. It reports uses outside the module, module algorithms used in ways the Security Policy doesn't allow, and uses it can't decide. It never certifies or validates anything: modules are validated, and only a program's owner can claim the program uses one correctly. See [the design](docs/design/initial.md).
 
 ## Commands
 
@@ -20,6 +22,8 @@ Each report also records what it checked, so it can be read and rerun without kn
 - **Inputs:** the package patterns, `fail_on`, `include_tests`, the required module, the go environment's `GOFLAGS`, and the SHA-256 of `fipsy.hcl` and its waiver files. `fipsy binary` records the file's SHA-256, read from the same open file as everything else it reports.
 - **Scope:** what the checks covered and what they didn't, each with a reason, such as dependencies' source, test files, and a runtime `GODEBUG`. `fipsy scan` lists the packages and modules it scanned.
 - **Criteria:** the build checks and rules that apply to the target's module, with their sources. Text reports list them by ID.
+
+_Tell 'em, "Patch 'nother round, we'll scan plenty more!"_
 
 The JSON has a `schema` version, which changes when a field is removed or its meaning changes.
 
@@ -59,6 +63,8 @@ h := sha1.Sum(key)
 - A waiver with another category, with no reason, or that matches no use is a finding.
 
 ## fipsy-vet in CI
+
+_Someone scan this on the double, sort of risky._
 
 `fipsy-vet` runs the same source rules as `fipsy scan`, one package at a time. It's faster, and it works in editors and in `go vet`. `fipsy scan` stays the full check: it knows the program's build settings and which packages each program links.
 
