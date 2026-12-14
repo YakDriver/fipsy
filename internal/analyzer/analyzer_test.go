@@ -52,6 +52,22 @@ func TestAnalyzer(t *testing.T) {
 	}
 }
 
+// TestAnalyzer_callers checks that each use names its caller as package
+// reach does, so scan can tell whether an entry point reaches it.
+func TestAnalyzer_callers(t *testing.T) {
+	t.Parallel()
+
+	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{}), "callers")
+	var got []string
+	for _, u := range results[0].Result.(analyzer.Result).Uses {
+		got = append(got, u.Caller)
+	}
+	want := []string{"callers.init", "callers.init", "(*callers.T).M", "callers.func@callers.go:16:2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("callers = %q, want %q", got, want)
+	}
+}
+
 // TestAnalyzer_result checks the uses the analyzer returns, which scan
 // reports, for one fixture.
 func TestAnalyzer_result(t *testing.T) {

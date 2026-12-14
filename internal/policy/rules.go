@@ -68,16 +68,62 @@ type Use struct {
 	// Direction is "encrypt" or "decrypt" when the use's direction decides
 	// or limits the rule, and empty otherwise.
 	Direction string `json:"direction,omitempty"`
-	// Package is the package with the reference.
-	Package  string   `json:"package"`
+	// Package is the package with the reference, and Module the module
+	// that provides it, as path or path@version, or empty when it isn't
+	// known.
+	Package string `json:"package"`
+	Module  string `json:"module,omitempty"`
+	// Caller is the function with the reference, by its full name, such as
+	// "(*example.com/p.T).M", or the package's path and ".init" for a
+	// reference in package initialization.
+	Caller   string   `json:"caller"`
 	File     string   `json:"file"`
 	Line     int      `json:"line"`
 	Column   int      `json:"column"`
 	Message  string   `json:"message"`
 	Source   string   `json:"source"`
 	Evidence []string `json:"evidence"`
+	// Reach is whether the program's entry points reach Caller: ReachYes,
+	// ReachNo, or ReachUnproven. It's empty when fipsy didn't check, as for
+	// a use in the scanned packages, which counts whether or not it runs.
+	Reach string `json:"reach,omitempty"`
+	// Path is a shortest path to Caller from an entry point, or from a
+	// function that code fipsy can't follow calls, for a dependency's use
+	// whose class is in fail_on.
+	Path []Step `json:"path,omitempty"`
 	// Waived is the waiver that matched the use, or nil.
 	Waived *Waived `json:"waived,omitempty"`
+}
+
+// Reach states of a use (docs/design/initial.md, Reachability).
+const (
+	// ReachYes is a use an entry point reaches.
+	ReachYes = "reachable"
+	// ReachNo is a use no entry point reaches. A dependency's use that no
+	// entry point reaches doesn't fail a scan.
+	ReachNo = "unreachable"
+	// ReachUnproven is a use that fipsy can't show is unreachable: only
+	// code it can't follow, such as a //go:linkname or cgo //export
+	// function, reaches it. It fails a scan as a reachable use does.
+	ReachUnproven = "unproven"
+)
+
+// EvidenceReachable is the evidence kind for a use that the program's
+// entry points reach, by calls, function references, and the methods of
+// the types they use.
+const EvidenceReachable = "reachable"
+
+// Step is one function, type, or variable on a path from an entry point.
+type Step struct {
+	// Name is a function's full name, a package's path and ".init", or a
+	// type's or package-level variable's package path and name.
+	Name string `json:"name"`
+	// Kind is "function", "type", or "variable".
+	Kind string `json:"kind"`
+	// Edge is how the step before reaches this one: "calls", "refers to",
+	// "uses type", "has method", or "contains", or "entry point" for the
+	// first step.
+	Edge string `json:"edge"`
 }
 
 // Waived records the waiver that matched a use. A waived use keeps its
@@ -614,6 +660,17 @@ func withForwards(r Rule, from string, fns ...string) Rule {
 	r.forwardsFrom = from
 	r.forwards = fns
 	return r
+}
+
+// Implements reports whether a rule classifies every function of the
+// package at pkg as outside the module, as for golang.org/x/crypto/cast5
+// or github.com/ProtonMail/go-crypto/openpgp. A call into such a package is
+// a use. The package's own references to cryptography are part of what that
+// use classifies, not uses of their own.
+func Implements(pkg string) bool {
+	return slices.ContainsFunc(rules, func(r Rule) bool {
+		return r.Class == ClassOutsideModule && r.fn == nil && len(r.forwards) == 0 && r.matches(pkg)
+	})
 }
 
 // RuleFor returns the rule for function fn of package pkg, both as in a Go

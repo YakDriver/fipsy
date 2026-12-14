@@ -355,3 +355,32 @@ func TestLinkedRules(t *testing.T) {
 		t.Errorf("LinkedRules = %v", ids)
 	}
 }
+
+func TestImplements(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		pkg  string
+		want bool
+	}{
+		{pkg: "golang.org/x/crypto/cast5", want: true},
+		{pkg: "github.com/ProtonMail/go-crypto/openpgp/packet", want: true},
+		{pkg: "github.com/cloudflare/circl/sign/ed448", want: true},
+		// Some of its functions forward to the standard library.
+		{pkg: "golang.org/x/crypto/hkdf", want: false},
+		// A protocol whose uses of cryptography are its own.
+		{pkg: "golang.org/x/crypto/ssh", want: false},
+		{pkg: "crypto/md5", want: true},
+		{pkg: "crypto/sha256", want: false},
+		{pkg: "example.com/app", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pkg, func(t *testing.T) {
+			t.Parallel()
+
+			if got := policy.Implements(tt.pkg); got != tt.want {
+				t.Errorf("Implements(%q) = %t, want %t", tt.pkg, got, tt.want)
+			}
+		})
+	}
+}
