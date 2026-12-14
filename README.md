@@ -13,7 +13,9 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for CI and editors. |
 | `fipsy rules [--module v]` | Lists the build checks and rules, with their module versions and sources. |
 
-`fipsy scan` and `fipsy binary` print JSON by default, or text with `--format text`. They exit 0 when clean, 1 for findings, and 2 on error.
+`fipsy scan` and `fipsy binary` print JSON by default, text with `--format text`, or an audit summary with `--format markdown`. They exit 0 when clean, 1 for findings, and 2 on error.
+
+The audit summary is for readers outside engineering. It gives the result and why, the scope, the criteria with their citations, the findings and the approved and unassessed uses, the waivers, the limitations of each kind of evidence, and a command that repeats the scan. It's written from the same data as the JSON, so the two always agree.
 
 Each report starts with the fipsy that wrote it: its version, the Go it was built with, when its policy data was last checked, and, for a build from a checkout, the commit and whether the tree was modified. `fipsy version` prints the same.
 

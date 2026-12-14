@@ -431,6 +431,10 @@ func TestScan_workspace(t *testing.T) {
 	if !slices.Equal(p.GoDebug, want) || p.DefaultGODEBUG != "fips140=off" {
 		t.Errorf("godebug = %+v, DefaultGODEBUG = %q; want %+v and fips140=off", p.GoDebug, p.DefaultGODEBUG, want)
 	}
+	// The inputs name the workspace the same way, so a repeat can use it.
+	if r.Inputs.GOWORK != "../go.work" {
+		t.Errorf("inputs GOWORK = %q, want ../go.work", r.Inputs.GOWORK)
+	}
 }
 
 // TestScan_cgo checks that a //go:debug directive in a file importing "C"
@@ -650,6 +654,10 @@ func TestSplitQuoted(t *testing.T) {
 		{in: `-tags=a'b`, want: []string{"-tags=a'b"}},
 		{in: `'-ldflags=-X "a=b c"'`, want: []string{`-ldflags=-X "a=b c"`}},
 		{in: `'-ldflags=-s`, wantErr: true},
+		// A quote inside an unquoted field is literal, so both kinds can be
+		// in one, and joinQuoted leaves it unquoted.
+		{in: `-ldflags=-X'a'"b"`, want: []string{`-ldflags=-X'a'"b"`}},
+		{in: `"'lead" ''`, want: []string{"'lead", ""}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
@@ -690,6 +698,21 @@ func TestScan_registerHash(t *testing.T) {
 	// No rule covers crypto.SHA256.New, so it's unassessed.
 	if code != 1 || len(r.Uses) != 2 || r.Uses[0].Rule != "register-hash" || r.Uses[0].Class != "unknown" || r.Uses[1].Class != "unassessed" {
 		t.Errorf("exit code = %d, uses = %+v; want 1, a register-hash use, and an unassessed one\n%s", code, r.Uses, stderr)
+	}
+}
+
+// TestScan_archFeature checks that the target records the architecture
+// feature level, which selects files by tags such as amd64.v3.
+func TestScan_archFeature(t *testing.T) {
+	t.Parallel()
+
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", scanFixture, "--gofips140", "v1.26.0"}, validatedTarget, []string{"./plain"})...)
+	if r.Target.ArchFeatureVar != "GOAMD64" || r.Target.ArchFeature == "" {
+		t.Errorf("target = %+v, want GOAMD64 and its level\n%s", r.Target, stderr)
+	}
+	r, _, stderr = scanJSON(t, slices.Concat([]string{"-C", scanFixture, "--gofips140", "v1.26.0", "--goos", "linux", "--goarch", "s390x"}, []string{"./plain"})...)
+	if r.Target.ArchFeatureVar != "" || r.Target.ArchFeature != "" {
+		t.Errorf("s390x target = %+v, want no architecture feature\n%s", r.Target, stderr)
 	}
 }
 
@@ -1475,7 +1498,7 @@ func TestScan_report(t *testing.T) {
 			wantInputs: scanInputs{
 				Patterns: []string{"./cmd/..."}, Config: "fipsy.hcl",
 				Sources: []config.Source{{Path: "fipsy.hcl", SHA256: hex.EncodeToString(sum[:])}},
-				FailOn:  policy.DefaultFailOn, IncludeTests: true, Module: "v1.26.0",
+				FailOn:  policy.DefaultFailOn, IncludeTests: true, Module: "v1.26.0", GOWORK: "off",
 			},
 			wantBuild:   append(buildIDs(policy.BuildRules(&m)), "module-required"),
 			wantUses:    ruleIDs(policy.SourceRules("v1.26.0")),
@@ -1484,7 +1507,7 @@ func TestScan_report(t *testing.T) {
 		{
 			// latest names no module, so rules that depend on it are unknown.
 			name: "defaults", gofips140: "latest",
-			wantInputs: scanInputs{Patterns: []string{"./..."}, Sources: []config.Source{}, FailOn: policy.DefaultFailOn},
+			wantInputs: scanInputs{Patterns: []string{"./..."}, Sources: []config.Source{}, FailOn: policy.DefaultFailOn, GOWORK: "off"},
 			wantBuild:  buildIDs(policy.BuildRules(nil)),
 			wantUses:   ruleIDs(policy.SourceRules("")),
 		},

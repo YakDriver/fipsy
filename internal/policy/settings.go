@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -21,6 +22,32 @@ type Settings struct {
 	Tags           string `json:"tags"`
 	GOOS           string `json:"GOOS"`
 	GOARCH         string `json:"GOARCH"`
+	// ArchFeatureVar names the variable that sets GOARCH's architecture
+	// features, such as GOAMD64, and ArchFeature is its value, such as v1.
+	// Both are empty for a GOARCH without one. The value selects files by
+	// build tags such as amd64.v3.
+	ArchFeatureVar string `json:"arch_feature_var,omitempty"`
+	ArchFeature    string `json:"arch_feature,omitempty"`
+}
+
+// archFeatureVars name the variable that sets each GOARCH's architecture
+// features (go help environment, "Architecture-specific environment
+// variables").
+var archFeatureVars = map[string]string{
+	"386": "GO386", "amd64": "GOAMD64", "arm": "GOARM", "arm64": "GOARM64",
+	"mips": "GOMIPS", "mipsle": "GOMIPS", "mips64": "GOMIPS64", "mips64le": "GOMIPS64",
+	"ppc64": "GOPPC64", "ppc64le": "GOPPC64", "riscv64": "GORISCV64", "wasm": "GOWASM",
+}
+
+// ArchFeatureVars lists every variable ArchFeatureVar can return, sorted.
+func ArchFeatureVars() []string {
+	return slices.Compact(slices.Sorted(maps.Values(archFeatureVars)))
+}
+
+// ArchFeatureVar returns the variable that sets goarch's architecture
+// features, such as GOAMD64 for amd64, or "" when it has none.
+func ArchFeatureVar(goarch string) string {
+	return archFeatureVars[goarch]
 }
 
 // SettingsFromBuildInfo reads Settings from a program's build info.
@@ -42,6 +69,13 @@ func SettingsFromBuildInfo(info *debug.BuildInfo) Settings {
 			s.GOOS = bs.Value
 		case "GOARCH":
 			s.GOARCH = bs.Value
+		}
+	}
+	if v := ArchFeatureVar(s.GOARCH); v != "" {
+		for _, bs := range info.Settings {
+			if bs.Key == v {
+				s.ArchFeatureVar, s.ArchFeature = v, bs.Value
+			}
 		}
 	}
 	return s

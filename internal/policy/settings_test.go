@@ -268,6 +268,9 @@ func TestSettingsFromBuildInfo(t *testing.T) {
 			{Key: "CGO_ENABLED", Value: "0"},
 			{Key: "DefaultGODEBUG", Value: "fips140=on"},
 			{Key: "GOARCH", Value: "arm64"},
+			// Only the variable for GOARCH applies.
+			{Key: "GOAMD64", Value: "v3"},
+			{Key: "GOARM64", Value: "v8.0"},
 			{Key: "GOEXPERIMENT", Value: "greenteagc"},
 			{Key: "GOFIPS140", Value: "v1.26.0-cd900eea"},
 			{Key: "GOOS", Value: "linux"},
@@ -283,6 +286,8 @@ func TestSettingsFromBuildInfo(t *testing.T) {
 		Tags:           "fips140v1.26",
 		GOOS:           "linux",
 		GOARCH:         "arm64",
+		ArchFeatureVar: "GOARM64",
+		ArchFeature:    "v8.0",
 	}
 	if got := policy.SettingsFromBuildInfo(info); got != want {
 		t.Errorf("SettingsFromBuildInfo = %+v, want %+v", got, want)

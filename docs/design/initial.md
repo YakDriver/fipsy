@@ -139,7 +139,7 @@ sum := md5.Sum(body) //fipsy:waive non-security Content-MD5 header required by t
 
 ### Report
 
-JSON by default, with a schema version. `--format text` for people. SARIF for GitHub code scanning. The exit code is 0 when no unwaived finding has a class in `fail_on`, 1 when one does, and 2 on error. `fail_on` defaults to `not-allowed`, `outside-module`, and `unknown`, so an unknown fails until someone resolves or waives it. Build-setting problems (no `GOFIPS140`, FIPS mode off by default, an unlisted platform) always fail.
+JSON by default, with a schema version. `--format text` for people. `--format markdown` for an audit summary: the result, scope, criteria, results, exceptions, limitations, and how to reproduce it, from the same data as the JSON. SARIF for GitHub code scanning. The exit code is 0 when no unwaived finding has a class in `fail_on`, 1 when one does, and 2 on error. `fail_on` defaults to `not-allowed`, `outside-module`, and `unknown`, so an unknown fails until someone resolves or waives it. Build-setting problems (no `GOFIPS140`, FIPS mode off by default, an unlisted platform) always fail.
 
 Every finding carries its rule ID, its source citation, and its evidence kinds. Build settings come first in the report, because a wrong module version or a disabled FIPS mode makes every other finding moot.
 
