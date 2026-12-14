@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
+	"hash"
+	"hash/fnv"
 )
 
 func digests(b []byte) {
@@ -41,4 +43,28 @@ func macs(key []byte) {
 	hmac.New(crypto.SHA256.New, make([]byte, 32)) // want `crypto/hmac.New \(unassessed\)` `\(crypto.Hash\).New with crypto.SHA256 \(unassessed\)`
 	newMAC := hmac.New                            // want `crypto/hmac.New with arguments: function value \(unknown\)`
 	_ = newMAC
+}
+
+// key's pointer method can shorten it, so a call of one takes the key's
+// address, and its length isn't known.
+type key []byte
+
+func (k *key) shorten() { *k = (*k)[:10] }
+
+// newHash's pointer method can replace the constructor.
+type newHash func() hash.Hash
+
+func (h *newHash) swap() { *h = fnv.New128 }
+
+func methods() {
+	k := key(make([]byte, 32))
+	k.shorten()
+	hmac.New(sha256.New, k)    // want `crypto/hmac.New with key: k \(unknown\)` `crypto/sha256.New \(approved\)`
+	var h newHash = sha256.New // want `crypto/sha256.New \(approved\)`
+	h.swap()
+	hmac.New(h, make([]byte, 32)) // want `crypto/hmac.New with hash: h \(unknown\)`
+	k2 := key(make([]byte, 32))
+	shorten := k2.shorten
+	shorten()
+	hmac.New(sha256.New, k2) // want `crypto/hmac.New with key: k2 \(unknown\)` `crypto/sha256.New \(approved\)`
 }

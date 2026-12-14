@@ -93,6 +93,11 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 				continue
 			}
 		case *ast.SelectorExpr:
+			// A pointer method of a variable that isn't a pointer takes its
+			// address, as &v does, so the method can assign to it.
+			if p.X == n && takesAddress(pass, p, v) {
+				l.assigns[v] = append(l.assigns[v], nil)
+			}
 			if call, ok := pc.Parent().Node().(*ast.CallExpr); ok && p.X == n && call.Fun == p {
 				l.methods[v] = append(l.methods[v], p.Sel.Name)
 				l.reads[v]++
@@ -108,6 +113,19 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 		l.reads[v]++
 	}
 	return l
+}
+
+// takesAddress reports whether sel, a selector on variable v, is a method
+// value or call whose pointer receiver takes v's address implicitly.
+func takesAddress(pass *analysis.Pass, sel *ast.SelectorExpr, v *types.Var) bool {
+	s, ok := pass.TypesInfo.Selections[sel]
+	if !ok || s.Kind() != types.MethodVal {
+		return false
+	}
+	recv := s.Obj().(*types.Func).Signature().Recv()
+	_, ptrRecv := recv.Type().(*types.Pointer)
+	_, ptrVar := v.Type().Underlying().(*types.Pointer)
+	return ptrRecv && !ptrVar
 }
 
 // valueAt returns the value assigned to the i-th of n names: the i-th
