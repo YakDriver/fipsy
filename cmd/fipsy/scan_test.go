@@ -185,7 +185,7 @@ func TestScan_text(t *testing.T) {
 		"  fips140=off at off/main.go:3",
 		"  FAIL fips-mode-off (declared): ",
 		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
-		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 0 unassessed, 1 approved\nUses (evidence: referenced):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
+		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 0 unassessed, 1 approved\nUses (evidence: referenced, and for a dependency's use, reachable or unproven):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
 		"  lib/lib.go:18:9: UNKNOWN hash-unknown: (crypto.Hash).New with h: ",
 		"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 		"Note: GOFIPS140 can't be declared in source.",
@@ -816,7 +816,7 @@ func TestScan_uses(t *testing.T) {
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("uses = %+v, want %+v", got, tt.want)
 			}
-			wantSummary := []classCount{{"not-allowed", 0, 0}, {"outside-module", 1, 0}, {"unknown", 1, 0}, {"unassessed", 0, 0}, {"approved", 1, 0}}
+			wantSummary := []classCount{{"not-allowed", 0, 0, 0}, {"outside-module", 1, 0, 0}, {"unknown", 1, 0, 0}, {"unassessed", 0, 0, 0}, {"approved", 1, 0, 0}}
 			if tt.name == "with tests" {
 				wantSummary[1].Uses = 2
 			}
@@ -850,7 +850,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 			want: []string{
 				"Uses by class: 0 not-allowed, 0 outside-module, 0 unknown, 2 unassessed (1 waived), 1 approved\n",
 				// A waived use is listed, so its waiver shows.
-				"Uses (evidence: referenced):\n  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
+				"Uses (evidence: referenced, and for a dependency's use, reachable or unproven):\n  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
 				"    WAIVED non-security at main.go:10: a cache key\n",
 				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha3.SumSHAKE128: 1 use\n",
 				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
@@ -860,7 +860,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 		{
 			name: "in fail_on", args: []string{"--fail-on", "unassessed"}, wantCode: 1,
 			want: []string{
-				"Uses (evidence: referenced):\n  main.go:9:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: No rule flags this use",
+				"Uses (evidence: referenced, and for a dependency's use, reachable or unproven):\n  main.go:9:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: No rule flags this use",
 				"  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
 				"    WAIVED non-security at main.go:10: a cache key\n",
 				// Approved never fails, so it's still counted.
@@ -1609,13 +1609,13 @@ func TestScan_report(t *testing.T) {
 			if !slices.Equal(r.Scope.Packages, wantPkgs) || !slices.Equal(r.Scope.Modules, []string{"cfg"}) {
 				t.Errorf("scope packages, modules = %q, %q; want %q and [cfg]", r.Scope.Packages, r.Scope.Modules, wantPkgs)
 			}
-			if want := []string{"Source of 2 packages", "Build settings of 2 main packages"}; !slices.Equal(items(r.Scope.In)[:2], want) {
+			if want := []string{"Source of 2 packages", "Source of 0 dependency packages", "Build settings of 2 main packages"}; !slices.Equal(items(r.Scope.In)[:3], want) {
 				t.Errorf("scope in = %q, want it to start with %q", items(r.Scope.In), want)
 			}
 			if in, out := slices.Contains(items(r.Scope.In), "Test files"), slices.Contains(items(r.Scope.Out), "Test files"); in != tt.wantTestsIn || out == tt.wantTestsIn {
 				t.Errorf("test files in scope: %t, out of scope: %t; want in %t", in, out, tt.wantTestsIn)
 			}
-			for _, want := range []string{"Runtime GODEBUG", "Dependencies' source"} {
+			for _, want := range []string{"Runtime GODEBUG", "Whether a use runs"} {
 				if !slices.Contains(items(r.Scope.Out), want) {
 					t.Errorf("scope out = %q, want %q", items(r.Scope.Out), want)
 				}

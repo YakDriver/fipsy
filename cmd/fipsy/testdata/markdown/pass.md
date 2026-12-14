@@ -6,13 +6,15 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 **Result: pass.** No build check fails, no unwaived use has a class the policy fails on (not-allowed, outside-module, unknown), and every waiver is valid and matches a use.
 
-| Class | Meaning | Uses | Waived | Fails unwaived |
-|---|---|---|---|---|
-| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | yes |
-| `outside-module` | Cryptography the module doesn't provide. | 2 | 2 | yes |
-| `unknown` | A value that decides the class isn't known statically. | 0 | 0 | yes |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | no |
-| `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | never |
+| Class | Meaning | Uses | Waived | Unreachable | Fails unwaived |
+|---|---|---|---|---|---|
+| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | yes |
+| `outside-module` | Cryptography the module doesn't provide. | 2 | 2 | 0 | yes |
+| `unknown` | A value that decides the class isn't known statically. | 0 | 0 | 0 | yes |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | no |
+| `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | 0 | never |
+
+Unreachable uses are a dependency's uses that no entry point reaches. They don't fail.
 
 ## Scope
 
@@ -34,13 +36,13 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 ### Covered
 
-- **Source of 1 package.** The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed.
+- **Source of 1 package.** The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it.
+- **Source of 0 dependency packages.** The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: main and the initialization of every package a main package links. A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts.
 - **Build settings of 1 main package.** DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT.
 
 ### Not covered
 
-- **Dependencies' source.** Only references in the scanned packages are uses. A dependency's own uses of cryptography aren't checked.
-- **Whether a use runs.** A reference in source doesn't mean the program reaches or calls it.
+- **Whether a use runs.** Reachable means a path exists in the source, not that the program takes it. The path can depend on input, configuration, or a branch on fips140.Enabled().
 - **Test files.** Tests don't ship, so their uses aren't reported by default. --include-tests adds them.
 - **//go:debug directives in test files.** They affect only test binaries.
 - **Runtime GODEBUG.** A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info.
@@ -191,12 +193,20 @@ No build findings.
 
 ### Findings
 
-Every use whose class is a finding, or that the policy fails on, by position. Evidence: referenced.
+Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: referenced, and for a dependency's use, reachable or unproven.
 
-| Location | Class | Rule | Use | Finding | Waived |
-|---|---|---|---|---|---|
-| `main.go:17:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | non-security |
-| `main.go:18:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | non-security |
+| Location | Class | Rule | Use | Finding | Reach | Waived |
+|---|---|---|---|---|---|---|
+| `main.go:17:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | non-security |
+| `main.go:18:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | non-security |
+
+### Dependency paths
+
+No dependency finding.
+
+### Unreachable dependency uses
+
+None.
 
 ### Waiver problems
 
@@ -233,7 +243,8 @@ A waived use keeps its class and is listed under Results too. A waiver is a `//f
 Each result names the kinds of evidence behind it. Each kind shows something different:
 
 - **declared:** Build settings the go command records or computes: GOFIPS140, DefaultGODEBUG, the platform, cgo, tags, and GOEXPERIMENT. They don't show a GODEBUG set when the program runs.
-- **referenced:** A reference to a cryptography function in a scanned package's source. It doesn't show whether the program reaches or calls it, and dependencies' own source isn't scanned.
+- **referenced:** A reference to a cryptography function in the source of a scanned package or a dependency. By itself, it doesn't show whether the program reaches or calls it.
+- **reachable:** A path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. It overapproximates: the program may never take the path, for example because of its input, its configuration, or a branch on fips140.Enabled().
 
 `approved` rests on the module's Security Policy and CAVP certificates. It says a use is an approved service of the module, not that the program runs in FIPS 140-3 mode: the build checks cover that. The certificate's caveat, under Scope, applies too.
 

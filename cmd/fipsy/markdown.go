@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/YakDriver/fipsy/internal/policy"
+	"github.com/YakDriver/fipsy/internal/reach"
 )
 
 // The Markdown reports are audit summaries for readers outside engineering.
@@ -40,7 +41,8 @@ var classMeanings = map[string]string{
 // (docs/design/initial.md, Evidence).
 var evidenceLimits = map[string]string{
 	"declared":                "Build settings the go command records or computes: GOFIPS140, DefaultGODEBUG, the platform, cgo, tags, and GOEXPERIMENT. They don't show a GODEBUG set when the program runs.",
-	policy.EvidenceReferenced: "A reference to a cryptography function in a scanned package's source. It doesn't show whether the program reaches or calls it, and dependencies' own source isn't scanned.",
+	policy.EvidenceReferenced: "A reference to a cryptography function in the source of a scanned package or a dependency. By itself, it doesn't show whether the program reaches or calls it.",
+	policy.EvidenceReachable:  "A path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. It overapproximates: the program may never take the path, for example because of its input, its configuration, or a branch on fips140.Enabled().",
 	policy.EvidenceLinked:     "Functions linked into the binary. Being linked doesn't mean a function runs, and a binary doesn't show how a function is called.",
 }
 
@@ -294,8 +296,23 @@ func useFunction(u policy.Use) string {
 
 // counted reports whether a use is counted by package and function rather
 // than listed: an approved or unassessed use that doesn't fail the scan.
+// A dependency's use that no entry point reaches is counted by module.
 func counted(u policy.Use, failOn []string) bool {
 	return (u.Class == policy.ClassApproved || u.Class == policy.ClassUnassessed) && !slices.Contains(failOn, u.Class)
+}
+
+// mdPath writes a path from an entry point as code spans joined by arrows,
+// with how each step after the first is reached unless it's a call.
+func mdPath(steps []policy.Step) string {
+	var parts []string
+	for i, st := range steps {
+		p := mdCode(st.Name)
+		if i > 0 && st.Edge != reach.EdgeCalls {
+			p = md(st.Edge) + " " + p
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, " → ")
 }
 
 func (r scanReport) markdown(w io.Writer) error {
@@ -338,9 +355,10 @@ func (r scanReport) markdown(w io.Writer) error {
 		case slices.Contains(in.FailOn, c.Class):
 			fails = "yes"
 		}
-		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), fails})
+		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Unreachable), fails})
 	}
-	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Fails unwaived"}, rows)
+	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Unreachable", "Fails unwaived"}, rows)
+	b.WriteString("Unreachable uses are a dependency's uses that no entry point reaches. They don't fail.\n\n")
 
 	// Scope.
 	b.WriteString("## Scope\n\n")
@@ -358,6 +376,15 @@ func (r scanReport) markdown(w io.Writer) error {
 		}
 		b.WriteString("\n")
 	})
+	if len(r.Scope.Dependencies) > 0 {
+		mdDetails(&b, fmt.Sprintf("%s in %s", count(len(r.Scope.Dependencies), "dependency package"), count(len(r.Scope.DependencyModules), "module")), func() {
+			b.WriteString("Modules. The JSON report lists the packages.\n\n")
+			for _, m := range r.Scope.DependencyModules {
+				fmt.Fprintf(&b, "- %s\n", mdCode(m))
+			}
+			b.WriteString("\n")
+		})
+	}
 
 	mdCriteria(&b, r.Criteria, moduleVersion(r.Module))
 
@@ -377,10 +404,16 @@ func (r scanReport) markdown(w io.Writer) error {
 	}
 
 	b.WriteString("### Findings\n\n")
-	fmt.Fprintf(&b, "Every use whose class is a finding, or that the policy fails on, by position. Evidence: %s.\n\n", policy.EvidenceReferenced)
+	fmt.Fprintf(&b, "Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: %s, and for a dependency's use, %s or unproven.\n\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	rows = nil
 	byFunc := map[string]map[[3]string]int{}
+	unreachable := map[[3]string]int{}
+	var paths []policy.Use
 	for _, u := range r.Uses {
+		if u.Reach == policy.ReachNo {
+			unreachable[[3]string{u.Module, u.Class, u.Function}]++
+			continue
+		}
 		if counted(u, in.FailOn) {
 			if byFunc[u.Class] == nil {
 				byFunc[u.Class] = map[[3]string]int{}
@@ -392,12 +425,40 @@ func (r scanReport) markdown(w io.Writer) error {
 		if u.Waived != nil {
 			waived = md(u.Waived.Category)
 		}
-		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), md(u.Message) + " " + mdSource(u.Source), waived})
+		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), md(u.Message) + " " + mdSource(u.Source), md(u.Reach), waived})
+		if u.Reach != "" {
+			paths = append(paths, u)
+		}
 	}
 	if len(rows) == 0 {
 		b.WriteString("No findings.\n\n")
 	} else {
-		mdTable(&b, []string{"Location", "Class", "Rule", "Use", "Finding", "Waived"}, rows)
+		mdTable(&b, []string{"Location", "Class", "Rule", "Use", "Finding", "Reach", "Waived"}, rows)
+	}
+
+	b.WriteString("### Dependency paths\n\n")
+	if len(paths) == 0 {
+		b.WriteString("No dependency finding.\n\n")
+	} else {
+		b.WriteString("A shortest path from an entry point to each dependency finding. An unproven use starts from code fipsy can't follow, or has no path when fipsy has no summary of its function.\n\n")
+		for _, u := range paths {
+			fmt.Fprintf(&b, "- %s, %s: %s\n", useLocation(u), useFunction(u), cmp.Or(mdPath(u.Path), "no path"))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("### Unreachable dependency uses\n\n")
+	if len(unreachable) == 0 {
+		b.WriteString("None.\n\n")
+	} else {
+		b.WriteString("A dependency's uses that no entry point reaches, by module. They don't fail. The JSON report gives each use's position.\n\n")
+		rows = nil
+		for _, k := range slices.SortedFunc(maps.Keys(unreachable), func(a, b [3]string) int {
+			return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]), strings.Compare(a[2], b[2]))
+		}) {
+			rows = append(rows, []string{mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), strconv.Itoa(unreachable[k])})
+		}
+		mdTable(&b, []string{"Module", "Class", "Function", "Uses"}, rows)
 	}
 
 	b.WriteString("### Waiver problems\n\n")
@@ -455,7 +516,7 @@ func (r scanReport) markdown(w io.Writer) error {
 		mdTable(&b, []string{"Waiver", "Category", "Reason", "Owner", "Expires", "Use at", "Use", "Class"}, rows)
 	}
 
-	mdLimitations(&b, []string{"declared", policy.EvidenceReferenced}, r.Module, r.Notes, true)
+	mdLimitations(&b, []string{"declared", policy.EvidenceReferenced, policy.EvidenceReachable}, r.Module, r.Notes, true)
 
 	// Reproduce.
 	b.WriteString("## Reproduce\n\n")

@@ -1,5 +1,5 @@
-# A block for a dependency, which fipsy doesn't scan yet, so it matches no
-# use, and an expired block, which waives nothing.
+# A block for a package that isn't in the build, so it matches no use, and
+# an expired block, which waives nothing.
 waiver "dependency-checksums" {
   package  = "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
   category = "non-security"

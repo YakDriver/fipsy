@@ -101,12 +101,22 @@ func TestScan_markdownComplete(t *testing.T) {
 			t.Errorf("%s: no row containing %q", what, row)
 		}
 	}
-	groups := map[[3]string]int{}
-	waived := 0
+	groups, unreachable := map[[3]string]int{}, map[[3]string]int{}
+	waived, reachable := 0, 0
 	for _, u := range r.Uses {
 		if u.Waived != nil {
 			waived++
 			has("waiver", mdCode(fmt.Sprintf("%s:%d", u.Waived.File, u.Waived.Line)), md(u.Waived.Category), strings.ReplaceAll(md(u.Waived.Reason), "|", `\|`))
+		}
+		if u.Reach == policy.ReachNo {
+			unreachable[[3]string{u.Module, u.Class, u.Function}]++
+			continue
+		}
+		if u.Reach != "" {
+			reachable++
+			if !strings.Contains(doc, "- "+useLocation(u)+", "+useFunction(u)+": "+mdPath(u.Path)+"\n") {
+				t.Errorf("no path for %s:%d", u.File, u.Line)
+			}
 		}
 		if counted(u, r.Inputs.FailOn) {
 			groups[[3]string{u.Package, u.Rule, u.Function}]++
@@ -117,6 +127,12 @@ func TestScan_markdownComplete(t *testing.T) {
 	for k, n := range groups {
 		has("counted use", mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), fmt.Sprint(n))
 	}
+	for k, n := range unreachable {
+		has("unreachable use", mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), fmt.Sprint(n))
+	}
+	if len(unreachable) == 0 || reachable == 0 {
+		t.Errorf("fixture has %d unreachable and %d reachable dependency uses, want some of each", len(unreachable), reachable)
+	}
 	for _, w := range r.Waivers {
 		has("waiver problem", mdCode(fmt.Sprintf("%s:%d:%d", w.File, w.Line, w.Column)), mdCode(w.Rule), md(w.Message))
 	}
@@ -126,7 +142,7 @@ func TestScan_markdownComplete(t *testing.T) {
 		}
 	}
 	for _, c := range r.Summary {
-		has("summary", mdCode(c.Class), md(classMeanings[c.Class]), fmt.Sprint(c.Uses), fmt.Sprint(c.Waived))
+		has("summary", mdCode(c.Class), md(classMeanings[c.Class]), fmt.Sprint(c.Uses), fmt.Sprint(c.Waived), fmt.Sprint(c.Unreachable))
 	}
 	if waived == 0 {
 		t.Error("fixture has no waived use")
