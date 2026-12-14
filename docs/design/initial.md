@@ -82,7 +82,7 @@ Entry points are the program's `main` packages. Test code is out of scope by def
 | `unknown` | A deciding value isn't known statically. The finding names it. |
 | `unassessed` | A cryptography use that no rule flags and that fipsy has no basis to classify as approved. It isn't a finding: it lists what fipsy didn't judge. |
 
-Every reference in scanned source to a function or method of `crypto`, a package below it, or a package of `golang.org/x/crypto` is a use with a class, and so is a reference to third-party cryptography that a rule covers. A call through an interface isn't a use, because the call that made the value chose the algorithm. `approved` needs a positive basis, so a use without one is `unassessed`, never `approved` by default.
+Every reference in scanned source to a function or method of `crypto`, a package below it, or a package of `golang.org/x/crypto` is a use with a class, and so is a reference to third-party cryptography that a rule covers. A call through an interface is a use only when a rule flags it, such as `cipher.Block.Encrypt` for ECB. Otherwise the call that made the value chose the algorithm, and that call is the use. `approved` needs a positive basis, so a use without one is `unassessed`, never `approved` by default.
 
 `crypto/tls` is a special case. In FIPS mode the module drops non-approved versions, suites, and curves without an error. A `tls.Config` that lists non-approved options is `approved` with a note that they have no effect. A config that leaves nothing approved is `not-allowed`, because its handshakes will fail.
 

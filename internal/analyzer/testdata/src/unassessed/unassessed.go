@@ -28,7 +28,7 @@ func uses(b []byte, aead cipher.AEAD) {
 	mldsa.GenerateKey(mldsa.MLDSA65()) // want `crypto/mldsa.GenerateKey \(unassessed\)` `crypto/mldsa.MLDSA65 \(unassessed\)`
 	// A use that a rule covers isn't unassessed too.
 	md5.Sum(b) // want `crypto/md5.Sum \(outside-module\)`
-	// A call through an interface isn't a use.
+	// A call through an interface that no rule flags isn't a use.
 	_ = aead.Overhead()
 	// A waiver can waive an unassessed use.
 	//fipsy:waive non-security a cache key
