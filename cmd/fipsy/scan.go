@@ -397,22 +397,27 @@ func (r scanReport) text(w io.Writer) error {
 		b.WriteString("No uses in the scanned packages.\n")
 	}
 	writeSummary(&b, r.Summary)
-	// An unassessed use isn't a finding, so unless it fails the scan, the
-	// text counts it by function and leaves its positions to the JSON.
+	// An approved or unassessed use isn't a finding, so unless it fails
+	// the scan, the text counts it by function and leaves its positions to
+	// the JSON.
+	counted := []string{policy.ClassApproved, policy.ClassUnassessed}
 	listed := func(u policy.Use) bool {
-		return u.Class != policy.ClassUnassessed || slices.Contains(in.FailOn, u.Class)
+		return !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class)
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
 		fmt.Fprintf(&b, "Uses (evidence: %s):\n", policy.EvidenceReferenced)
 	}
-	byFunc := map[string]int{}
+	byFunc := map[string]map[string]int{}
 	for _, u := range r.Uses {
 		fn := u.Function
 		if u.Argument != "" {
 			fn += " with " + u.Argument
 		}
 		if !listed(u) {
-			byFunc[fn]++
+			if byFunc[u.Class] == nil {
+				byFunc[u.Class] = map[string]int{}
+			}
+			byFunc[u.Class][fn]++
 			continue
 		}
 		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
@@ -421,11 +426,14 @@ func (r scanReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
 		}
 	}
-	if len(byFunc) > 0 {
-		fmt.Fprintf(&b, "Unassessed uses by function, with positions in the JSON report:\n")
-	}
-	for _, fn := range slices.Sorted(maps.Keys(byFunc)) {
-		fmt.Fprintf(&b, "  %s: %s\n", fn, count(byFunc[fn], "use"))
+	for _, class := range counted {
+		if len(byFunc[class]) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "%s uses by function, with positions in the JSON report:\n", strings.ToUpper(class[:1])+class[1:])
+		for _, fn := range slices.Sorted(maps.Keys(byFunc[class])) {
+			fmt.Fprintf(&b, "  %s: %s\n", fn, count(byFunc[class][fn], "use"))
+		}
 	}
 	if len(r.Waivers) > 0 {
 		b.WriteString("Waiver findings:\n")
@@ -441,7 +449,8 @@ func (r scanReport) text(w io.Writer) error {
 }
 
 // writeSummary writes the count of uses of each class, as in "Uses by class:
-// 1 not-allowed, 0 outside-module, 2 unknown (1 waived), 5 unassessed".
+// 1 not-allowed, 0 outside-module, 2 unknown (1 waived), 5 unassessed, 3
+// approved".
 func writeSummary(b *strings.Builder, summary []classCount) {
 	parts := make([]string, len(summary))
 	for i, c := range summary {

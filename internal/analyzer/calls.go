@@ -93,6 +93,11 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 				continue
 			}
 		case *ast.SelectorExpr:
+			// A pointer method of a variable that isn't a pointer takes its
+			// address, as &v does, so the method can assign to it.
+			if p.X == n && takesAddress(pass, p, v) {
+				l.assigns[v] = append(l.assigns[v], nil)
+			}
 			if call, ok := pc.Parent().Node().(*ast.CallExpr); ok && p.X == n && call.Fun == p {
 				l.methods[v] = append(l.methods[v], p.Sel.Name)
 				l.reads[v]++
@@ -108,6 +113,19 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 		l.reads[v]++
 	}
 	return l
+}
+
+// takesAddress reports whether sel, a selector on variable v, is a method
+// value or call whose pointer receiver takes v's address implicitly.
+func takesAddress(pass *analysis.Pass, sel *ast.SelectorExpr, v *types.Var) bool {
+	s, ok := pass.TypesInfo.Selections[sel]
+	if !ok || s.Kind() != types.MethodVal {
+		return false
+	}
+	recv := s.Obj().(*types.Func).Signature().Recv()
+	_, ptrRecv := recv.Type().(*types.Pointer)
+	_, ptrVar := v.Type().Underlying().(*types.Pointer)
+	return ptrRecv && !ptrVar
 }
 
 // valueAt returns the value assigned to the i-th of n names: the i-th
@@ -155,10 +173,24 @@ func (k *checker) rule(id string) policy.Rule {
 	return r
 }
 
+// Results of checking a use's arguments, for whether it can be approved.
+const (
+	// argsUnchecked is a function with no argument checks.
+	argsUnchecked = iota
+	// argsPassed is a use whose every argument check resolved its value
+	// and found it allowed.
+	argsPassed
+	// argsNotPassed is a use with a finding, or one a check can't vouch
+	// for. use returns it after every check but params, the only one that
+	// reports a pass, so a new check can't approve a use by accident.
+	argsNotPassed
+)
+
 // use checks a reference to fn at the identifier at cursor c: a call, or a
 // function value such as newHMAC := hmac.New. A function value's arguments
-// aren't known, so rules that depend on them report unknown.
-func (k *checker) use(c inspector.Cursor, fn *types.Func) {
+// aren't known, so rules that depend on them report unknown. It returns
+// whether the arguments passed every check.
+func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
 	id := c.Node().(*ast.Ident)
 	pos := id.Pos()
 	var call *ast.CallExpr
@@ -190,18 +222,20 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) {
 		k.hpkeID(callCursor, call, pos, fn)
 	default:
 		if check, ok := policy.ParamCheckFor(name); ok {
-			k.params(pos, fn, call, check)
-			return
+			return k.params(pos, fn, call, check)
 		}
 		if k.publicKey(pos, fn, recv, arg) {
-			return
+			return argsNotPassed
 		}
 		// An interface the program declares can hold an AES block too,
 		// such as interface{ Encrypt(dst, src []byte) }.
 		if isBlockMethod(fn) {
 			k.ecb(pos, fn, recv, blockDirection(fn))
+			return argsNotPassed
 		}
+		return argsUnchecked
 	}
+	return argsNotPassed
 }
 
 // operands returns the receiver and arguments of the use of fn at the
@@ -563,35 +597,43 @@ func (k *checker) hpkeID(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, 
 // params checks the deciding arguments of an HMAC, HKDF, or PBKDF2 call. A
 // value below its minimum is reported under that parameter's rule. When
 // none is, and no hash argument is reported by another rule, values fipsy
-// can't resolve are reported together.
-func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, check policy.ParamCheck) {
+// can't resolve are reported together. It returns argsPassed only when
+// every parameter resolved and is allowed.
+func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, check policy.ParamCheck) int {
 	if check.Forwards {
 		if _, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); ok {
-			return // Not forwarding at this version, so it's reported already.
+			return argsNotPassed // Not forwarding at this version, so it's reported already.
 		}
 	}
 	if call == nil {
 		k.add(pos, fn, valueArg, "", k.rule(check.Unknown))
-		return
+		return argsNotPassed
 	}
 	var bad, unknown []string
 	var rules []string
-	reported := false
+	reported, passed := false, true
 	for _, p := range check.Covering(k.cfg.Module) {
+		// Such as f(g()), where g returns every argument.
 		if p.Index >= len(call.Args) {
+			passed = false
 			continue
 		}
 		e := call.Args[p.Index]
 		desc := p.Name + ": " + types.ExprString(e)
 		switch p.Kind {
 		case policy.ParamHash:
-			switch k.hashKind(e, 0) {
+			kind := k.hashKind(e, 0)
+			switch kind {
 			case hashNotApproved:
 				bad, rules = append(bad, desc), append(rules, p.Rule)
 			case hashReported:
 				reported = true
 			case hashUnknown:
 				unknown = append(unknown, desc)
+			}
+			// Only a constructor of the module's SHA-2 or SHA-3 passes.
+			if kind != hashApproved {
+				passed = false
 			}
 		case policy.ParamBytes:
 			n, ok := k.byteLen(e, 0)
@@ -617,11 +659,19 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 	if len(bad) == 0 && !reported && len(unknown) > 0 {
 		k.add(pos, fn, strings.Join(unknown, ", "), "", k.rule(check.Unknown))
 	}
+	if !passed || len(bad) > 0 || reported || len(unknown) > 0 {
+		return argsNotPassed
+	}
+	return argsPassed
 }
 
 // Kinds of a hash constructor argument.
 const (
 	hashApproved = iota
+	// hashRegistered is (crypto.Hash).New with SHA-2 or SHA-3. It returns
+	// the implementation registered last, which a dependency fipsy doesn't
+	// scan can replace, so it's no finding but no basis for approval.
+	hashRegistered
 	// hashReported is a hash another rule reports, such as sha1.New.
 	hashReported
 	// hashNotApproved is a standard library hash that no rule reports and
@@ -654,7 +704,7 @@ func (k *checker) hashKind(e ast.Expr, depth int) int {
 			if _, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok {
 				return hashReported
 			}
-			return hashApproved
+			return hashRegistered
 		}
 		if fn != nil {
 			return k.hashFunc(fn)

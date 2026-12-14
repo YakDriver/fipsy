@@ -37,6 +37,7 @@ func TestRun(t *testing.T) {
 		{name: "rules text", args: []string{"rules", "--format", "text"}, wantCode: 0, wantStdout: "Build checks (evidence: declared):\n  gofips140-unset (fail)"},
 		{name: "rules text c-crypto", args: []string{"rules", "--format", "text"}, wantCode: 0, wantStdout: "Linked rules (evidence: linked):\n  c-crypto (outside-module, v1.26.0 v1.0.1 v1.0.0): OpenSSL or BoringSSL symbols"},
 		{name: "rules for a module", args: []string{"rules", "--module", "v1.0.0", "--format", "text"}, wantCode: 0, wantStdout: "Rules for module v1.0.0.\n"},
+		{name: "rules approved service", args: []string{"rules", "--module", "v1.26.0", "--format", "text"}, wantCode: 0, wantStdout: "  sha256-5581 (approved, v1.26.0): SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14).\n    Source: https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf Table 6\n    Functions: crypto/sha256 New, New224, Sum224, Sum256\n"},
 		{name: "rules unknown module", args: []string{"rules", "--module", "v9.9.9"}, wantCode: 2, wantStderr: `--module "v9.9.9" isn't a module version fipsy knows`},
 		{name: "rules extra argument", args: []string{"rules", "extra"}, wantCode: 2, wantStderr: "takes no arguments"},
 		{name: "version help", args: []string{"version", "-h"}, wantCode: 0, wantStderr: "-format"},
