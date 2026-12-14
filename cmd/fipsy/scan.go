@@ -145,7 +145,7 @@ func count(n int, noun string) string {
 func scanScopeFor(pkgs, mods []string, mains int, includeTests bool) scanScope {
 	s := scanScope{
 		In: []scopeItem{
-			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule judges is unassessed."},
+			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed."},
 			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
 		},
 		Out: []scopeItem{

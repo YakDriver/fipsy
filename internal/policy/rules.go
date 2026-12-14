@@ -418,10 +418,11 @@ var useRules = []Rule{
 	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
 }
 
-// unassessed is the rule for a use that no other rule covers.
+// unassessed is the rule for a use that no other rule flags. Argument
+// checks may have passed, as for an HMAC key that's long enough.
 var unassessed = Rule{
 	ID: "unassessed", Class: ClassUnassessed, Modules: allModules,
-	Reason: "fipsy has no rule for this function, so it hasn't judged whether the use is an approved service of the module.",
+	Reason: "No rule flags this use, but fipsy has no basis to classify it as an approved service of the module, so it hasn't judged it.",
 	Source: classification,
 }
 

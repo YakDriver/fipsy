@@ -771,7 +771,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 		{
 			name: "in fail_on", args: []string{"--fail-on", "unassessed"}, wantCode: 1,
 			want: []string{
-				"Uses (evidence: referenced):\n  main.go:6:9: UNASSESSED unassessed: crypto/sha256.Sum256: fipsy has no rule",
+				"Uses (evidence: referenced):\n  main.go:6:9: UNASSESSED unassessed: crypto/sha256.Sum256: No rule flags this use",
 				"  main.go:8:9: UNASSESSED unassessed: crypto/sha256.Sum256: ",
 				"    WAIVED non-security at main.go:7: a cache key\n",
 			},
