@@ -451,8 +451,9 @@ func (r scanReport) text(w io.Writer) error {
 	// the scan, the text counts it by function and leaves its positions to
 	// the JSON.
 	counted := []string{policy.ClassApproved, policy.ClassUnassessed}
+	// A waived use is listed, so every waiver that applies is visible.
 	listed := func(u policy.Use) bool {
-		return !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class)
+		return u.Waived != nil || !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class)
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
 		fmt.Fprintf(&b, "Uses (evidence: %s):\n", policy.EvidenceReferenced)
@@ -1020,6 +1021,9 @@ func compareWaivers(a, b policy.WaiverFinding) int {
 		cmp.Compare(a.Column, b.Column),
 		strings.Compare(a.Rule, b.Rule),
 		strings.Compare(a.Package, b.Package),
+		// Two expired blocks can match one use, and a test variant repeats
+		// both, so the message orders them for slices.Compact.
+		strings.Compare(a.Message, b.Message),
 	)
 }
 

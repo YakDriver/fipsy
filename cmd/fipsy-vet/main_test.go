@@ -178,6 +178,18 @@ func TestVet(t *testing.T) {
 			failed: true,
 		},
 		{
+			name:    "waiver block before its expiry",
+			files:   map[string]string{"fipsy.hcl": "waiver \"hashes\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"non-security\"\n  reason   = \"A cache key.\"\n  owner    = \"@team\"\n  expires  = \"2020-01-01\"\n}\n"},
+			args:    []string{"-fipsy.date=2020-01-01"},
+			notWant: []string{"sha1", "expired"},
+		},
+		{
+			name:    "bad -fipsy.date",
+			args:    []string{"-fipsy.date=today"},
+			want:    []string{`-fipsy.date "today" isn't a date`},
+			errored: true,
+		},
+		{
 			name:    "unused waiver block",
 			files:   map[string]string{"fipsy.hcl": "waiver \"nothing\" {\n  uses     = [\"crypto/des.NewCipher\"]\n  category = \"legacy\"\n  reason   = \"Old data.\"\n  owner    = \"@team\"\n}\n"},
 			want:    []string{"crypto/sha1.Sum"},

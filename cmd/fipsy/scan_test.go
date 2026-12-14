@@ -751,6 +751,32 @@ func TestScan_waiverBlocks(t *testing.T) {
 	}
 }
 
+// TestScan_expiredBlocks checks that two expired blocks matching one use
+// give one finding each, though a test variant analyzes the use again.
+func TestScan_expiredBlocks(t *testing.T) {
+	t.Parallel()
+
+	const block = "waiver %q {\n  uses     = [\"crypto/md5.Sum\"]\n  category = \"legacy\"\n  reason   = \"Old data.\"\n  owner    = \"@team\"\n  expires  = \"2026-01-01\"\n}\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":       "module e\n\ngo 1.27.5\n",
+		"fipsy.hcl":    fmt.Sprintf(block, "b") + "\n" + fmt.Sprintf(block, "a"),
+		"main.go":      "package main\n\nimport \"crypto/md5\"\n\nfunc main() { md5.Sum(nil) }\n",
+		"main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--date", "2026-12-14", "--include-tests"}, validatedTarget)...)
+	var got []string
+	for _, w := range r.Waivers {
+		got = append(got, w.Rule+" "+w.Message)
+	}
+	want := []string{
+		`waiver-expired Waiver "a" expired on 2026-01-01, so it doesn't waive crypto/md5.Sum.`,
+		`waiver-expired Waiver "b" expired on 2026-01-01, so it doesn't waive crypto/md5.Sum.`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("waiver findings = %q, want %q\n%s", got, want, stderr)
+	}
+}
+
 // TestScan_uses checks the uses scan reports in the fixture's source, with
 // and without test files.
 func TestScan_uses(t *testing.T) {
@@ -823,10 +849,13 @@ func TestScan_failOnUnassessed(t *testing.T) {
 			name: "default",
 			want: []string{
 				"Uses by class: 0 not-allowed, 0 outside-module, 0 unknown, 2 unassessed (1 waived), 1 approved\n",
-				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha3.SumSHAKE128: 2 uses\n",
+				// A waived use is listed, so its waiver shows.
+				"Uses (evidence: referenced):\n  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
+				"    WAIVED non-security at main.go:10: a cache key\n",
+				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha3.SumSHAKE128: 1 use\n",
 				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 			},
-			wantNot: "Uses (evidence: referenced):",
+			wantNot: "main.go:9:7",
 		},
 		{
 			name: "in fail_on", args: []string{"--fail-on", "unassessed"}, wantCode: 1,

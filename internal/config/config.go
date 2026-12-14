@@ -352,6 +352,15 @@ func CheckClasses(classes []string) error {
 func decodeWaiver(b *hcl.Block) (Waiver, hcl.Diagnostics) {
 	w := Waiver{Name: b.Labels[0], File: b.DefRange.Filename, Line: b.DefRange.Start.Line}
 	content, diags := b.Body.Content(waiverSchema)
+	// Reports tell a block from a comment by its name.
+	if strings.TrimSpace(w.Name) == "" {
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  "Invalid waiver name",
+			Detail:   "A waiver block needs a name, which reports use to identify it.",
+			Subject:  b.DefRange.Ptr(),
+		})
+	}
 	for _, a := range sorted(content.Attributes) {
 		switch a.Name {
 		case "package":
