@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha1"
-	"crypto/sha256"
 )
 
 // Waived uses get no diagnostic. The analyzer's result still has them.
@@ -33,7 +32,7 @@ func problems(b []byte) {
 	//fipsy:waive cosmetic reasons // want `"cosmetic" isn't a waiver category`
 	md5.Sum(b) // want `crypto/md5.Sum \(outside-module\)`
 	//fipsy:waive non-security nothing here to waive // want `The waiver matches no use`
-	sha256.Sum256(b)
+	_ = len(b)
 
 	//fipsy:waive non-security a blank line ends it // want `The waiver matches no use`
 

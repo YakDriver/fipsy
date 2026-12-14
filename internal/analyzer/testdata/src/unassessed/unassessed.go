@@ -1,0 +1,33 @@
+// Package unassessed uses cryptography that no rule judges, with
+// unassessed in fail_on, so each use gets a diagnostic.
+package unassessed
+
+import (
+	"crypto"
+	"crypto/cipher"
+	"crypto/md5"
+	"crypto/mldsa"
+	"crypto/sha256"
+	"crypto/x509"
+
+	"golang.org/x/crypto/sha3"
+)
+
+func uses(b []byte, aead cipher.AEAD) {
+	sha256.Sum256(b)      // want `crypto/sha256.Sum256 \(unassessed\): fipsy has no rule for this function`
+	crypto.SHA256.New()   // want `\(crypto.Hash\).New with crypto.SHA256 \(unassessed\)`
+	newHash := sha256.New // want `crypto/sha256.New \(unassessed\)`
+	_ = newHash
+	x509.ParseCertificate(b) // want `crypto/x509.ParseCertificate \(unassessed\)`
+	// x/crypto/sha3 forwards to crypto/sha3 at this version.
+	sha3.New256() // want `x/crypto/sha3.New256 \(unassessed\)`
+	// mldsa-unavailable covers only v1.0.0 and v1.0.1.
+	mldsa.GenerateKey(mldsa.MLDSA65()) // want `crypto/mldsa.GenerateKey \(unassessed\)` `crypto/mldsa.MLDSA65 \(unassessed\)`
+	// A use that a rule covers isn't unassessed too.
+	md5.Sum(b) // want `crypto/md5.Sum \(outside-module\)`
+	// A call through an interface isn't a use.
+	_ = aead.Overhead()
+	// A waiver can waive an unassessed use.
+	//fipsy:waive non-security a cache key
+	sha256.Sum256(b)
+}

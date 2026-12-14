@@ -80,6 +80,9 @@ Entry points are the program's `main` packages. Test code is out of scope by def
 | `not-allowed` | A module algorithm used in a way the Security Policy forbids, such as GCM with caller nonces or a 1024-bit RSA key. |
 | `outside-module` | An algorithm or implementation the module doesn't provide: MD5, SHA-1, DES, RC4, DSA, X25519, ChaCha20-Poly1305, third-party and cgo crypto. |
 | `unknown` | A deciding value isn't known statically. The finding names it. |
+| `unassessed` | A cryptography use that fipsy has no rule for, so it hasn't judged it. It isn't a finding: it lists what fipsy didn't check. |
+
+Every reference in scanned source to a function or method of `crypto`, a package below it, or a package of `golang.org/x/crypto` is a use with a class, and so is a reference to third-party cryptography that a rule covers. A call through an interface isn't a use, because the call that made the value chose the algorithm. `approved` needs a positive basis, so a use without one is `unassessed`, never `approved` by default.
 
 `crypto/tls` is a special case. In FIPS mode the module drops non-approved versions, suites, and curves without an error. A `tls.Config` that lists non-approved options is `approved` with a note that they have no effect. A config that leaves nothing approved is `not-allowed`, because its handshakes will fail.
 
@@ -246,5 +249,6 @@ Each reuses the inventory and adds a policy or a small input scanner. None adds 
 - **2026-12-10: Unknown fails by default.** `unknown` is in the default `fail_on`, configurable in `fipsy.hcl` or with `--fail-on`.
 - **2026-12-10: Test code is out of scope by default.** FIPS 140-3 applies to the shipped product. `include_tests` opts in.
 - **2026-12-10: HCL configuration.** `fipsy.hcl` holds the target, policy, and waivers. No setting is required.
+- **2026-12-14: Unassessed uses.** Reports list every cryptography use, including those no rule judges, as `unassessed`, so a clean result shows what fipsy didn't check. `unassessed` isn't in the default `fail_on`, and a strict policy can add it.
 
 [goblog]: https://go.dev/blog/fips140

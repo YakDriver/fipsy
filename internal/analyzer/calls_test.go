@@ -94,11 +94,12 @@ func TestAnalyzer_waivedUses(t *testing.T) {
 		}
 	}
 	want := []string{
-		"crypto/md5.Sum non-security:14",
-		"crypto/sha1.Sum protocol:15",
-		"crypto/sha1.New legacy:18",
-		"crypto/md5.New accepted-risk:19",
-		"crypto/md5.Sum non-security:25",
+		"crypto/md5.Sum non-security:13",
+		"crypto/sha1.Sum protocol:14",
+		"crypto/hmac.New legacy:17",
+		"crypto/sha1.New legacy:17",
+		"crypto/md5.New accepted-risk:18",
+		"crypto/md5.Sum non-security:24",
 	}
 	if !slices.Equal(waived, want) {
 		t.Errorf("waived uses = %q, want %q", waived, want)

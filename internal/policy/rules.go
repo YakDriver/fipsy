@@ -28,8 +28,12 @@ const (
 // Security Policy forbids.
 const ClassNotAllowed = "not-allowed"
 
+// ClassUnassessed is the class of a cryptography use that fipsy has no
+// basis to judge. It isn't a finding: it lists what fipsy didn't check.
+const ClassUnassessed = "unassessed"
+
 // Classes lists the classes of a use.
-var Classes = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown}
+var Classes = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown, ClassUnassessed}
 
 // DefaultFailOn lists the classes that fail a scan by default.
 var DefaultFailOn = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown}
@@ -39,8 +43,10 @@ var DefaultFailOn = []string{ClassNotAllowed, ClassOutsideModule, ClassUnknown}
 // whether a program's main can reach the reference.
 const EvidenceReferenced = "referenced"
 
-// Use is a reference in a package's source to a function that a rule covers:
-// a call or a function value.
+// Use is a reference in a package's source to a cryptography function: a
+// call or a function value. A reference to a function that a rule covers is
+// a use, and so is any other reference to a function of a package that
+// Inventoried accepts, except through an interface. That kind is unassessed.
 type Use struct {
 	Rule  string `json:"rule"`
 	Class string `json:"class"`
@@ -412,6 +418,28 @@ var useRules = []Rule{
 	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
 }
 
+// unassessed is the rule for a use that no other rule covers.
+var unassessed = Rule{
+	ID: "unassessed", Class: ClassUnassessed, Modules: allModules,
+	Reason: "fipsy has no rule for this function, so it hasn't judged whether the use is an approved service of the module.",
+	Source: classification,
+}
+
+const classification = "https://github.com/YakDriver/fipsy/blob/main/docs/design/initial.md#classification"
+
+// UnassessedRule returns the rule for a use of a function in a package that
+// Inventoried accepts, when no other rule covers it.
+func UnassessedRule() Rule {
+	return unassessed
+}
+
+// Inventoried reports whether every use of a function in package pkg is
+// listed: pkg is crypto, a package below it, or a package of
+// golang.org/x/crypto.
+func Inventoried(pkg string) bool {
+	return pkg == "crypto" || strings.HasPrefix(pkg, "crypto/") || strings.HasPrefix(pkg, "golang.org/x/crypto/")
+}
+
 // RuleByID returns the rule with the given ID, from Rules.
 func RuleByID(id string) (Rule, bool) {
 	for _, r := range Rules() {
@@ -423,9 +451,9 @@ func RuleByID(id string) (Rule, bool) {
 }
 
 // Rules returns every rule: those RuleFor checks, in order, the rule for C
-// symbols in a binary, and the use rules.
+// symbols in a binary, the use rules, and the rule for unassessed uses.
 func Rules() []Rule {
-	return slices.Concat(rules, []Rule{cCrypto}, useRules)
+	return slices.Concat(rules, []Rule{cCrypto}, useRules, []Rule{unassessed})
 }
 
 // SourceRules returns the rules that apply to source with module version

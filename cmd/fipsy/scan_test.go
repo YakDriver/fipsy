@@ -184,8 +184,9 @@ func TestScan_text(t *testing.T) {
 		"  fips140=off at off/main.go:3",
 		"  FAIL fips-mode-off (declared): ",
 		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
-		"Uses (evidence: referenced):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
+		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 1 unassessed\nUses (evidence: referenced):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
 		"  lib/lib.go:18:9: UNKNOWN hash-unknown: (crypto.Hash).New with h: ",
+		"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 		"Note: GOFIPS140 can't be declared in source.",
 	} {
 		if !strings.Contains(stdout.String(), want) {
@@ -686,8 +687,9 @@ func TestScan_registerHash(t *testing.T) {
 		"main.go": "package main\n\nimport (\n\t\"crypto\"\n\t\"hash\"\n\t\"hash/crc32\"\n)\n\nfunc main() {\n\tcrypto.RegisterHash(crypto.SHA256, func() hash.Hash { return crc32.NewIEEE() })\n\tcrypto.SHA256.New()\n}\n",
 	})
 	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
-	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Rule != "register-hash" || r.Uses[0].Class != "unknown" {
-		t.Errorf("exit code = %d, uses = %+v; want 1 and one register-hash use\n%s", code, r.Uses, stderr)
+	// No rule covers crypto.SHA256.New, so it's unassessed.
+	if code != 1 || len(r.Uses) != 2 || r.Uses[0].Rule != "register-hash" || r.Uses[0].Class != "unknown" || r.Uses[1].Class != "unassessed" {
+		t.Errorf("exit code = %d, uses = %+v; want 1, a register-hash use, and an unassessed one\n%s", code, r.Uses, stderr)
 	}
 }
 
@@ -701,6 +703,7 @@ func TestScan_uses(t *testing.T) {
 		line                                  int
 	}
 	md5Sum := use{"md5", "outside-module", "crypto/md5.Sum", "", "lib/lib.go", 13}
+	sha256Sum := use{"unassessed", "unassessed", "crypto/sha256.Sum256", "", "lib/lib.go", 13}
 	hashNew := use{"hash-unknown", "unknown", "(crypto.Hash).New", "h", "lib/lib.go", 18}
 	sha1Sum := use{"sha1", "outside-module", "crypto/sha1.Sum", "", "lib/lib_test.go", 9}
 	tests := []struct {
@@ -708,8 +711,8 @@ func TestScan_uses(t *testing.T) {
 		args []string
 		want []use
 	}{
-		{name: "default", want: []use{md5Sum, hashNew}},
-		{name: "with tests", args: []string{"--include-tests"}, want: []use{md5Sum, hashNew, sha1Sum}},
+		{name: "default", want: []use{md5Sum, sha256Sum, hashNew}},
+		{name: "with tests", args: []string{"--include-tests"}, want: []use{md5Sum, sha256Sum, hashNew, sha1Sum}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -728,6 +731,69 @@ func TestScan_uses(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("uses = %+v, want %+v", got, tt.want)
+			}
+			wantSummary := []classCount{{"not-allowed", 0, 0}, {"outside-module", 1, 0}, {"unknown", 1, 0}, {"unassessed", 1, 0}}
+			if tt.name == "with tests" {
+				wantSummary[1].Uses = 2
+			}
+			if !slices.Equal(r.Summary, wantSummary) {
+				t.Errorf("summary = %+v, want %+v", r.Summary, wantSummary)
+			}
+		})
+	}
+}
+
+// TestScan_failOnUnassessed checks that unassessed uses don't fail a scan by
+// default, and that with unassessed in fail_on, they do, and the text lists
+// each one rather than counting them by function.
+func TestScan_failOnUnassessed(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module u\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport \"crypto/sha256\"\n\nfunc main() {\n\tsha256.Sum256(nil)\n\t//fipsy:waive non-security a cache key\n\tsha256.Sum256(nil)\n}\n",
+	})
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		want     []string
+		wantNot  string
+	}{
+		{
+			name: "default",
+			want: []string{
+				"Uses by class: 0 not-allowed, 0 outside-module, 0 unknown, 2 unassessed (1 waived)\n",
+				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 2 uses\n",
+			},
+			wantNot: "Uses (evidence: referenced):",
+		},
+		{
+			name: "in fail_on", args: []string{"--fail-on", "unassessed"}, wantCode: 1,
+			want: []string{
+				"Uses (evidence: referenced):\n  main.go:6:9: UNASSESSED unassessed: crypto/sha256.Sum256: fipsy has no rule",
+				"  main.go:8:9: UNASSESSED unassessed: crypto/sha256.Sum256: ",
+				"    WAIVED non-security at main.go:7: a cache key\n",
+			},
+			wantNot: "Unassessed uses by function",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+			args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget, tt.args)
+			if code := exitCode(run(args, &stdout, &stderr), &stderr); code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d\n%s", code, tt.wantCode, stderr.String())
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(stdout.String(), want) {
+					t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+				}
+			}
+			if strings.Contains(stdout.String(), tt.wantNot) {
+				t.Errorf("text output has %q:\n%s", tt.wantNot, stdout.String())
 			}
 		})
 	}
@@ -837,8 +903,9 @@ func TestScan_registeredSHA3(t *testing.T) {
 			wantRule: "hash-registered",
 		},
 		{
-			name: "x/crypto/sha3 not in the build",
-			main: "package main\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
+			name:     "x/crypto/sha3 not in the build",
+			main:     "package main\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
+			wantRule: "unassessed",
 		},
 	}
 	for _, tt := range tests {
@@ -906,8 +973,9 @@ func TestScan_moduleRules(t *testing.T) {
 		wantCode  int
 		want      []string
 	}{
-		{gofips140: "v1.26.0", wantCode: 1, want: []string{"pbkdf2-iterations", "pbkdf2-key"}},
-		{gofips140: "v1.0.0-c2097c7c", wantCode: 0},
+		// sha256.New, a function value here, is unassessed.
+		{gofips140: "v1.26.0", wantCode: 1, want: []string{"pbkdf2-iterations", "pbkdf2-key", "unassessed"}},
+		{gofips140: "v1.0.0-c2097c7c", wantCode: 0, want: []string{"unassessed", "unassessed"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.gofips140, func(t *testing.T) {
@@ -961,7 +1029,10 @@ func TestScan_customRand(t *testing.T) {
 			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
 			got := map[string]string{}
 			for _, u := range r.Uses {
-				got[u.Package] = u.Rule
+				// Where Go ignores the random source, the use is unassessed.
+				if u.Class != "unassessed" {
+					got[u.Package] = u.Rule
+				}
 			}
 			if code != 1 || !maps.Equal(got, tt.want) {
 				t.Errorf("exit code = %d, uses = %v; want 1 and %v\n%s", code, got, tt.want, stderr)
@@ -1311,12 +1382,14 @@ func TestScan_postQuantum(t *testing.T) {
 		wantRules []string
 		wantNotes []string
 	}{
-		{name: "ML-DSA, v1.0.0", main: mldsaMain, gofips140: "v1.0.0", wantCode: 1, wantRules: []string{"mldsa-unavailable"}, wantNotes: []string{"ML-DSA with an external μ"}},
-		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantNotes: []string{"ML-DSA with an external μ"}},
+		// mldsa.MLDSA65 and the rest no rule covers are unassessed.
+		{name: "ML-DSA, v1.0.0", main: mldsaMain, gofips140: "v1.0.0", wantCode: 1, wantRules: []string{"mldsa-unavailable", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
+		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantRules: []string{"unassessed", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
 		// GOFIPS140=latest names no module, so fipsy can't tell.
-		{name: "ML-DSA, latest", main: mldsaMain, gofips140: "latest", wantCode: 1, wantRules: []string{"mldsa-module-unknown"}, wantNotes: []string{"ML-DSA with an external μ"}},
-		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantNotes: []string{"ML-KEM, directly or in HPKE"}},
-		{name: "HPKE", main: hpkeMain, gofips140: "v1.26.0", wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		{name: "ML-DSA, latest", main: mldsaMain, gofips140: "latest", wantCode: 1, wantRules: []string{"mldsa-module-unknown", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
+		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantRules: []string{"unassessed"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		// GenerateKey is a method of the interface hpke.KEM, so it isn't a use.
+		{name: "HPKE", main: hpkeMain, gofips140: "v1.26.0", wantRules: []string{"unassessed"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
 		{name: "neither", main: plainMain, gofips140: "v1.26.0"},
 	}
 	for _, tt := range tests {
@@ -1470,7 +1543,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  76 source rules: des, dsa, md5, ",
+		", module-required\n  77 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

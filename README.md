@@ -22,6 +22,7 @@ Each report also records what it checked, so it can be read and rerun without kn
 - **Inputs:** the package patterns, `fail_on`, `include_tests`, the required module, the go environment's `GOFLAGS`, and the SHA-256 of `fipsy.hcl` and its waiver files. `fipsy binary` records the file's SHA-256, read from the same open file as everything else it reports.
 - **Scope:** what the checks covered and what they didn't, each with a reason, such as dependencies' source, test files, and a runtime `GODEBUG`. `fipsy scan` lists the packages and modules it scanned.
 - **Criteria:** the build checks and rules that apply to the target's module, with their sources. Text reports list them by ID.
+- **Uses:** `fipsy scan` lists every reference in the scanned source to a function of `crypto`, the packages below it, and `golang.org/x/crypto`, and to third-party cryptography that a rule covers, with a count for each class. A use that no rule judges is `unassessed`. It doesn't fail the scan unless `fail_on` includes it, and text reports count those by function.
 
 _Tell 'em, "Patch 'nother round, we'll scan plenty more!"_
 
