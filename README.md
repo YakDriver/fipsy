@@ -69,7 +69,7 @@ _Someone scan this on the double, sort of risky._
 `fipsy-vet` runs the same source rules as `fipsy scan`, one package at a time. It's faster, and it works in editors and in `go vet`. `fipsy scan` stays the full check: it knows the program's build settings and which packages each program links.
 
 ```sh
-fipsy-vet ./...                                # exits 3 for diagnostics
+fipsy-vet ./...                                 # exits 3 for diagnostics
 go vet -vettool="$(command -v fipsy-vet)" ./... # exits 1 for diagnostics
 ```
 
