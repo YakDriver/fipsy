@@ -38,14 +38,44 @@ type scanReport struct {
 	Scope    scanScope      `json:"scope"`
 	Criteria criteria       `json:"criteria"`
 	Packages []scanPackage  `json:"packages"`
-	// Uses are references in the scanned packages' source to cryptography
-	// that a rule covers, sorted by position. A waived use keeps its class
-	// and doesn't fail the scan.
+	// Summary counts the entries in Uses of each class, in policy.Classes
+	// order. A reference that two rules flag, such as a PBKDF2 key with too
+	// few iterations and too short a length, is two entries.
+	Summary []classCount `json:"summary"`
+	// Uses are references in the scanned packages' source to cryptography,
+	// sorted by position. A waived use keeps its class and doesn't fail the
+	// scan.
 	Uses []policy.Use `json:"uses"`
 	// Waivers are problems with //fipsy:waive comments, which always fail
 	// the scan.
 	Waivers []policy.WaiverFinding `json:"waiver_findings"`
 	Notes   []string               `json:"notes"`
+}
+
+// classCount is how many uses have a class, and how many of those are
+// waived.
+type classCount struct {
+	Class  string `json:"class"`
+	Uses   int    `json:"uses"`
+	Waived int    `json:"waived"`
+}
+
+// summarize counts uses by class. Every class is listed, so a zero is
+// stated rather than left out.
+func summarize(uses []policy.Use) []classCount {
+	out := make([]classCount, len(policy.Classes))
+	for i, c := range policy.Classes {
+		out[i].Class = c
+		for _, u := range uses {
+			if u.Class == c {
+				out[i].Uses++
+				if u.Waived != nil {
+					out[i].Waived++
+				}
+			}
+		}
+	}
+	return out
 }
 
 // scanInputs are what the scan was given, after fipsy.hcl and flags: with
@@ -115,7 +145,7 @@ func count(n int, noun string) string {
 func scanScopeFor(pkgs, mods []string, mains int, includeTests bool) scanScope {
 	s := scanScope{
 		In: []scopeItem{
-			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to cryptography that a rule covers."},
+			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed."},
 			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
 		},
 		Out: []scopeItem{
@@ -292,6 +322,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
+	r.Summary = summarize(r.Uses)
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
 	r.Scope = scanScopeFor(src.packages, src.modules, len(pkgs), *includeTests)
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
@@ -364,19 +395,37 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	if len(r.Uses) == 0 {
 		b.WriteString("No uses in the scanned packages.\n")
-	} else {
+	}
+	writeSummary(&b, r.Summary)
+	// An unassessed use isn't a finding, so unless it fails the scan, the
+	// text counts it by function and leaves its positions to the JSON.
+	listed := func(u policy.Use) bool {
+		return u.Class != policy.ClassUnassessed || slices.Contains(in.FailOn, u.Class)
+	}
+	if slices.ContainsFunc(r.Uses, listed) {
 		fmt.Fprintf(&b, "Uses (evidence: %s):\n", policy.EvidenceReferenced)
 	}
+	byFunc := map[string]int{}
 	for _, u := range r.Uses {
 		fn := u.Function
 		if u.Argument != "" {
 			fn += " with " + u.Argument
+		}
+		if !listed(u) {
+			byFunc[fn]++
+			continue
 		}
 		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
 			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
 		if w := u.Waived; w != nil {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
 		}
+	}
+	if len(byFunc) > 0 {
+		fmt.Fprintf(&b, "Unassessed uses by function, with positions in the JSON report:\n")
+	}
+	for _, fn := range slices.Sorted(maps.Keys(byFunc)) {
+		fmt.Fprintf(&b, "  %s: %s\n", fn, count(byFunc[fn], "use"))
 	}
 	if len(r.Waivers) > 0 {
 		b.WriteString("Waiver findings:\n")
@@ -389,6 +438,19 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// writeSummary writes the count of uses of each class, as in "Uses by class:
+// 1 not-allowed, 0 outside-module, 2 unknown (1 waived), 5 unassessed".
+func writeSummary(b *strings.Builder, summary []classCount) {
+	parts := make([]string, len(summary))
+	for i, c := range summary {
+		parts[i] = fmt.Sprintf("%d %s", c.Uses, c.Class)
+		if c.Waived > 0 {
+			parts[i] += fmt.Sprintf(" (%d waived)", c.Waived)
+		}
+	}
+	fmt.Fprintf(b, "Uses by class: %s\n", strings.Join(parts, ", "))
 }
 
 // rootPath returns path, a file at the module or workspace root, relative to

@@ -1,6 +1,7 @@
 // Package analyzer is fipsy's go/analysis analyzer. It finds references in a
-// package's source to cryptography that a rule covers, such as crypto/md5.Sum
-// or crypto.SHA1.New, and classifies them with the rules in package policy.
+// package's source to cryptography, such as crypto/md5.Sum or
+// crypto.SHA1.New, and classifies them with the rules in package policy. A
+// reference that no rule covers is unassessed.
 package analyzer
 
 import (
@@ -114,8 +115,12 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 			// (crypto.Hash).New is handled here, with its receiver.
 			if fn := funcOf(pass, n.Sel); fn != nil && fn.FullName() == hashNew {
 				arg, name := hashArgument(pass, n, fn)
+				before := len(uses)
 				if r, ok := policy.HashRule(name, cfg.Deps, cfg.Packages); ok {
 					add(n.Sel.Pos(), fn, arg, "", r)
+				}
+				if len(uses) == before {
+					add(n.Sel.Pos(), fn, arg, "", policy.UnassessedRule())
 				}
 			}
 		case *ast.Ident:
@@ -123,6 +128,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 			if fn == nil || fn.FullName() == hashNew {
 				continue
 			}
+			before := len(uses)
 			k.use(c, fn)
 			switch {
 			case fn.FullName() == "crypto.RegisterHash":
@@ -133,6 +139,11 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 				if r, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), cfg.Deps); ok {
 					add(n.Pos(), fn, "", "", r)
 				}
+			}
+			// A use no rule covers is unassessed, including one whose rule
+			// doesn't cover the target's module.
+			if len(uses) == before && !isInterfaceMethod(fn) && policy.Inventoried(fn.Pkg().Path()) {
+				add(n.Pos(), fn, "", "", policy.UnassessedRule())
 			}
 		}
 	}

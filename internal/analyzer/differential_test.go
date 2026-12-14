@@ -91,6 +91,7 @@ var notCompared = map[string]string{
 	"tls-chacha20":         "linked only, inside crypto/tls",
 	"tls-poly1305":         "linked only, inside crypto/tls",
 	"c-crypto":             "linked only, C symbols in a binary",
+	"unassessed":           "not a finding, so fips140=only may run or reject the use",
 }
 
 // moduleRule reports whether a rule covers code outside the standard
@@ -221,6 +222,12 @@ func staticUses(t *testing.T, cases map[string][2]int, module string, customRand
 	}
 	uses := map[string][]policy.Use{}
 	for _, u := range results[0].Result.(analyzer.Result).Uses {
+		// An unassessed use isn't a finding, so it says nothing about
+		// whether fips140=only rejects the case. The harness has some too,
+		// such as crypto/fips140.Enforced.
+		if u.Class == policy.ClassUnassessed {
+			continue
+		}
 		name := ""
 		for n, r := range cases {
 			if r[0] <= u.Line && u.Line <= r[1] {

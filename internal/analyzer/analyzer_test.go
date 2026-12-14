@@ -31,6 +31,10 @@ var fixtures = []struct {
 	{name: "test files in scope", pkg: "tests", cfg: analyzer.Config{IncludeTests: true}},
 	{name: "test files out of scope", pkg: "skiptests"},
 	{name: "a //line directive naming a test file", pkg: "linedirective"},
+	{
+		name: "unassessed uses in fail_on", pkg: "unassessed",
+		cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, Module: "v1.26.0", FailOn: policy.Classes},
+	},
 }
 
 func TestAnalyzer(t *testing.T) {
@@ -55,7 +59,15 @@ func TestAnalyzer_result(t *testing.T) {
 	if len(uses) == 0 {
 		t.Fatal("no uses")
 	}
-	u := uses[0]
+	// The first use is crypto.SHA256.New, which no rule covers.
+	if u := uses[0]; u.Class != policy.ClassUnassessed || u.Argument != "crypto.SHA256" {
+		t.Errorf("uses[0] = %+v, want unassessed with crypto.SHA256", u)
+	}
+	i := slices.IndexFunc(uses, func(u policy.Use) bool { return u.Class != policy.ClassUnassessed })
+	if i < 0 {
+		t.Fatal("no use a rule covers")
+	}
+	u := uses[i]
 	want := policy.Use{
 		Rule: "md5", Class: policy.ClassOutsideModule, Function: "(crypto.Hash).New", Argument: "crypto.MD5",
 		Package: "hashes", File: u.File, Line: 21, Column: 13,
@@ -64,7 +76,7 @@ func TestAnalyzer_result(t *testing.T) {
 	if !slices.Equal(u.Evidence, want.Evidence) || u.Rule != want.Rule || u.Class != want.Class ||
 		u.Function != want.Function || u.Argument != want.Argument || u.Package != want.Package ||
 		u.Line != want.Line || u.Column != want.Column || u.Message == "" || u.Source == "" {
-		t.Errorf("uses[0] = %+v, want %+v", u, want)
+		t.Errorf("uses[%d] = %+v, want %+v", i, u, want)
 	}
 	for i := 1; i < len(uses); i++ {
 		if a, b := uses[i-1], uses[i]; a.Line > b.Line || a.Line == b.Line && a.Column >= b.Column {
