@@ -97,6 +97,9 @@ type scanInputs struct {
 	// can choose the source: -modfile, -mod, -overlay, or -tags. A path
 	// inside the scanned tree is relative to it.
 	GOFLAGS []string `json:"GOFLAGS"`
+	// GOWORK is the go.work file that chose the modules, relative to the
+	// scanned directory, or "off" in module mode.
+	GOWORK string `json:"GOWORK"`
 }
 
 // scanScope is what the scan's checks covered and what they didn't.
@@ -233,7 +236,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		"GOOS":      pick("goos", *goos, conf.Target.GOOS),
 		"GOARCH":    pick("goarch", *goarch, conf.Target.GOARCH),
 	}
-	target, goDebugFile, err := scanTarget(*dir, env)
+	target, goDebugFile, workspace, err := scanTarget(*dir, env)
 	if err != nil {
 		return err
 	}
@@ -270,7 +273,10 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	base := policy.CheckBuild(target)
 	inputs := scanInputs{
 		Patterns: patterns, Config: rootPath(root, conf.File), Sources: []config.Source{},
-		FailOn: failOn, IncludeTests: *includeTests, Module: conf.Policy.Module,
+		FailOn: failOn, IncludeTests: *includeTests, Module: conf.Policy.Module, GOWORK: "off",
+	}
+	if workspace != "" {
+		inputs.GOWORK = rootPath(root, workspace)
 	}
 	for _, src := range conf.Sources {
 		inputs.Sources = append(inputs.Sources, config.Source{Path: rootPath(root, src.Path), SHA256: src.SHA256})
@@ -376,6 +382,9 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	if len(in.GOFLAGS) > 0 {
 		fmt.Fprintf(&b, ", GOFLAGS %s", strings.Join(in.GOFLAGS, " "))
+	}
+	if in.GOWORK != "off" {
+		fmt.Fprintf(&b, ", GOWORK %s", in.GOWORK)
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "Target: %s %s/%s, CGO_ENABLED=%s, GOFIPS140=%s", t.GoVersion, t.GOOS, t.GOARCH, t.CGOEnabled, orUnset(t.GOFIPS140))
@@ -571,30 +580,31 @@ func goCommand(dir string, env goEnvOverrides, args ...string) ([]byte, error) {
 
 // scanTarget reads the target build's settings from go env, with overrides.
 // It also returns the file whose godebug lines apply: go.work in workspace
-// mode, else the main module's go.mod, else "".
-func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile string, err error) {
+// mode, else the main module's go.mod, else "". workspace is the go.work
+// file in workspace mode, and "" in module mode.
+func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile, workspace string, err error) {
 	vars := slices.Concat([]string{"env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK", "GOMOD", "GOFLAGS"}, policy.ArchFeatureVars())
 	out, err := goCommand(dir, env, vars...)
 	if err != nil {
-		return s, "", err
+		return s, "", "", err
 	}
 	var e map[string]string
 	if err := json.Unmarshal(out, &e); err != nil {
-		return s, "", fmt.Errorf("reading go env: %w", err)
+		return s, "", "", fmt.Errorf("reading go env: %w", err)
 	}
 	snapshot, err := policy.ResolveGOFIPS140(e["GOROOT"], e["GOFIPS140"])
 	if err != nil {
-		return s, "", err
+		return s, "", "", err
 	}
 	switch {
 	case e["GOWORK"] != "" && e["GOWORK"] != "off":
-		goDebugFile = e["GOWORK"]
+		goDebugFile, workspace = e["GOWORK"], e["GOWORK"]
 	case e["GOMOD"] != "" && e["GOMOD"] != os.DevNull:
 		// go env GOMOD ignores -modfile in GOFLAGS, but go list -m reports
 		// the file the go command reads, relative to dir when -modfile is.
 		out, err := goCommand(dir, env, "list", "-m", "-f", "{{.GoMod}}")
 		if err != nil {
-			return s, "", err
+			return s, "", "", err
 		}
 		goDebugFile = strings.TrimSpace(string(out))
 		if !filepath.IsAbs(goDebugFile) {
@@ -603,15 +613,15 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 		// Resolve symlinks, as the go command does for GOMOD, so relPath
 		// can shorten the path.
 		if goDebugFile, err = filepath.Abs(goDebugFile); err != nil {
-			return s, "", err
+			return s, "", "", err
 		}
 		if goDebugFile, err = filepath.EvalSymlinks(goDebugFile); err != nil {
-			return s, "", err
+			return s, "", "", err
 		}
 	}
 	tags, err := goFlagsTags(e["GOFLAGS"])
 	if err != nil {
-		return s, "", err
+		return s, "", "", err
 	}
 	s = policy.Settings{
 		GoVersion:    e["GOVERSION"],
@@ -625,7 +635,7 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 	if v := policy.ArchFeatureVar(s.GOARCH); v != "" {
 		s.ArchFeatureVar, s.ArchFeature = v, e[v]
 	}
-	return s, goDebugFile, nil
+	return s, goDebugFile, workspace, nil
 }
 
 // goFlagsTags returns the build tags that a -tags flag in GOFLAGS sets. The
@@ -998,13 +1008,17 @@ func splitQuoted(s string) ([]string, error) {
 	}
 }
 
-// joinQuoted is the inverse of splitQuoted (cmd/internal/quoted.Join): it
-// quotes a field that has a space or a quote with the other kind of quote.
+// joinQuoted is the inverse of splitQuoted. A field with no space that
+// doesn't start with a quote needs no quotes, even with quotes inside, since
+// only a leading quote starts a quoted field. Any other field is quoted with
+// the kind of quote it doesn't have. That's every field splitQuoted
+// returns, so only other input can be an error. cmd/internal/quoted.Join is
+// stricter: it quotes any field with a quote in it.
 func joinQuoted(fields []string) (string, error) {
 	quoted := make([]string, len(fields))
 	for i, f := range fields {
 		switch {
-		case !strings.ContainsAny(f, " \t\n\r'\""):
+		case f != "" && !strings.ContainsAny(f, " \t\n\r") && f[0] != '\'' && f[0] != '"':
 			quoted[i] = f
 		case !strings.Contains(f, "'"):
 			quoted[i] = "'" + f + "'"

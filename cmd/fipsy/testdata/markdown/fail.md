@@ -251,12 +251,13 @@ Notes:
 
 - **fipsy:** FIPSY
 - **Go toolchain:** `go1.27.5`
+- **Workspace:** `off`
 - **Config:** `none`
 - **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`
 
 Run it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
 
 ```sh
-GOAMD64=v1 CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown -- ./...
+GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown -- ./...
 ```
 

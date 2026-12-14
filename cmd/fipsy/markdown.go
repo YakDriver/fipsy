@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -122,6 +123,16 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// workspaceValue returns the shell value of GOWORK that repeats a scan's
+// workspace: off, or the go.work file. The go command needs an absolute
+// GOWORK, so a relative file is under "$PWD", the directory the scan ran in.
+func workspaceValue(gowork string) string {
+	if gowork == "off" || filepath.IsAbs(gowork) {
+		return shellQuote(gowork)
+	}
+	return `"$PWD/` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(gowork) + `"`
 }
 
 // mdFence writes s as a fenced code block, with a fence longer than any run
@@ -442,6 +453,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	b.WriteString("## Reproduce\n\n")
 	fmt.Fprintf(&b, "- **fipsy:** %s\n", md(r.Fipsy.String()))
 	fmt.Fprintf(&b, "- **Go toolchain:** %s\n", mdCode(r.Target.GoVersion))
+	fmt.Fprintf(&b, "- **Workspace:** %s\n", mdCode(in.GOWORK))
 	fmt.Fprintf(&b, "- **Config:** %s", mdCode(cmp.Or(in.Config, "none")))
 	for _, s := range in.Sources {
 		fmt.Fprintf(&b, ", %s sha256:%s", mdCode(s.Path), mdCode(s.SHA256))
@@ -478,6 +490,7 @@ func (r scanReport) command() (string, error) {
 		args = append(args, t.ArchFeatureVar+"="+shellQuote(t.ArchFeature))
 	}
 	args = append(args,
+		"GOWORK="+workspaceValue(in.GOWORK),
 		"CGO_ENABLED="+shellQuote(t.CGOEnabled),
 		"GOEXPERIMENT="+shellQuote(t.GOEXPERIMENT),
 		"GOFLAGS="+shellQuote(goflags),

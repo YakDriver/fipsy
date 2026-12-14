@@ -191,14 +191,14 @@ func TestScanReport_command(t *testing.T) {
 	t.Parallel()
 
 	r := scanReport{
-		Inputs: scanInputs{Patterns: []string{"./...", "-weird"}, FailOn: []string{}, GOFLAGS: []string{"-modfile=alt file.mod", "-mod=mod"}},
+		Inputs: scanInputs{Patterns: []string{"./...", "-weird"}, FailOn: []string{}, GOFLAGS: []string{"-modfile=alt file.mod", "-mod=mod"}, GOWORK: "../go.work"},
 		Target: policy.Settings{GOOS: "linux", GOARCH: "amd64", CGOEnabled: "0", ArchFeatureVar: "GOAMD64", ArchFeature: "v3"},
 	}
 	got, err := r.command()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `GOAMD64=v3 CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS=''\''-modfile=alt file.mod'\'' -mod=mod' fipsy scan --format markdown --gofips140 off --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on '' -- ./... -weird`
+	want := `GOAMD64=v3 GOWORK="$PWD/../go.work" CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS=''\''-modfile=alt file.mod'\'' -mod=mod' fipsy scan --format markdown --gofips140 off --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on '' -- ./... -weird`
 	if got != want {
 		t.Errorf("command =\n%s\nwant\n%s", got, want)
 	}
@@ -210,6 +210,22 @@ func TestScanReport_command(t *testing.T) {
 	r.Inputs.GOFLAGS = []string{`-ldflags=-X 'a' "b"`}
 	if _, err := r.command(); err == nil {
 		t.Error("command accepted GOFLAGS that can't be quoted")
+	}
+}
+
+func TestWorkspaceValue(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"off":          "off",
+		"go.work":      `"$PWD/go.work"`,
+		"../go.work":   `"$PWD/../go.work"`,
+		`a"$b.work`:    `"$PWD/a\"\$b.work"`,
+		"/abs/go.work": "/abs/go.work",
+	} {
+		if got := workspaceValue(in); got != want {
+			t.Errorf("workspaceValue(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 
