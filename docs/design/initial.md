@@ -117,17 +117,17 @@ Importing cryptography isn't using it. Of terraform-provider-aws's 2,217 non-sta
 
 **Measured** on terraform-provider-aws at `559778358da`, with Go 1.27.5, `GOFIPS140=v1.26.0`, linux/amd64, and `CGO_ENABLED=0`, on a 16-core arm64 Mac (issue #45). The program has 1,118,648 SSA functions. "Flagged uses" are calls to MD5, SHA-1, DES, RC4, DSA, `x/crypto`, `ProtonMail/go-crypto`, or `circl`, a stand-in for the uses a rule fails, counted over first-party code and dependencies together.
 
-| Approach | Time | Memory | Flagged uses reachable | Known paths kept |
+| Approach | Time | Peak RSS | Flagged uses reachable | Known paths kept |
 |---|---|---|---|---|
-| CHA, whole program | 46 s | 24 GB | 25 | yes |
-| RTA, whole program | 680 s | 29 GB | not counted | yes |
-| VTA twice on CHA, whole program (govulncheck's approach) | 454 s | 27 GB | 22 | yes |
-| VTA on the CHA functions that lie between an entry point and a crypto call | 292 s | 27 GB | not counted | **no** |
-| SSA for the import subset, with the reference rule below | 17 s (192 s with a cold build cache) | 15 GB | 23 | yes |
+| CHA, whole program | 42 s | 23.8 GB | 25 | yes |
+| RTA, whole program | 680 s | 25.2 GB | not counted | yes |
+| VTA twice on CHA, whole program (govulncheck's approach) | 454 s | 25.4 GB | 22 | yes |
+| VTA on the CHA functions that lie between an entry point and a crypto call | 292 s | 24.9 GB | not counted | **no** |
+| SSA for the import subset, with the reference rule below | 17 s (192 s with a cold build cache) | 14.6 GB | 23 | yes |
 
-Time includes loading and building SSA. Memory is the Go runtime's `Sys` at the end of the step.
+Time includes loading and building SSA. Peak RSS is the process's maximum resident set size from `/usr/bin/time -l`. RTA ran in the same process as VTA, so its figure is that run's peak; RTA's live heap after its step was 24.9 GB.
 
-- **SSA alone is the floor for a whole-program graph.** Loading every package with syntax takes 10 GB, SSA 11 GB once the syntax is freed, and CHA another 6 GB. That is more than a standard 16 GB CI runner can hold.
+- **SSA alone is the floor for a whole-program graph.** After a garbage collection, the live heap is 10 GB once every package is loaded with syntax, 11 GB for SSA once the syntax is freed, and 19 GB with CHA. Every whole-program approach peaked above 23 GB resident, more than a standard 16 GB CI runner has.
 - **CHA is imprecise, and its paths mislead.** It reaches `pgpkeys` through `flag.Parse` and a sweeper function. It also reaches `ec2.openSSHPublicKeysEqual`, which only `exports_test.go` uses.
 - **VTA is precise but too costly.** Its path to `pgpkeys` is the real one, through gRPC and `schema.Resource.create`, but it needs 25 GB and 7 minutes.
 - **Running VTA only on the CHA functions between an entry point and a crypto call is unsound.** It dropped `lightsail.resourceKeyPair`, which never calls cryptography but stores `resourceKeyPairCreate` as a value, so it lost the path to `pgpkeys` and 33 of the 58 first-party crypto calls that whole-program VTA reaches.
@@ -137,11 +137,11 @@ Time includes loading and building SSA. Memory is the Go runtime's `Sys` at the 
 
 1. **Classify first.** fipsy runs its per-package rules over every dependency package, in batches so memory stays bounded. A use whose class isn't in `fail_on` doesn't need a call graph. It's listed as `referenced` and counted by module. If no use fails, fipsy builds no call graph. This step isn't measured yet. Today's first-party scan of terraform-provider-aws, which classifies its own packages, uses about 3.1 GB.
 2. **Build SSA only for the subset.** The subset is every package with a failing use, plus every package that imports one, directly or through others. A package outside the subset can't import one inside it, so it can call into the subset only through a function value or an interface value that the subset handed it. fipsy loads syntax and builds SSA for the subset and reads types from export data for the rest. On terraform-provider-aws the subset is 964 packages, because most of the provider imports the SDK's checksum and HTTP packages.
-3. **Follow references, not just calls.** From the entry points, a function is reachable if reachable code calls it, refers to it as a value, or converts a type with that method to an interface. This rule doesn't need function bodies outside the subset. It overapproximates: 982,357 functions are reachable. But failing uses sit in few packages, so the findings stay precise.
-4. **Drop a failing use only when it's proven unreachable.** Each module's unreachable uses are counted in the report. When the rule can't see a path, the module's uses are `unassessed`, never clean. That happens when code outside the subset calls methods of a type argument from inside it, or when a function is linked with `linkname` or exported to C.
+3. **Follow references, not just calls.** From the entry points, a function is reachable if reachable code calls it or refers to it as a value. When reachable code converts a value to an interface, every method of its type becomes reachable, and so does every method of each type the value can hold: struct fields, elements, map keys and values, pointer targets, and function parameters and results. Code that takes the interface can reach those methods through reflection, as `json.Marshal(struct{ X T }{...})` reaches `T.MarshalJSON`. Calling a generic function with a type argument counts as converting that type. This rule doesn't need function bodies outside the subset. It overapproximates: 982,357 functions are reachable. But failing uses sit in few packages, so the findings stay precise.
+4. **Drop a failing use only when it's proven unreachable.** Each module's unreachable uses are counted in the report. When the rule can't see a path, the module's uses are `unassessed`, never clean. That happens when a function is linked with `linkname` or exported to C, or when code reaches a method through `unsafe`.
 5. **Paths are shortest and say how each step was reached.** fipsy searches breadth-first, and each step is a call or a reference. For example: `main` → `provider.ProtoV5ProviderServerFactory` → `sdkv2.NewProvider` → `lightsail.ResourceKeyPair` refers to `resourceKeyPairCreate` → `encryptValue` → `pgpkeys.EncryptShares` → `openpgp.Encrypt`.
 
-The subset still needs 15 GB on terraform-provider-aws. The aim for #47 is under 8 GB, by building SSA one batch of packages at a time and freeing each batch's syntax. If the findings later need more precision, VTA can run on the subset. On terraform-provider-aws, whole-program VTA removed one flagged use that the subset kept.
+The subset still peaks at 14.6 GB resident on terraform-provider-aws, too close to a 16 GB runner's limit. The aim for #47 is under 8 GB, by building SSA one batch of packages at a time and freeing each batch's syntax. If the findings later need more precision, VTA can run on the subset. On terraform-provider-aws, whole-program VTA removed one flagged use that the subset kept.
 
 Sinks must come from the rules, not from package names. `x/crypto/cryptobyte` matched the stand-in, but it's an ASN.1 parser, not cryptography.
 
@@ -245,7 +245,7 @@ Proposed packaging, in this order:
 |---|---|
 | Language | Go. A single binary, and the analysis libraries the Go team uses. |
 | Loading | `golang.org/x/tools/go/packages` with the target's `GOOS`, `GOARCH`, tags, and `GOFIPS140`. |
-| Call graph | SSA from `golang.org/x/tools` for the packages that can reach a failing use, with the reference rule under [Reachability](#reachability). Whole-program VTA, as govulncheck uses, measured at 27 GB on terraform-provider-aws. |
+| Call graph | SSA from `golang.org/x/tools` for the packages that can reach a failing use, with the reference rule under [Reachability](#reachability). Whole-program VTA, as govulncheck uses, peaked at 25.4 GB on terraform-provider-aws. |
 | Binaries | `debug/buildinfo` and the symbol and pcln tables. |
 | Rules | A compiled-in Go table with citations. |
 | Config and waivers | HCL (`fipsy.hcl`), like the other YakDriver tools. |
@@ -288,6 +288,6 @@ Each reuses the inventory and adds a policy or a small input scanner. None adds 
 - **2026-12-14: Waiver blocks.** A block matches by import path, full function name, or both. A comment wins over a block, and the first matching block wins over later ones. An expired block is a finding at each use it matches and waives nothing. Only `fipsy scan`, which sees every scanned package, reports unused blocks, and a block for a dependency is unused until fipsy scans dependencies. The day expiry is checked against is an input, `--date`, so a report can be repeated.
 - **2026-12-14: Dependency findings fail by default.** A reachable dependency use fails on the same `fail_on` as a first-party one. fipsy exists to find problems, and nothing suggests a large program is already compliant.
 - **2026-12-14: Entry points follow the program's structure.** `main` and `init` for a program, the exported API for an importable package, and both for a module with both, with an override (#46).
-- **2026-12-14: Reachability over the import subset.** fipsy classifies every use first, then builds SSA only for packages that can import a failing use and follows calls, function references, and interface conversions from the entry points. Whole-program CHA and VTA need 24 to 27 GB on terraform-provider-aws, and limiting VTA to the functions between entry points and crypto calls lost real paths (#45).
+- **2026-12-14: Reachability over the import subset.** fipsy classifies every use first, then builds SSA only for packages that can import a failing use and follows calls, function references, and interface conversions from the entry points. Whole-program CHA and VTA peak at 23.8 to 25.4 GB resident on terraform-provider-aws, and limiting VTA to the functions between entry points and crypto calls lost real paths (#45).
 
 [goblog]: https://go.dev/blog/fips140
