@@ -14,6 +14,8 @@ func main() {
 	lib.Run()
 	lib.Asm()
 	lib.SetTransport()
+	fmt.Println(lib.MakeShadow())
+	lib.LineA()
 	fmt.Println(lib.Outer{})
 	_, _ = json.Marshal([]lib.Ptr{{}})
 	lib.Wrap(lib.Generic{})

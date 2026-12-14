@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"path/filepath"
@@ -38,9 +39,10 @@ func dependencyPaths(listing []listedPackage, scanned []string) []string {
 // dependencyResult is what dependencyUses finds.
 type dependencyResult struct {
 	sourceResult
-	// impls are a use for each function of each package that implements
-	// cryptography outside the module, of which implementationUses keeps
-	// one per module and rule.
+	// impls are a use for each piece of code in each package that
+	// implements cryptography outside the module, of which
+	// implementationUses keeps one per module, rule, and set of waiver
+	// blocks.
 	impls []policy.Use
 }
 
@@ -94,9 +96,11 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 	return out, nil
 }
 
-// implementationCandidates returns a use for each function declared in p, a
+// implementationCandidates returns a use for each piece of code in p, a
 // package that implements cryptography outside the module, with the rule
-// that classifies it for module version v.
+// that classifies it for module version v: each declared function, each
+// function literal, and the package's initialization, which runs whenever a
+// program links it.
 func implementationCandidates(p *packages.Package, v string) []policy.Use {
 	r, ok := policy.ImplementationRule(p.PkgPath)
 	if !ok {
@@ -106,37 +110,60 @@ func implementationCandidates(p *packages.Package, v string) []policy.Use {
 		return nil
 	}
 	var out []policy.Use
+	add := func(owner string, pos token.Pos) {
+		at := p.Fset.Position(pos)
+		out = append(out, policy.Use{
+			Rule: r.ID, Class: r.Class, Function: owner, Caller: owner,
+			Package: p.PkgPath, Module: moduleID(p.Module), File: moduleFile(p.Module, at.Filename), Line: at.Line, Column: at.Column,
+			Message: r.Reason + ". fipsy reports the rule once for the module, at its code nearest an entry point: a program can call this code through an interface, such as crypto.Signer, without naming it.",
+			Source:  r.Source, Evidence: []string{},
+		})
+	}
+	initAt := token.NoPos
 	for _, f := range p.Syntax {
+		if initAt == token.NoPos {
+			initAt = f.Package
+		}
 		for _, d := range f.Decls {
+			ast.Inspect(d, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					add(reach.LitID(p.Fset, p.PkgPath, lit.Pos()), lit.Pos())
+				}
+				return true
+			})
 			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Recv == nil && fd.Name.Name == "init" {
-				continue
-			}
-			fn, ok := p.TypesInfo.Defs[fd.Name].(*types.Func)
 			if !ok {
 				continue
 			}
-			pos := p.Fset.Position(fd.Name.Pos())
-			out = append(out, policy.Use{
-				Rule: r.ID, Class: r.Class, Function: reach.FuncID(fn), Caller: reach.FuncID(fn),
-				Package: p.PkgPath, Module: moduleID(p.Module), File: moduleFile(p.Module, pos.Filename), Line: pos.Line, Column: pos.Column,
-				Message: r.Reason + ". fipsy reports the rule once for the module, at its function nearest an entry point: a program can call this code through an interface, such as crypto.Signer, without naming it.",
-				Source:  r.Source, Evidence: []string{},
-			})
+			if fd.Recv == nil && fd.Name.Name == "init" {
+				initAt = fd.Name.Pos()
+				continue
+			}
+			if fn, ok := p.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+				add(reach.FuncID(fn), fd.Name.Pos())
+			}
 		}
 	}
+	add(reach.InitID(p.PkgPath), initAt)
 	return out
 }
 
-// implementationUses returns, for each module and rule in candidates, the use
-// at the function nearest an entry point: a reachable one if any, else an
-// unproven one, else the first by name, which is unreachable. A path from
-// outside the module explains more than one from the module's own package
-// initialization, so it wins over a shorter one. Ties go to the function's
-// name. One rule covers a module such as github.com/cloudflare/circl, so
-// it's one use, and each package of golang.org/x/crypto with its own
+// implementationUses returns, for each module and rule in candidates and
+// each set of waiver blocks that match, the use at the code nearest an
+// entry point: a reachable one if any, else an unproven one, else the first
+// by name, which is unreachable. A package's initialization is a candidate
+// only if it calls something, and other code wins over it. Grouping by blocks keeps a block that
+// covers one package's code from waiving another's. A path from outside the
+// module explains more than one from the module's own package
+// initialization, so it wins over a shorter one. Ties go to the name. One
+// rule covers a module such as github.com/cloudflare/circl, so it's one use
+// per set of blocks, and each package of golang.org/x/crypto with its own
 // algorithm is one.
-func implementationUses(candidates []policy.Use, res reach.Result) []policy.Use {
+func implementationUses(candidates []policy.Use, res reach.Result, blocks []policy.WaiverBlock) []policy.Use {
+	// An initialization that calls nothing runs no cryptography.
+	candidates = slices.DeleteFunc(slices.Clone(candidates), func(u policy.Use) bool {
+		return u.Caller == reach.InitID(u.Package) && !res.Calls(u.Caller)
+	})
 	rank := func(u policy.Use) (int, int) {
 		switch res.State(u.Caller) {
 		case policy.ReachYes:
@@ -150,9 +177,15 @@ func implementationUses(candidates []policy.Use, res reach.Result) []policy.Use 
 		}
 		return 3, 0
 	}
-	best := map[[2]string]policy.Use{}
+	best := map[[3]string]policy.Use{}
 	for _, u := range candidates {
-		k := [2]string{u.Module, u.Rule}
+		var names []string
+		for _, b := range blocks {
+			if b.Matches(u) {
+				names = append(names, b.Name)
+			}
+		}
+		k := [3]string{u.Module, u.Rule, strings.Join(names, "\x00")}
 		b, ok := best[k]
 		if !ok {
 			best[k] = u
@@ -160,14 +193,19 @@ func implementationUses(candidates []policy.Use, res reach.Result) []policy.Use 
 		}
 		us, ud := rank(u)
 		bs, bd := rank(b)
-		if cmp.Or(cmp.Compare(us, bs), cmp.Compare(ud, bd), strings.Compare(u.Function, b.Function)) < 0 {
+		// Any other code explains more than an initialization.
+		ui, bi := boolInt(u.Caller == reach.InitID(u.Package)), boolInt(b.Caller == reach.InitID(b.Package))
+		if cmp.Or(cmp.Compare(us, bs), cmp.Compare(ui, bi), cmp.Compare(ud, bd), strings.Compare(u.Function, b.Function)) < 0 {
 			best[k] = u
 		}
 	}
-	out := slices.Collect(maps.Values(best))
-	slices.SortFunc(out, func(a, b policy.Use) int {
-		return cmp.Or(strings.Compare(a.Module, b.Module), strings.Compare(a.Rule, b.Rule))
+	keys := slices.SortedFunc(maps.Keys(best), func(a, b [3]string) int {
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]), strings.Compare(a[2], b[2]))
 	})
+	out := make([]policy.Use, len(keys))
+	for i, k := range keys {
+		out[i] = best[k]
+	}
 	return out
 }
 
@@ -254,7 +292,8 @@ func entryPoints(listing, mains []listedPackage, includeTests bool, g *reach.Gra
 }
 
 // reachDependencies records whether the entry points reach each of a
-// dependency's uses, and a path to each that may fail the scan.
+// dependency's uses, and a path to each that reports list by position: a
+// finding, or a use whose class is in fail_on.
 func reachDependencies(uses []policy.Use, res reach.Result, failOn []string) {
 	for i := range uses {
 		u := &uses[i]
@@ -262,8 +301,15 @@ func reachDependencies(uses []policy.Use, res reach.Result, failOn []string) {
 		if u.Reach == policy.ReachYes {
 			u.Evidence = append(u.Evidence, policy.EvidenceReachable)
 		}
-		if u.Reach != policy.ReachNo && slices.Contains(failOn, u.Class) {
+		if u.Reach != policy.ReachNo && (isFinding(u.Class) || slices.Contains(failOn, u.Class)) {
 			u.Path = res.Path(u.Caller)
 		}
 	}
+}
+
+// isFinding reports whether class is one of a finding: not approved or
+// unassessed, which reports count rather than list unless the policy fails
+// on them.
+func isFinding(class string) bool {
+	return class != policy.ClassApproved && class != policy.ClassUnassessed
 }

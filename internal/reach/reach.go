@@ -142,7 +142,9 @@ type Pos struct {
 // Owners maps the position of each reference to a function in a package's
 // source to the node that holds the reference: a function, a function
 // literal, a package's initialization, or a package-level variable. That
-// node's state, from Result.State, is the reference's.
+// node's state, from Result.State, is the reference's. When //line
+// directives give references in two nodes one position, the owner is empty,
+// and State reports it unproven.
 type Owners map[Pos]string
 
 // Add summarizes p, which needs syntax, type information, and its files.
@@ -454,7 +456,14 @@ func (w summarizer) walk(from int, n ast.Node) {
 		case *ast.Ident:
 			if fn, ok := info.Uses[n].(*types.Func); ok && fn.Pkg() != nil {
 				p := w.fset.Position(n.Pos())
-				w.owners[Pos{p.Filename, p.Line, p.Column}] = g.names[from]
+				k := Pos{p.Filename, p.Line, p.Column}
+				// //line directives can give two references one
+				// position, and then neither owner is the use's.
+				if o, ok := w.owners[k]; ok && o != g.names[from] {
+					w.owners[k] = ""
+				} else {
+					w.owners[k] = g.names[from]
+				}
 				if !isAbstract(fn) {
 					kind := refers
 					if called[n] {
@@ -521,7 +530,7 @@ func isAbstract(fn *types.Func) bool {
 // t is made of. seen holds the types from already mentions.
 func (w summarizer) mention(from int, t types.Type, seen map[types.Type]bool) {
 	w.g.named(t, seen, func(n *types.Named) {
-		w.g.link(from, w.g.typeNode(n), usesType)
+		w.g.link(from, w.g.typeNode(w.fset, n), usesType)
 	})
 }
 
@@ -567,13 +576,19 @@ func (g *Graph) named(t types.Type, seen map[types.Type]bool, f func(*types.Name
 
 // typeNode returns the node of n's origin, recording the first time its
 // methods, for n and *n, and the named types it contains, including those in
-// its methods' signatures.
-func (g *Graph) typeNode(n *types.Named) int {
+// its methods' signatures. A type declared in a function is named by its
+// position too, from fset, since a package can have several types with its
+// name.
+func (g *Graph) typeNode(fset *token.FileSet, n *types.Named) int {
 	n = n.Origin()
 	obj := n.Obj()
 	name := obj.Name()
 	if obj.Pkg() != nil {
 		name = obj.Pkg().Path() + "." + name
+		if obj.Parent() != obj.Pkg().Scope() {
+			p := fset.PositionFor(obj.Pos(), false)
+			name += fmt.Sprintf("@%s:%d:%d", filepath.Base(p.Filename), p.Line, p.Column)
+		}
 	}
 	id := g.node(name, KindType)
 	if g.typed[id] {
@@ -586,7 +601,7 @@ func (g *Graph) typeNode(n *types.Named) int {
 	seen := map[types.Type]bool{}
 	contains := func(c *types.Named) {
 		if c.Origin() != n {
-			g.link(id, g.typeNode(c), contains)
+			g.link(id, g.typeNode(fset, c), contains)
 		}
 	}
 	for _, t := range []types.Type{n, types.NewPointer(n)} {
@@ -724,6 +739,13 @@ func (r Result) State(fn string) string {
 		return policy.ReachUnproven
 	}
 	return policy.ReachYes
+}
+
+// Calls reports whether fn calls a function. A package's initialization
+// that only stores values, such as lookup tables, calls none.
+func (r Result) Calls(fn string) bool {
+	id, ok := r.g.ids[fn]
+	return ok && slices.ContainsFunc(r.g.out[id], func(e edge) bool { return e.kind == calls })
 }
 
 // Depth returns the length of a shortest path to fn, or -1 if nothing

@@ -78,6 +78,8 @@ func TestReach(t *testing.T) {
 		{fn: "r/lib.fromVarLinkname", want: policy.ReachUnproven},
 		{fn: "r/lib.unreadRef", want: policy.ReachNo},
 		{fn: "r/lib.inUnreadRef", want: policy.ReachNo},
+		// A local type with a package-level type's name has its own node.
+		{fn: "r/lib.fromField", want: policy.ReachYes},
 		// A type argument is used like a value of its type.
 		{fn: "(r/lib.Generic).Method", want: policy.ReachYes},
 		// Reflection can call Made.Make and use its result.
@@ -134,6 +136,27 @@ func TestReach_owners(t *testing.T) {
 		if o == "r/lib.unreadRef" && res.State(o) != policy.ReachNo {
 			t.Errorf("reference at %+v: state %s, want unreachable", pos, res.State(o))
 		}
+	}
+}
+
+// TestReach_ownersLine checks that references //line directives put at one
+// position have no owner, so a use there is unproven rather than taking
+// either function's state.
+func TestReach_ownersLine(t *testing.T) {
+	t.Parallel()
+
+	_, owners := load(t)
+	n := 0
+	for pos, o := range owners {
+		if filepath.Base(pos.File) == "x.go" && pos.Line == 1 {
+			n++
+			if o != "" {
+				t.Errorf("owner at %+v = %q, want none", pos, o)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d positions at x.go:1, want 1", n)
 	}
 }
 

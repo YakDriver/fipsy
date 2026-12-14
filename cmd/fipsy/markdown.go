@@ -411,6 +411,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	var paths []policy.Use
 	for _, u := range r.Uses {
 		if u.Reach == policy.ReachNo {
+			// A waived one is under Exceptions too.
 			unreachable[[3]string{u.Module, u.Class, u.Function}]++
 			continue
 		}
@@ -426,7 +427,7 @@ func (r scanReport) markdown(w io.Writer) error {
 			waived = md(u.Waived.Category)
 		}
 		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), md(u.Message) + " " + mdSource(u.Source), md(u.Reach), waived})
-		if u.Reach != "" {
+		if len(u.Path) > 0 || u.Reach == policy.ReachUnproven {
 			paths = append(paths, u)
 		}
 	}

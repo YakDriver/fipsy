@@ -365,7 +365,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	res := g.Reach(entryPoints(listing, pkgs, *includeTests, &g))
-	impls := implementationUses(deps.impls, res)
+	impls := implementationUses(deps.impls, res, conf.Waivers)
 	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
 	reachDependencies(deps.uses, res, failOn)
@@ -501,7 +501,7 @@ func (r scanReport) text(w io.Writer) error {
 	// A waived use is listed, so every waiver that applies is visible. A
 	// dependency's use that no entry point reaches is counted by module.
 	listed := func(u policy.Use) bool {
-		return u.Reach != policy.ReachNo && (u.Waived != nil || !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class))
+		return u.Waived != nil || u.Reach != policy.ReachNo && (!slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class))
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
 		fmt.Fprintf(&b, "Uses (evidence: %s, and for a dependency's use, %s or unproven):\n", policy.EvidenceReferenced, policy.EvidenceReachable)
@@ -512,7 +512,7 @@ func (r scanReport) text(w io.Writer) error {
 		if u.Argument != "" {
 			fn += " with " + u.Argument
 		}
-		if u.Reach == policy.ReachNo {
+		if u.Reach == policy.ReachNo && u.Waived == nil {
 			unreachable[u.Module+": "+u.Class+" "+fn]++
 			continue
 		}
@@ -532,6 +532,8 @@ func (r scanReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "    Reach: unproven, from code fipsy can't follow: %s\n", pathText(u.Path))
 		case len(u.Path) > 0:
 			fmt.Fprintf(&b, "    Path: %s\n", pathText(u.Path))
+		case u.Reach == policy.ReachNo:
+			b.WriteString("    Reach: unreachable: no entry point reaches it, so it doesn't fail.\n")
 		}
 		if w := u.Waived; w != nil {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
@@ -554,7 +556,7 @@ func (r scanReport) text(w io.Writer) error {
 		}
 	}
 	if len(unreachable) > 0 {
-		b.WriteString("Dependency uses no entry point reaches, which don't fail, by module:\n")
+		b.WriteString("Unwaived dependency uses no entry point reaches, which don't fail, by module:\n")
 		for _, k := range slices.Sorted(maps.Keys(unreachable)) {
 			fmt.Fprintf(&b, "  %s: %s\n", k, count(unreachable[k], "use"))
 		}

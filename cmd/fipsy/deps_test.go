@@ -223,7 +223,7 @@ func TestScan_dependencyText(t *testing.T) {
 	for _, want := range []string{
 		"  example.com/dep@v0.1.0/dep.go:10:34: OUTSIDE-MODULE md5: crypto/md5.Sum: ",
 		"    Path: app.main → (uses type) example.com/dep.Sum → (has method) (example.com/dep.Sum).String\n",
-		"Dependency uses no entry point reaches, which don't fail, by module:\n" +
+		"Unwaived dependency uses no entry point reaches, which don't fail, by module:\n" +
 			"  example.com/dep@v0.1.0 => ./dep: outside-module crypto/sha1.New: 1 use\n" +
 			"  example.com/dep@v0.1.0 => ./dep: outside-module crypto/sha1.Sum: 1 use\n",
 		"Uses by class: 0 not-allowed, 3 outside-module (2 unreachable), ",
@@ -336,10 +336,21 @@ func TestScan_implementationWaiver(t *testing.T) {
 		"waiver \"internal\" {\n  uses     = [\"crypto/sha3.NewSHAKE256\"]\n  category = \"legacy\"\n  reason   = \"Not a use.\"\n  owner    = \"@team\"\n}\n"
 	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", implModule(t, hcl), "--gofips140", "v1.26.0"}, validatedTarget)...)
 	if code != 1 {
-		t.Errorf("exit code = %d, want 1 for the stale block\n%s", code, stderr)
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
 	}
-	if len(r.Uses) != 1 || r.Uses[0].Waived == nil || r.Uses[0].Waived.Name != "ed448" {
-		t.Errorf("uses = %+v, want one waived by ed448", r.Uses)
+	// The block covers ed448's code, not the other package's, so that's a
+	// use of its own and fails.
+	var got []string
+	for _, u := range r.Uses {
+		w := ""
+		if u.Waived != nil {
+			w = u.Waived.Name
+		}
+		got = append(got, u.Package+" "+u.Reach+" "+w)
+	}
+	want := []string{"github.com/cloudflare/circl/sign/ed448 reachable ed448", "github.com/cloudflare/circl/sign/other reachable "}
+	if !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q", got, want)
 	}
 	if len(r.Waivers) != 1 || r.Waivers[0].Rule != policy.RuleWaiverUnused || !strings.Contains(r.Waivers[0].Message, `"internal"`) {
 		t.Errorf("waiver findings = %+v, want internal unused", r.Waivers)
@@ -358,5 +369,52 @@ func TestImplementationUses(t *testing.T) {
 	}
 	if u := r.Uses[0]; u.Module != "github.com/cloudflare/circl@v1.6.0 => ./circl" || u.Path[len(u.Path)-1].Name != u.Function || u.File != "github.com/cloudflare/circl@v1.6.0/sign/ed448/ed448.go" {
 		t.Errorf("use = %+v", u)
+	}
+}
+
+// TestScan_implementationInit checks that an implementation package whose
+// only code is its initialization, which runs whenever the program links
+// it, is a use.
+func TestScan_implementationInit(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":       "module app\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n\nreplace github.com/cloudflare/circl => ./circl\n",
+		"main.go":      "package main\n\nimport _ \"github.com/cloudflare/circl/tables\"\n\nfunc main() {}\n",
+		"circl/go.mod": "module github.com/cloudflare/circl\n\ngo 1.27.5\n",
+		"circl/tables/tables.go": "package tables\n\nimport \"crypto/md5\"\n\n" +
+			"func init() { md5.Sum(nil) }\n\nvar Run = func() { md5.Sum(nil) }\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Function != "github.com/cloudflare/circl/tables.init" || r.Uses[0].Reach != policy.ReachYes {
+		t.Errorf("exit code = %d, uses = %+v; want 1 and the package's init, reachable\n%s", code, r.Uses, stderr)
+	}
+}
+
+// TestScan_dependencyPathsListed checks that a dependency finding has a
+// path even when fail_on doesn't name its class, since reports list it, and
+// that a waived use no entry point reaches is listed with its waiver.
+func TestScan_dependencyPathsListed(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{"fipsy.hcl": "waiver \"unused\" {\n  uses     = [\"crypto/sha1.Sum\"]\n" +
+		"  category = \"legacy\"\n  reason   = \"Old fingerprints.\"\n  owner    = \"@team\"\n}\n"})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--fail-on", "unknown"}, validatedTarget)...)
+	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+	if i < 0 || len(r.Uses[i].Path) == 0 {
+		t.Fatalf("MD5 use without a path: %+v\n%s", r.Uses, stderr)
+	}
+	var stdout bytes.Buffer
+	stderrBuf := &bytes.Buffer{}
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--fail-on", "unknown", "--format", "text"}, validatedTarget)
+	exitCode(run(args, &stdout, stderrBuf), stderrBuf)
+	for _, want := range []string{
+		"crypto/sha1.Sum: SHA-1: not an approved algorithm of the module",
+		"    Reach: unreachable: no entry point reaches it, so it doesn't fail.\n",
+		"      by waiver \"unused\", owner @team",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
+		}
 	}
 }
