@@ -65,6 +65,23 @@ h := sha1.Sum(key)
 - The category is `non-security`, `protocol`, `legacy`, or `accepted-risk`, and a reason is required.
 - A waiver with another category, with no reason, or that matches no use is a finding.
 
+A waiver block in `fipsy.hcl`, or in a file that `waiver_files` names, waives uses by package, by function, or both, and names an owner:
+
+```hcl
+waiver "cache-keys" {
+  package  = "example.com/app/internal/cache" # an import path
+  uses     = ["crypto/sha1.Sum"]              # full function names
+  category = "non-security"
+  reason   = "Cache keys. No security is claimed."
+  owner    = "@app-team"
+  expires  = "2027-06-30"                     # the last day it applies
+}
+```
+
+- A comment at the call site wins over a block. When several blocks match a use, the first waives it.
+- An expired block waives nothing, and each use it matches is a `waiver-expired` finding. `fipsy scan --date` sets the day it checks against, and the report records it.
+- `fipsy scan` reports a block that matches no use in the scanned packages as `waiver-unused`. That includes a block for a dependency's package, because fipsy doesn't scan dependencies' source yet. `fipsy-vet` sees one package at a time, so it doesn't report unused blocks.
+
 ## fipsy-vet in CI
 
 _Someone scan this on the double, sort of risky._
@@ -80,7 +97,7 @@ go vet -vettool="$(command -v fipsy-vet)" ./... # exits 1 for diagnostics
 - Module versions come from the nearest `go.mod`, which decides, for example, whether a `golang.org/x/crypto` function forwards to the standard library.
 - A random source other than `crypto/rand.Reader` is `unknown`, because `cryptocustomrand` is set per program. `fipsy scan` resolves it.
 - ML-DSA is `unknown` unless `fipsy.hcl` names the module, with `target.gofips140` or `policy.module`: v1.26.0 approves it, and with v1.0.0 `crypto/mldsa` always fails. `target.gofips140` is resolved as the go command resolves it, in the toolchain's `lib/fips140`, so `certified` selects what it does for that Go version. `policy.module` names the module only when `target.gofips140` is unset. If both are set, they have to agree, and `latest` or `off` agrees with no module.
-- `go vet` caches results by source and tool, not by `fipsy.hcl`. After changing `fipsy.hcl`, run `go clean -cache`, or use the standalone form.
+- `go vet` caches results by source, tool, and flags, not by `fipsy.hcl` or the day. After changing `fipsy.hcl`, run `go clean -cache`, or use the standalone form. Pass `-fipsy.date=$(date +%F)` so a cached result doesn't outlive a waiver's expiry.
 
 A GitHub Actions job:
 

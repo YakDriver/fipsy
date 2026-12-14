@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/config"
@@ -47,13 +48,22 @@ func newAnalyzer() *analysis.Analyzer {
 		URL:  "https://github.com/YakDriver/fipsy",
 	}
 	configFile := a.Flags.String("config", "", "fipsy.hcl `file` to read (default: fipsy.hcl at the module or workspace root)")
+	// go vet caches a result by the source, the tool, and its flags. The day
+	// isn't one of them, so a cached pass can outlive a waiver's expiry
+	// unless the day comes in as a flag.
+	date := a.Flags.String("date", "", "the `day`, YYYY-MM-DD, that waiver expiry is checked against (default today). Under go vet, pass it so a cached result doesn't outlive an expiry.")
 	var cache configs
 	a.Run = func(pass *analysis.Pass) (any, error) {
+		day := cmp.Or(*date, time.Now().Format(time.DateOnly))
+		if _, err := time.Parse(time.DateOnly, day); err != nil {
+			return nil, fmt.Errorf("-fipsy.date %q isn't a date: use YYYY-MM-DD", day)
+		}
 		// Outside a module, the defaults apply, or -fipsy.config.
 		cfg, err := cache.load(packageDir(pass), *configFile)
 		if err != nil {
 			return nil, err
 		}
+		cfg.Date = day
 		analyzer.Run(pass, cfg)
 		return nil, nil
 	}
@@ -177,6 +187,10 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		FailOn:       conf.Policy.FailOn,
 		IncludeTests: conf.Policy.IncludeTests,
 		Module:       conf.Policy.Module,
+		// A package at a time can't show that a block matches nothing, so
+		// only fipsy scan reports stale blocks. Expired ones are reported
+		// at each use they match, against the day newAnalyzer sets.
+		Waivers: conf.Waivers,
 	}
 	// The target's GOFIPS140, when it's set, names the module the build
 	// uses: none for off or latest. policy.module is a requirement on it, as

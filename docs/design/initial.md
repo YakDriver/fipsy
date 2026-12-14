@@ -251,5 +251,6 @@ Each reuses the inventory and adds a policy or a small input scanner. None adds 
 - **2026-12-10: HCL configuration.** `fipsy.hcl` holds the target, policy, and waivers. No setting is required.
 - **2026-12-14: Unassessed uses.** Reports list every cryptography use, including those no rule flags, as `unassessed`, so a clean result shows what fipsy didn't check. `unassessed` isn't in the default `fail_on`, and a strict policy can add it.
 - **2026-12-14: Approved uses.** `approved` comes from a cited table of approved services per module and an explicit pass from every argument check, never from the absence of a finding. `approved` can't be in `fail_on`.
+- **2026-12-14: Waiver blocks.** A block matches by import path, full function name, or both. A comment wins over a block, and the first matching block wins over later ones. An expired block is a finding at each use it matches and waives nothing. Only `fipsy scan`, which sees every scanned package, reports unused blocks, and a block for a dependency is unused until fipsy scans dependencies. The day expiry is checked against is an input, `--date`, so a report can be repeated.
 
 [goblog]: https://go.dev/blog/fips140

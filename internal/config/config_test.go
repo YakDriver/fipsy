@@ -189,6 +189,7 @@ func TestLoad_errors(t *testing.T) {
 		{name: "missing owner", files: map[string]string{config.FileName: strings.Replace(waiver, "  owner    = \"o\"\n", "", 1)}, want: "fipsy.hcl:1,"},
 		{name: "blank owner", files: map[string]string{config.FileName: strings.Replace(waiver, "\"o\"", "\"  \"", 1)}, want: "fipsy.hcl:5,14-18: Invalid owner"},
 		{name: "matches nothing", files: map[string]string{config.FileName: strings.Replace(waiver, "  uses     = [\"crypto/md5.Sum\"]\n", "", 1)}, want: "fipsy.hcl:1,1-11: Waiver matches nothing"},
+		{name: "empty name", files: map[string]string{config.FileName: strings.Replace(waiver, "\"w\"", "\" \"", 1)}, want: "fipsy.hcl:1,1-11: Invalid waiver name"},
 		{name: "empty use", files: map[string]string{config.FileName: strings.Replace(waiver, "crypto/md5.Sum", "", 1)}, want: "fipsy.hcl:2,14-18: Invalid uses"},
 		{
 			name:  "duplicate waiver across files",

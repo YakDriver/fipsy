@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/config"
@@ -100,6 +101,8 @@ type scanInputs struct {
 	// GOWORK is the go.work file that chose the modules, relative to the
 	// scanned directory, or "off" in module mode.
 	GOWORK string `json:"GOWORK"`
+	// Date is the day waiver expiry was checked against, YYYY-MM-DD.
+	Date string `json:"date"`
 }
 
 // scanScope is what the scan's checks covered and what they didn't.
@@ -178,11 +181,19 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	tagsFlag := fs.String("tags", "", "comma-separated build `tags` of the target build")
 	includeTests := fs.Bool("include-tests", false, "report uses in test files too")
 	failOnFlag := fs.String("fail-on", "", "comma-separated `classes` of use that fail the scan (default "+strings.Join(policy.DefaultFailOn, ",")+")")
+	dateFlag := fs.String("date", "", "the `day`, YYYY-MM-DD, that waiver expiry is checked against (default today)")
 	if help, err := parse(fs, args, stderr); help || err != nil {
 		return err
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	date := *dateFlag
+	if !set["date"] {
+		date = time.Now().Format(time.DateOnly)
+	}
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return fmt.Errorf("%w: --date %q isn't a date: use YYYY-MM-DD", errUsage, date)
+	}
 
 	// Flags override fipsy.hcl, which overrides the defaults.
 	conf, err := loadConfig(*dir)
@@ -273,7 +284,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	base := policy.CheckBuild(target)
 	inputs := scanInputs{
 		Patterns: patterns, Config: rootPath(root, conf.File), Sources: []config.Source{},
-		FailOn: failOn, IncludeTests: *includeTests, Module: conf.Policy.Module, GOWORK: "off",
+		FailOn: failOn, IncludeTests: *includeTests, Module: conf.Policy.Module, GOWORK: "off", Date: date,
 	}
 	if workspace != "" {
 		inputs.GOWORK = rootPath(root, workspace)
@@ -323,6 +334,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// After the //go:debug checks: go build rejects the same directives, but
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
+	cfg.Waivers, cfg.Date = conf.Waivers, date
 	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg)
 	if err != nil {
 		return err
@@ -334,13 +346,23 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
-		if w := r.Uses[i].Waived; w != nil {
+		switch w := r.Uses[i].Waived; {
+		case w == nil:
+		case w.Name != "":
+			// A block's file is beside fipsy.hcl, which can be above the
+			// scanned directory.
+			w.File = rootPath(root, w.File)
+		default:
 			w.File = relPath(root, w.File)
 		}
 	}
 	for i := range r.Waivers {
 		r.Waivers[i].File = relPath(root, r.Waivers[i].File)
 	}
+	// Sorted once every path is relative, so the order doesn't depend on
+	// where the tree is.
+	r.Waivers = append(r.Waivers, staleBlocks(root, conf.Waivers, src)...)
+	slices.SortFunc(r.Waivers, compareWaivers)
 
 	if err := emit(stdout, *f, r, r.text, r.markdown); err != nil {
 		return err
@@ -386,6 +408,7 @@ func (r scanReport) text(w io.Writer) error {
 	if in.GOWORK != "off" {
 		fmt.Fprintf(&b, ", GOWORK %s", in.GOWORK)
 	}
+	fmt.Fprintf(&b, ", date %s", in.Date)
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "Target: %s %s/%s, CGO_ENABLED=%s, GOFIPS140=%s", t.GoVersion, t.GOOS, t.GOARCH, t.CGOEnabled, orUnset(t.GOFIPS140))
 	if t.GOEXPERIMENT != "" {
@@ -428,8 +451,9 @@ func (r scanReport) text(w io.Writer) error {
 	// the scan, the text counts it by function and leaves its positions to
 	// the JSON.
 	counted := []string{policy.ClassApproved, policy.ClassUnassessed}
+	// A waived use is listed, so every waiver that applies is visible.
 	listed := func(u policy.Use) bool {
-		return !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class)
+		return u.Waived != nil || !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class)
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
 		fmt.Fprintf(&b, "Uses (evidence: %s):\n", policy.EvidenceReferenced)
@@ -451,6 +475,13 @@ func (r scanReport) text(w io.Writer) error {
 			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
 		if w := u.Waived; w != nil {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
+			if w.Name != "" {
+				fmt.Fprintf(&b, "      by waiver %q, owner %s", w.Name, w.Owner)
+				if w.Expires != "" {
+					fmt.Fprintf(&b, ", expires %s", w.Expires)
+				}
+				b.WriteString("\n")
+			}
 		}
 	}
 	for _, class := range counted {
@@ -825,6 +856,23 @@ func loadConfig(dir string) (config.Config, error) {
 	return config.Default(), nil
 }
 
+// staleBlocks returns a finding for each waiver block that matches no use in
+// the scanned packages, at the block, relative to root.
+func staleBlocks(root string, blocks []policy.WaiverBlock, src sourceResult) []policy.WaiverFinding {
+	var out []policy.WaiverFinding
+	for _, b := range blocks {
+		if src.matched[b.Name] {
+			continue
+		}
+		msg := fmt.Sprintf("Waiver %q matches no use in the scanned packages.", b.Name)
+		if b.Package != "" && !slices.Contains(src.packages, b.Package) {
+			msg += fmt.Sprintf(" Its package, %s, isn't one of them: fipsy doesn't scan dependencies' source yet.", b.Package)
+		}
+		out = append(out, policy.WaiverFinding{Rule: policy.RuleWaiverUnused, Message: msg, File: rootPath(root, b.File), Line: b.Line, Column: 1})
+	}
+	return out
+}
+
 // sourceResult is what sourceUses finds in the scanned packages.
 type sourceResult struct {
 	// uses are sorted by position.
@@ -837,6 +885,8 @@ type sourceResult struct {
 	packages, modules []string
 	// goflags are go env GOFLAGS, split.
 	goflags []string
+	// matched names the waiver blocks that match a use.
+	matched map[string]bool
 }
 
 // sourceUses runs the analyzer, with acfg, on the packages matching
@@ -893,7 +943,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	if err != nil {
 		return sourceResult{}, err
 	}
-	uses, waivers, imports := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}
+	uses, waivers, imports, matched := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}, map[string]bool{}
 	pkgPaths, mods := map[string]bool{}, map[string]bool{}
 	for _, act := range g.Roots {
 		if act.Err != nil {
@@ -901,6 +951,9 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		}
 		res := act.Result.(analyzer.Result)
 		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
+		for _, name := range res.Matched {
+			matched[name] = true
+		}
 		for path := range act.Package.Imports {
 			imports[path] = true
 		}
@@ -919,7 +972,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	slices.SortFunc(waivers, compareWaivers)
 	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
 	return sourceResult{
-		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags,
+		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags, matched: matched,
 		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
 	}, nil
 }
@@ -968,6 +1021,9 @@ func compareWaivers(a, b policy.WaiverFinding) int {
 		cmp.Compare(a.Column, b.Column),
 		strings.Compare(a.Rule, b.Rule),
 		strings.Compare(a.Package, b.Package),
+		// Two expired blocks can match one use, and a test variant repeats
+		// both, so the message orders them for slices.Compact.
+		strings.Compare(a.Message, b.Message),
 	)
 }
 

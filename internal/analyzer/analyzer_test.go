@@ -1,6 +1,7 @@
 package analyzer_test
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -84,6 +85,54 @@ func TestAnalyzer_result(t *testing.T) {
 		if a, b := uses[i-1], uses[i]; a.Line > b.Line || a.Line == b.Line && a.Column >= b.Column {
 			t.Errorf("uses out of source order at %d: %d:%d then %d:%d", i, a.Line, a.Column, b.Line, b.Column)
 		}
+	}
+}
+
+// TestAnalyzer_blocks checks waiver blocks: the first block that matches a
+// use waives it, a comment wins over a block, an expired block doesn't waive
+// and is a finding at each use it matches, and Matched names the blocks that
+// match a use, expired or not.
+func TestAnalyzer_blocks(t *testing.T) {
+	t.Parallel()
+
+	block := func(name, pkg, use, expires string) policy.WaiverBlock {
+		w := policy.WaiverBlock{Name: name, Package: pkg, Category: "legacy", Reason: "r " + name, Owner: "@o", Expires: expires, File: "fipsy.hcl", Line: 1}
+		if use != "" {
+			w.Uses = []string{use}
+		}
+		return w
+	}
+	cfg := analyzer.Config{Date: "2026-12-14", Waivers: []policy.WaiverBlock{
+		block("md5-sum", "", "crypto/md5.Sum", "2027-01-01"),
+		block("pkg-md5", "blocks", "crypto/md5.Sum", ""),
+		block("sha1-old", "", "crypto/sha1.Sum", "2026-01-01"),
+		block("md5-new", "blocks", "crypto/md5.New", ""),
+		block("elsewhere", "other", "", ""),
+	}}
+	res := analysistest.Run(t, analysistest.TestData(), analyzer.New(cfg), "blocks")[0].Result.(analyzer.Result)
+	waivedBy := map[string]string{}
+	for _, u := range res.Uses {
+		switch w := u.Waived; {
+		case w == nil:
+			waivedBy[u.Function] = ""
+		case w.Name == "":
+			waivedBy[u.Function] = "comment"
+		default:
+			waivedBy[u.Function] = w.Name
+			if w.Owner != "@o" || w.Reason != "r "+w.Name {
+				t.Errorf("%s: waived = %+v, want the block's owner and reason", u.Function, w)
+			}
+		}
+	}
+	want := map[string]string{"crypto/md5.Sum": "md5-sum", "crypto/sha1.Sum": "", "crypto/md5.New": "comment"}
+	if !maps.Equal(waivedBy, want) {
+		t.Errorf("waived by %v, want %v", waivedBy, want)
+	}
+	if want := []string{"md5-sum", "pkg-md5", "sha1-old", "md5-new"}; !slices.Equal(res.Matched, want) {
+		t.Errorf("matched = %q, want %q", res.Matched, want)
+	}
+	if len(res.Waivers) != 1 || res.Waivers[0].Rule != policy.RuleWaiverExpired || res.Waivers[0].Line != 13 {
+		t.Errorf("waiver findings = %+v, want one waiver-expired at line 13", res.Waivers)
 	}
 }
 
