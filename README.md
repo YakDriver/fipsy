@@ -65,6 +65,23 @@ h := sha1.Sum(key)
 - The category is `non-security`, `protocol`, `legacy`, or `accepted-risk`, and a reason is required.
 - A waiver with another category, with no reason, or that matches no use is a finding.
 
+A waiver block in `fipsy.hcl`, or in a file that `waiver_files` names, waives uses by package, by function, or both, and names an owner:
+
+```hcl
+waiver "cache-keys" {
+  package  = "example.com/app/internal/cache" # an import path
+  uses     = ["crypto/sha1.Sum"]              # full function names
+  category = "non-security"
+  reason   = "Cache keys. No security is claimed."
+  owner    = "@app-team"
+  expires  = "2027-06-30"                     # the last day it applies
+}
+```
+
+- A comment at the call site wins over a block. When several blocks match a use, the first waives it.
+- An expired block waives nothing, and each use it matches is a `waiver-expired` finding. `fipsy scan --date` sets the day it checks against, and the report records it.
+- `fipsy scan` reports a block that matches no use in the scanned packages as `waiver-unused`. That includes a block for a dependency's package, because fipsy doesn't scan dependencies' source yet. `fipsy-vet` sees one package at a time, so it doesn't report unused blocks.
+
 ## fipsy-vet in CI
 
 _Someone scan this on the double, sort of risky._

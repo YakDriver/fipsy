@@ -436,15 +436,23 @@ func (r scanReport) markdown(w io.Writer) error {
 	b.WriteString("## Exceptions\n\n")
 	rows = nil
 	for _, u := range r.Uses {
-		if w := u.Waived; w != nil {
-			rows = append(rows, []string{mdCode(fmt.Sprintf("%s:%d", w.File, w.Line)), md(w.Category), md(w.Reason), useLocation(u), useFunction(u), mdCode(u.Class)})
+		w := u.Waived
+		if w == nil {
+			continue
 		}
+		at := mdCode(fmt.Sprintf("%s:%d", w.File, w.Line))
+		owner, expires := "none: a comment", ""
+		if w.Name != "" {
+			at = mdCode(w.Name) + " at " + at
+			owner, expires = md(w.Owner), md(w.Expires)
+		}
+		rows = append(rows, []string{at, md(w.Category), md(w.Reason), owner, expires, useLocation(u), useFunction(u), mdCode(u.Class)})
 	}
 	if len(rows) == 0 {
 		b.WriteString("No use is waived.\n\n")
 	} else {
-		b.WriteString("A waived use keeps its class and is listed under Results too. Waivers come from `//fipsy:waive` comments, which give a category and a reason.\n\n")
-		mdTable(&b, []string{"Waiver", "Category", "Reason", "Use at", "Use", "Class"}, rows)
+		fmt.Fprintf(&b, "A waived use keeps its class and is listed under Results too. A waiver is a `//fipsy:waive` comment, which gives a category and a reason, or a waiver block in the config, which gives an owner and may expire. Expiry was checked against %s.\n\n", mdCode(in.Date))
+		mdTable(&b, []string{"Waiver", "Category", "Reason", "Owner", "Expires", "Use at", "Use", "Class"}, rows)
 	}
 
 	mdLimitations(&b, []string{"declared", policy.EvidenceReferenced}, r.Module, r.Notes, true)
@@ -501,6 +509,7 @@ func (r scanReport) command() (string, error) {
 		"--tags", shellQuote(t.Tags),
 		"--include-tests="+strconv.FormatBool(in.IncludeTests),
 		"--fail-on", shellQuote(strings.Join(in.FailOn, ",")),
+		"--date", shellQuote(in.Date),
 		"--",
 	)
 	for _, p := range in.Patterns {

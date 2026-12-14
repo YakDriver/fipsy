@@ -165,6 +165,26 @@ func TestVet(t *testing.T) {
 			failed: true,
 		},
 		{
+			name:    "waiver block",
+			files:   map[string]string{"fipsy.hcl": "waiver \"hashes\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"non-security\"\n  reason   = \"A cache key.\"\n  owner    = \"@team\"\n}\n"},
+			notWant: []string{"sha1"},
+		},
+		{
+			// A package at a time can't show a block matches nothing, so
+			// vet reports an expired block at each use it matches.
+			name:   "expired waiver block",
+			files:  map[string]string{"fipsy.hcl": "waiver \"hashes\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"non-security\"\n  reason   = \"A cache key.\"\n  owner    = \"@team\"\n  expires  = \"2020-01-01\"\n}\n"},
+			want:   []string{`main.go:10:7: Waiver "hashes" expired on 2020-01-01`, "main.go:10:7: crypto/sha1.Sum (outside-module)"},
+			failed: true,
+		},
+		{
+			name:    "unused waiver block",
+			files:   map[string]string{"fipsy.hcl": "waiver \"nothing\" {\n  uses     = [\"crypto/des.NewCipher\"]\n  category = \"legacy\"\n  reason   = \"Old data.\"\n  owner    = \"@team\"\n}\n"},
+			want:    []string{"crypto/sha1.Sum"},
+			notWant: []string{"nothing"},
+			failed:  true,
+		},
+		{
 			name:  "-fipsy.config",
 			files: map[string]string{"other.hcl": "policy {\n  fail_on = []\n}\n"},
 			args:  []string{"-fipsy.config=other.hcl"},

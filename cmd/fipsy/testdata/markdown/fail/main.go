@@ -1,6 +1,7 @@
-// Command fail has a finding of each kind: an unknown HMAC key, MD5, a
-// waived SHA-1 whose reason has Markdown and HTML in it, and a waiver that
-// matches no use. It has approved and unassessed uses too.
+// Command fail has a finding of each kind: an unknown HMAC key, MD5 that an
+// expired waiver block matches, a waived SHA-1 whose reason has Markdown and
+// HTML in it, a waiver comment and a waiver block that match no use. It has
+// approved and unassessed uses too.
 package main
 
 import (

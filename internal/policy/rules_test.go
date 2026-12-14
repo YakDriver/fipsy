@@ -118,6 +118,38 @@ func declared(pkg *types.Package, fn string) bool {
 	return ok && f.Exported()
 }
 
+func TestWaiverBlock(t *testing.T) {
+	t.Parallel()
+
+	u := policy.Use{Package: "a/b", Function: "crypto/md5.Sum"}
+	tests := []struct {
+		block policy.WaiverBlock
+		want  bool
+	}{
+		{policy.WaiverBlock{Package: "a/b"}, true},
+		{policy.WaiverBlock{Package: "a"}, false},
+		{policy.WaiverBlock{Uses: []string{"crypto/sha1.Sum", "crypto/md5.Sum"}}, true},
+		{policy.WaiverBlock{Uses: []string{"crypto/md5.New"}}, false},
+		{policy.WaiverBlock{Package: "a/b", Uses: []string{"crypto/md5.Sum"}}, true},
+		{policy.WaiverBlock{Package: "a/c", Uses: []string{"crypto/md5.Sum"}}, false},
+	}
+	for _, tt := range tests {
+		if got := tt.block.Matches(u); got != tt.want {
+			t.Errorf("%+v matches %+v: %t, want %t", tt.block, u, got, tt.want)
+		}
+	}
+	// The expiry date is the last day the waiver applies.
+	w := policy.WaiverBlock{Expires: "2026-12-14"}
+	for date, want := range map[string]bool{"2026-12-13": false, "2026-12-14": false, "2026-12-15": true, "": false} {
+		if got := w.Expired(date); got != want {
+			t.Errorf("expires 2026-12-14, on %q: expired %t, want %t", date, got, want)
+		}
+	}
+	if (policy.WaiverBlock{}).Expired("2099-01-01") {
+		t.Error("a block with no expiry expired")
+	}
+}
+
 func TestRule_ForModule(t *testing.T) {
 	t.Parallel()
 

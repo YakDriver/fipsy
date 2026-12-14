@@ -7,7 +7,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 **Result: fail.** The scan fails because:
 
 - 2 unwaived uses have a class the policy fails on (not-allowed, outside-module, unknown).
-- 1 waiver has a problem.
+- 3 waivers have a problem.
 
 | Class | Meaning | Uses | Waived | Fails unwaived |
 |---|---|---|---|---|
@@ -198,15 +198,17 @@ Every use whose class is a finding, or that the policy fails on, by position. Ev
 
 | Location | Class | Rule | Use | Finding | Waived |
 |---|---|---|---|---|---|
-| `main.go:17:7` | `unknown` | `hmac-unknown` | `crypto/hmac.New` with `key: key` | A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3). [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |  |
-| `main.go:18:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |
-| `main.go:19:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | protocol |
+| `main.go:18:7` | `unknown` | `hmac-unknown` | `crypto/hmac.New` with `key: key` | A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3). [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |  |
+| `main.go:19:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |
+| `main.go:20:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | protocol |
 
 ### Waiver problems
 
 | Location | Rule | Problem |
 |---|---|---|
-| `main.go:20:2` | `waiver-unused` | The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line. |
+| `fipsy.hcl:3:1` | `waiver-unused` | Waiver "dependency-checksums" matches no use in the scanned packages. Its package, github.com/aws/aws-sdk-go-v2/service/internal/checksum, isn't one of them: fipsy doesn't scan dependencies' source yet. |
+| `main.go:19:6` | `waiver-expired` | Waiver "old-md5" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum. |
+| `main.go:21:2` | `waiver-unused` | The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line. |
 
 ### Approved uses
 
@@ -227,11 +229,11 @@ By package and function. The JSON report gives each use's position.
 
 ## Exceptions
 
-A waived use keeps its class and is listed under Results too. Waivers come from `//fipsy:waive` comments, which give a category and a reason.
+A waived use keeps its class and is listed under Results too. A waiver is a `//fipsy:waive` comment, which gives a category and a reason, or a waiver block in the config, which gives an owner and may expire. Expiry was checked against `2026-12-14`.
 
-| Waiver | Category | Reason | Use at | Use | Class |
-|---|---|---|---|---|---|
-| `main.go:19` | protocol | the \*peer\* needs SHA-1 \| &lt;b&gt;see&lt;/b&gt; \[ticket\](https://example.com) \`x\` | `main.go:19:7` | `crypto/sha1.Sum` | `outside-module` |
+| Waiver | Category | Reason | Owner | Expires | Use at | Use | Class |
+|---|---|---|---|---|---|---|---|
+| `main.go:20` | protocol | the \*peer\* needs SHA-1 \| &lt;b&gt;see&lt;/b&gt; \[ticket\](https://example.com) \`x\` | none: a comment |  | `main.go:20:7` | `crypto/sha1.Sum` | `outside-module` |
 
 ## Limitations
 
@@ -252,12 +254,12 @@ Notes:
 - **fipsy:** FIPSY
 - **Go toolchain:** `go1.27.5`
 - **Workspace:** `off`
-- **Config:** `none`
+- **Config:** `fipsy.hcl`, `fipsy.hcl` sha256:`aceff3fef89fe835016627865e17b4e2f1cda253c67d471bba58bc09cdef71c7`
 - **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`
 
 Run it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
 
 ```sh
-GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown -- ./...
+GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown --date 2026-12-14 -- ./...
 ```
 

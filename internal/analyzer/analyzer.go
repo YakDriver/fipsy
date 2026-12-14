@@ -43,13 +43,23 @@ type Config struct {
 	// FailOn lists the classes of use that get a diagnostic. nil means
 	// policy.DefaultFailOn. Every use is in the result either way.
 	FailOn []string
+	// Waivers are the waiver blocks from fipsy.hcl and its waiver files.
+	Waivers []policy.WaiverBlock
+	// Date is the day expiry is checked against, YYYY-MM-DD. Empty expires
+	// nothing, so a caller sets it.
+	Date string
 }
 
 // Result is what the analyzer finds in a package, in source order.
 type Result struct {
 	Uses []policy.Use
-	// Waivers are problems with //fipsy:waive comments.
+	// Waivers are problems with //fipsy:waive comments, and uses that an
+	// expired waiver block matches.
 	Waivers []policy.WaiverFinding
+	// Matched names the waiver blocks that match a use in the package,
+	// expired or not, so a caller that sees every package can report the
+	// rest as stale.
+	Matched []string
 }
 
 // Doc describes the analyzer.
@@ -155,6 +165,8 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	}
 
 	waivers := applyWaivers(pass, files, uses, diags)
+	expired, matched := applyBlocks(pass, cfg, uses, diags)
+	waivers = append(waivers, expired...)
 	failOn := cfg.FailOn
 	if failOn == nil {
 		failOn = policy.DefaultFailOn
@@ -164,7 +176,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 			pass.Report(diags[i])
 		}
 	}
-	r := Result{Uses: uses}
+	r := Result{Uses: uses, Matched: matched}
 	for _, w := range waivers {
 		pass.Report(analysis.Diagnostic{Pos: w.pos, Category: w.Rule, Message: w.Message, URL: waiverDoc})
 		r.Waivers = append(r.Waivers, w.WaiverFinding)
@@ -235,6 +247,44 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 		}
 	}
 	return out
+}
+
+// applyBlocks waives, with cfg's waiver blocks, the uses that no comment
+// waived, and returns the names of the blocks that match a use. A comment is
+// closer to the code, so it wins. When several blocks match a use, the first
+// waives it. An expired block doesn't waive, and each use it matches is a
+// finding. diags holds each use's position.
+func applyBlocks(pass *analysis.Pass, cfg Config, uses []policy.Use, diags []analysis.Diagnostic) ([]waiverFinding, []string) {
+	var out []waiverFinding
+	var matched []string
+	for _, b := range cfg.Waivers {
+		for i := range uses {
+			u := &uses[i]
+			if !b.Matches(*u) {
+				continue
+			}
+			if !slices.Contains(matched, b.Name) {
+				matched = append(matched, b.Name)
+			}
+			if b.Expired(cfg.Date) {
+				p := pass.Fset.Position(diags[i].Pos)
+				out = append(out, waiverFinding{
+					Rule:    policy.RuleWaiverExpired,
+					Message: fmt.Sprintf("Waiver %q expired on %s, so it doesn't waive %s.", b.Name, b.Expires, u.Function),
+					Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
+					pos: diags[i].Pos,
+				})
+				continue
+			}
+			if u.Waived == nil {
+				u.Waived = &policy.Waived{
+					Name: b.Name, Category: b.Category, Reason: b.Reason, Owner: b.Owner, Expires: b.Expires,
+					File: b.File, Line: b.Line,
+				}
+			}
+		}
+	}
+	return out, matched
 }
 
 // parseWaiver parses comment text as //fipsy:waive <category> <reason>. ok

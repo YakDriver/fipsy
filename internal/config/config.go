@@ -74,21 +74,8 @@ type Policy struct {
 	IncludeTests bool
 }
 
-// Waiver records a decision about uses. Matching it to uses is later work;
-// Load only checks it.
-type Waiver struct {
-	Name     string
-	Package  string
-	Uses     []string
-	Category string
-	Reason   string
-	Owner    string
-	// Expires is a date, YYYY-MM-DD, or empty.
-	Expires string
-	// File and Line locate the waiver block.
-	File string
-	Line int
-}
+// Waiver records a decision about uses. The analyzer applies it.
+type Waiver = policy.WaiverBlock
 
 // Default returns the settings that apply without a config file.
 func Default() Config {

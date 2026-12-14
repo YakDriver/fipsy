@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -172,10 +173,10 @@ func TestScan_text(t *testing.T) {
 	t.Parallel()
 
 	var stdout, stderr bytes.Buffer
-	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
+	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--date", "2026-12-14", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded, want findings")
 	}
-	if want := thisFipsy().String() + "\nInputs: ./..., config none\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
+	if want := thisFipsy().String() + "\nInputs: ./..., config none, date 2026-12-14\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{
@@ -207,6 +208,7 @@ func TestScan_errors(t *testing.T) {
 		{name: "unknown GOFIPS140", args: []string{"scan", "-C", scanFixture, "--gofips140", "v9.9.9", "./plain"}, wantStderr: "GOFIPS140"},
 		{name: "no such package", args: []string{"scan", "-C", scanFixture, "./nope"}, wantStderr: "go list"},
 		{name: "pattern is not a flag", args: []string{"scan", "-C", scanFixture, "--", "-toolexec=x"}, wantStderr: "go list"},
+		{name: "bad date", args: []string{"scan", "-C", scanFixture, "--date", "2026-13-01", "./plain"}, wantStderr: `--date "2026-13-01" isn't a date`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -713,6 +715,39 @@ func TestScan_archFeature(t *testing.T) {
 	r, _, stderr = scanJSON(t, slices.Concat([]string{"-C", scanFixture, "--gofips140", "v1.26.0", "--goos", "linux", "--goarch", "s390x"}, []string{"./plain"})...)
 	if r.Target.ArchFeatureVar != "" || r.Target.ArchFeature != "" {
 		t.Errorf("s390x target = %+v, want no architecture feature\n%s", r.Target, stderr)
+	}
+}
+
+// TestScan_waiverBlocks checks waiver blocks across packages: one that
+// matches a use in any scanned package isn't stale, one that matches none
+// is, and a block's file is relative to the scanned directory even above it.
+func TestScan_waiverBlocks(t *testing.T) {
+	t.Parallel()
+
+	const block = "waiver %q {\n  uses     = [%q]\n  category = \"legacy\"\n  reason   = \"Old data.\"\n  owner    = \"@team\"\n}\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":     "module w\n\ngo 1.27.5\n",
+		"fipsy.hcl":  fmt.Sprintf(block, "md5", "crypto/md5.Sum") + "\n" + fmt.Sprintf(block, "des", "crypto/des.NewCipher"),
+		"cmd/a/a.go": "package main\n\nimport \"w/lib\"\n\nfunc main() { lib.F() }\n",
+		"lib/lib.go": "package lib\n\nimport \"crypto/md5\"\n\nfunc F() { md5.Sum(nil) }\n",
+		"cmd/b/b.go": "package main\n\nfunc main() {}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", filepath.Join(dir, "cmd"), "--gofips140", "v1.26.0", "--date", "2026-12-14"}, validatedTarget, []string{"./...", "w/lib"})...)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 for the stale block\n%s", code, stderr)
+	}
+	var waived []string
+	for _, u := range r.Uses {
+		if u.Waived != nil {
+			waived = append(waived, fmt.Sprintf("%s %s %s:%d", u.Function, u.Waived.Name, u.Waived.File, u.Waived.Line))
+		}
+	}
+	if want := []string{"crypto/md5.Sum md5 ../fipsy.hcl:1"}; !slices.Equal(waived, want) {
+		t.Errorf("waived = %q, want %q", waived, want)
+	}
+	if len(r.Waivers) != 1 || r.Waivers[0].Rule != policy.RuleWaiverUnused || r.Waivers[0].File != "../fipsy.hcl" || r.Waivers[0].Line != 8 ||
+		!strings.Contains(r.Waivers[0].Message, `"des"`) || strings.Contains(r.Waivers[0].Message, "Its package") {
+		t.Errorf("waiver findings = %+v, want des at ../fipsy.hcl:8 as unused", r.Waivers)
 	}
 }
 
@@ -1527,7 +1562,8 @@ func TestScan_report(t *testing.T) {
 
 			dir := configModule(t, tt.hcl)
 			tt.wantInputs.GOFLAGS = goFlagsPaths(dir, goflags)
-			r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			tt.wantInputs.Date = "2026-12-14"
+			r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140, "--date", "2026-12-14"}, validatedTarget)...)
 			if r.Schema != reportSchema {
 				t.Errorf("schema = %d, want %d\n%s", r.Schema, reportSchema, stderr)
 			}
@@ -1568,12 +1604,12 @@ func TestScan_reportText(t *testing.T) {
 	sum := sha256.Sum256([]byte(hcl))
 	dir := configModule(t, hcl)
 	var stdout, stderr bytes.Buffer
-	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget)
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--date", "2026-12-14", "--format", "text"}, validatedTarget)
 	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 1 {
 		t.Fatalf("exit code = %d, want 1\n%s", code, stderr.String())
 	}
 	for _, want := range []string{
-		"Inputs: ./..., config fipsy.hcl, fipsy.hcl sha256:" + hex.EncodeToString(sum[:]) + "\n",
+		"Inputs: ./..., config fipsy.hcl, fipsy.hcl sha256:" + hex.EncodeToString(sum[:]) + ", date 2026-12-14\n",
 		"Policy: fail on not-allowed, outside-module, unknown, module v1.26.0 required\n",
 		"Scope: 2 packages in cfg\n",
 		"  In: Source of 2 packages. ",

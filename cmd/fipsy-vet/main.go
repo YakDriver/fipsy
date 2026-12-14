@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/config"
@@ -177,6 +178,11 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		FailOn:       conf.Policy.FailOn,
 		IncludeTests: conf.Policy.IncludeTests,
 		Module:       conf.Policy.Module,
+		// A package at a time can't show that a block matches nothing, so
+		// only fipsy scan reports stale blocks. Expired ones are reported
+		// at each use they match.
+		Waivers: conf.Waivers,
+		Date:    time.Now().Format(time.DateOnly),
 	}
 	// The target's GOFIPS140, when it's set, names the module the build
 	// uses: none for off or latest. policy.module is a requirement on it, as

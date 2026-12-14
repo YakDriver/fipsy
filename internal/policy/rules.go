@@ -83,11 +83,48 @@ type Use struct {
 // Waived records the waiver that matched a use. A waived use keeps its
 // class (docs/design/initial.md, Waivers).
 type Waived struct {
+	// Name is a waiver block's name, and empty for a //fipsy:waive comment.
+	Name     string `json:"name,omitempty"`
 	Category string `json:"category"`
 	Reason   string `json:"reason"`
+	// Owner answers for a waiver block's decision. A comment has none.
+	Owner string `json:"owner,omitempty"`
+	// Expires is a waiver block's last day, YYYY-MM-DD, or empty.
+	Expires string `json:"expires,omitempty"`
 	// File and Line locate the waiver.
 	File string `json:"file"`
 	Line int    `json:"line"`
+}
+
+// WaiverBlock is a waiver block from fipsy.hcl or a waiver file. It
+// matches the uses in Package, of the functions in Uses, or both when it
+// has both.
+type WaiverBlock struct {
+	Name string
+	// Package is an import path, or empty for any package.
+	Package string
+	// Uses are full function names, such as "crypto/md5.New", or empty for
+	// any function.
+	Uses     []string
+	Category string
+	Reason   string
+	Owner    string
+	// Expires is the last day the waiver applies, YYYY-MM-DD, or empty.
+	Expires string
+	// File and Line locate the block.
+	File string
+	Line int
+}
+
+// Matches reports whether the block covers u.
+func (w WaiverBlock) Matches(u Use) bool {
+	return (w.Package == "" || w.Package == u.Package) && (len(w.Uses) == 0 || slices.Contains(w.Uses, u.Function))
+}
+
+// Expired reports whether the block no longer applies on date, YYYY-MM-DD.
+// An empty date expires nothing.
+func (w WaiverBlock) Expired(date string) bool {
+	return w.Expires != "" && date != "" && date > w.Expires
 }
 
 // WaiverCategories are the categories a waiver can give.
@@ -97,10 +134,12 @@ var WaiverCategories = []string{"non-security", "protocol", "legacy", "accepted-
 const (
 	RuleWaiverInvalid = "waiver-invalid"
 	RuleWaiverUnused  = "waiver-unused"
+	RuleWaiverExpired = "waiver-expired"
 )
 
-// WaiverFinding is a problem with an inline waiver: one that can't be read,
-// or one that matches no use. It always fails a scan.
+// WaiverFinding is a problem with a waiver: a comment that can't be read, a
+// comment or block that matches no use, or a block that has expired. It
+// always fails a scan.
 type WaiverFinding struct {
 	Rule    string `json:"rule"`
 	Message string `json:"message"`
