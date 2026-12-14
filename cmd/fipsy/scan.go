@@ -364,8 +364,15 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	reachDependencies(deps.uses, g.Reach(entryPoints(listing, pkgs, *includeTests, &g)), failOn)
+	res := g.Reach(entryPoints(listing, pkgs, *includeTests, &g))
+	impls := implementationUses(deps.impls, res)
+	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
+	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
+	reachDependencies(deps.uses, res, failOn)
 	for name := range deps.matched {
+		src.matched[name] = true
+	}
+	for name := range implMatched {
 		src.matched[name] = true
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
@@ -1015,33 +1022,43 @@ func packagesConfig(dir string, env goEnvOverrides, buildFlags []string, tests b
 	return cfg, flags, nil
 }
 
-// analyze loads the packages matching patterns with cfg, runs the analyzer
-// on them with acfg, and adds them to g. A package that doesn't load or
-// type-check is an error, because the analyzer would skip it and the report
-// would look clean.
-func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *reach.Graph) ([]*checker.Action, error) {
+// analyze loads the packages matching patterns with cfg, adds them to g,
+// and runs the analyzer on them with acfg, except those skip accepts. It
+// returns the analyzer's actions, the packages, and the owners of their
+// references, from g. A package that doesn't load or type-check is an
+// error, because the analyzer would skip it and the report would look clean.
+func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *reach.Graph, skip func(*packages.Package) bool) ([]*checker.Action, []*packages.Package, reach.Owners, error) {
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("loading packages: %w", err)
+		return nil, nil, nil, fmt.Errorf("loading packages: %w", err)
 	}
+	owners := reach.Owners{}
+	var checked []*packages.Package
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+			return nil, nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
 		}
-		g.Add(p)
+		o, err := g.Add(p)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("summarizing %s: %w", p.ID, err)
+		}
+		maps.Copy(owners, o)
+		if skip == nil || !skip(p) {
+			checked = append(checked, p)
+		}
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
-	a, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, pkgs, nil)
+	a, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, checked, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	for _, act := range a.Roots {
 		if act.Err != nil {
-			return nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
+			return nil, nil, nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
 		}
 	}
-	return a.Roots, nil
+	return a.Roots, pkgs, owners, nil
 }
 
 // sourceUses runs the analyzer, with acfg, on the packages matching
@@ -1051,7 +1068,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	if err != nil {
 		return sourceResult{}, err
 	}
-	roots, err := analyze(cfg, patterns, acfg, g)
+	roots, _, owners, err := analyze(cfg, patterns, acfg, g, nil)
 	if err != nil {
 		return sourceResult{}, err
 	}
@@ -1060,9 +1077,11 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	for _, act := range roots {
 		res := act.Result.(analyzer.Result)
 		for i := range res.Uses {
+			u := &res.Uses[i]
 			if m := act.Package.Module; m != nil {
-				res.Uses[i].Module = moduleID(m)
+				u.Module = moduleID(m)
 			}
+			u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
 		}
 		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
 		for _, name := range res.Matched {

@@ -2,6 +2,7 @@ package reach_test
 
 import (
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -11,8 +12,9 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// load summarizes the fixture module r, with test files.
-func load(t *testing.T) *reach.Graph {
+// load summarizes the fixture module r, with test files, and returns the
+// owners of its references.
+func load(t *testing.T) (*reach.Graph, reach.Owners) {
 	t.Helper()
 
 	cfg := &packages.Config{
@@ -25,19 +27,24 @@ func load(t *testing.T) *reach.Graph {
 		t.Fatal(err)
 	}
 	var g reach.Graph
+	owners := reach.Owners{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
 			t.Fatalf("loading %s: %v", p.ID, p.Errors[0])
 		}
-		g.Add(p)
+		o, err := g.Add(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps.Copy(owners, o)
 	}
-	return &g
+	return &g, owners
 }
 
 func TestReach(t *testing.T) {
 	t.Parallel()
 
-	g := load(t)
+	g, _ := load(t)
 	res := g.Reach([]string{"r.main", reach.InitID("r"), reach.InitID("r/lib")})
 	tests := []struct {
 		fn   string
@@ -61,6 +68,16 @@ func TestReach(t *testing.T) {
 		// A function literal is a node of its own.
 		{fn: "r/lib.inClosure", want: policy.ReachNo},
 		{fn: "r/lib.inCalledLit", want: policy.ReachYes},
+		// Assembly can call what it names.
+		{fn: "r/lib.fromAsm", want: policy.ReachYes},
+		// copy in an initializer runs.
+		{fn: "r/lib.fromCopy", want: policy.ReachYes},
+		// A store into another package's variable counts where it's made.
+		{fn: "r/lib.fromRoundTrip", want: policy.ReachYes},
+		// A variable's linkname.
+		{fn: "r/lib.fromVarLinkname", want: policy.ReachUnproven},
+		{fn: "r/lib.unreadRef", want: policy.ReachNo},
+		{fn: "r/lib.inUnreadRef", want: policy.ReachNo},
 		// A type argument is used like a value of its type.
 		{fn: "(r/lib.Generic).Method", want: policy.ReachYes},
 		// Reflection can call Made.Make and use its result.
@@ -87,20 +104,43 @@ func TestReach(t *testing.T) {
 func TestReach_testRoots(t *testing.T) {
 	t.Parallel()
 
-	g := load(t)
+	g, _ := load(t)
 	roots := g.TestRoots()
-	if !slices.Equal(roots, []string{"r/lib.TestCalled"}) {
-		t.Fatalf("TestRoots() = %q, want [r/lib.TestCalled]", roots)
+	if want := []string{"r/lib.TestCalled", "r/lib.ExampleUncalled"}; !slices.Equal(roots, want) {
+		t.Fatalf("TestRoots() = %q, want %q", roots, want)
 	}
 	if got := g.Reach(roots).State("r/lib.fromTest"); got != policy.ReachYes {
 		t.Errorf("State(fromTest) = %q, want %q", got, policy.ReachYes)
 	}
 }
 
+// TestReach_owners checks that a reference's owner is the node that holds
+// it: an unread variable's initializer is the variable's, not init's.
+func TestReach_owners(t *testing.T) {
+	t.Parallel()
+
+	g, owners := load(t)
+	got := map[string]bool{}
+	for _, o := range owners {
+		got[o] = true
+	}
+	for _, want := range []string{"r/lib.unreadRef", "r/lib.stored", "r/lib.init", "r.main"} {
+		if !got[want] {
+			t.Errorf("no reference owned by %s", want)
+		}
+	}
+	res := g.Reach([]string{"r.main", reach.InitID("r"), reach.InitID("r/lib")})
+	for pos, o := range owners {
+		if o == "r/lib.unreadRef" && res.State(o) != policy.ReachNo {
+			t.Errorf("reference at %+v: state %s, want unreachable", pos, res.State(o))
+		}
+	}
+}
+
 func TestReach_path(t *testing.T) {
 	t.Parallel()
 
-	g := load(t)
+	g, _ := load(t)
 	res := g.Reach([]string{"r.main"})
 	got := res.Path("(r/lib.inner).String")
 	want := []policy.Step{

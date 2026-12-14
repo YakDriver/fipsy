@@ -73,10 +73,12 @@ type Use struct {
 	// known.
 	Package string `json:"package"`
 	Module  string `json:"module,omitempty"`
-	// Caller is the function with the reference, by its full name, such as
-	// "(*example.com/p.T).M", or the package's path and ".init" for a
-	// reference in package initialization.
-	Caller   string   `json:"caller"`
+	// Caller is what holds the reference, as fipsy scan's reachability
+	// names it: a function by its full name, such as "(*example.com/p.T).M",
+	// a function literal ("example.com/p.func@f.go:12:9"), a package's
+	// initialization ("example.com/p.init"), or a package-level variable
+	// whose initializer or a store holds the reference.
+	Caller   string   `json:"caller,omitempty"`
 	File     string   `json:"file"`
 	Line     int      `json:"line"`
 	Column   int      `json:"column"`
@@ -668,9 +670,19 @@ func withForwards(r Rule, from string, fns ...string) Rule {
 // a use. The package's own references to cryptography are part of what that
 // use classifies, not uses of their own.
 func Implements(pkg string) bool {
-	return slices.ContainsFunc(rules, func(r Rule) bool {
-		return r.Class == ClassOutsideModule && r.fn == nil && len(r.forwards) == 0 && r.matches(pkg)
-	})
+	_, ok := ImplementationRule(pkg)
+	return ok
+}
+
+// ImplementationRule returns the rule that classifies every function of the
+// package at pkg as outside the module, if there is one.
+func ImplementationRule(pkg string) (Rule, bool) {
+	for _, r := range rules {
+		if r.Class == ClassOutsideModule && r.fn == nil && len(r.forwards) == 0 && r.matches(pkg) {
+			return r, true
+		}
+	}
+	return Rule{}, false
 }
 
 // RuleFor returns the rule for function fn of package pkg, both as in a Go

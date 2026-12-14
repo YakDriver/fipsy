@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/YakDriver/fipsy/internal/policy"
-	"github.com/YakDriver/fipsy/internal/reach"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ast/inspector"
 )
@@ -49,6 +48,10 @@ type Config struct {
 	// Date is the day expiry is checked against, YYYY-MM-DD. Empty expires
 	// nothing, so a caller sets it.
 	Date string
+	// IgnoreComments ignores //fipsy:waive comments, for a dependency: a
+	// waiver records the program owner's decision, and a dependency's
+	// author can't make it (docs/design/initial.md, Waivers).
+	IgnoreComments bool
 }
 
 // Result is what the analyzer finds in a package, in source order.
@@ -102,7 +105,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		p := pass.Fset.Position(pos)
 		uses = append(uses, policy.Use{
 			Rule: r.ID, Class: r.Class, Function: fn.FullName(), Argument: arg, Direction: direction,
-			Package: pass.Pkg.Path(), Caller: caller(pass, files, pos), File: p.Filename, Line: p.Line, Column: p.Column,
+			Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
 			Message: r.Reason, Source: r.Source, Evidence: []string{policy.EvidenceReferenced},
 		})
 		msg := fmt.Sprintf("%s (%s): %s", fn.FullName(), r.Class, r.Reason)
@@ -165,7 +168,10 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		}
 	}
 
-	waivers := applyWaivers(pass, files, uses, diags)
+	var waivers []waiverFinding
+	if !cfg.IgnoreComments {
+		waivers = applyWaivers(pass, files, uses, diags)
+	}
 	expired, matched := applyBlocks(pass, cfg, uses, diags)
 	waivers = append(waivers, expired...)
 	failOn := cfg.FailOn
@@ -319,43 +325,6 @@ func ownLine(pass *analysis.Pass, c *ast.Comment) bool {
 	}
 	start := tf.Offset(tf.LineStart(tf.PositionFor(c.Pos(), false).Line))
 	return strings.TrimSpace(string(src[start:tf.Offset(c.Pos())])) == ""
-}
-
-// caller names the function in files whose source has pos, as package reach
-// names it: the innermost function literal, or else the declared function,
-// or else the package's initialization.
-func caller(pass *analysis.Pass, files []*ast.File, pos token.Pos) string {
-	for _, f := range files {
-		if pos < f.FileStart || pos >= f.FileEnd {
-			continue
-		}
-		for _, d := range f.Decls {
-			if pos < d.Pos() || pos >= d.End() {
-				continue
-			}
-			var lit *ast.FuncLit
-			ast.Inspect(d, func(n ast.Node) bool {
-				if n == nil || pos < n.Pos() || pos >= n.End() {
-					return false
-				}
-				if l, ok := n.(*ast.FuncLit); ok {
-					lit = l
-				}
-				return true
-			})
-			if lit != nil {
-				return reach.LitID(pass.Fset, pass.Pkg.Path(), lit.Pos())
-			}
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Name.Name == "init" && fd.Recv == nil {
-				break
-			}
-			if fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func); ok {
-				return reach.FuncID(fn)
-			}
-		}
-	}
-	return reach.InitID(pass.Pkg.Path())
 }
 
 const hashNew = "(crypto.Hash).New"

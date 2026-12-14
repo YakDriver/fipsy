@@ -12,6 +12,8 @@ func main() {
 	lib.Lookup()
 	lib.Store()
 	lib.Run()
+	lib.Asm()
+	lib.SetTransport()
 	fmt.Println(lib.Outer{})
 	_, _ = json.Marshal([]lib.Ptr{{}})
 	lib.Wrap(lib.Generic{})

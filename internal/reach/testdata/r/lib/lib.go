@@ -1,6 +1,9 @@
 package lib
 
-import _ "unsafe" // for go:linkname
+import (
+	"net/http"
+	_ "unsafe" // for go:linkname
+)
 
 func Called() {}
 
@@ -78,3 +81,37 @@ func inClosure() {}
 func Run() { func() { inCalledLit() }() }
 
 func inCalledLit() {}
+
+// Asm is implemented in asm.s, which calls fromAsm.
+func Asm()
+
+func fromAsm() {}
+
+var src = []func(){fromCopy}
+
+var dst = make([]func(), 1)
+
+// The blank initializer copies src into dst, so it runs code.
+var _ = copy(dst, src)
+
+func fromCopy() {}
+
+type rt struct{}
+
+func (rt) RoundTrip(*http.Request) (*http.Response, error) { fromRoundTrip(); return nil, nil }
+
+func fromRoundTrip() {}
+
+// SetTransport stores into net/http's variable, which code fipsy has no
+// summary of reads.
+func SetTransport() { http.DefaultTransport = rt{} }
+
+//go:linkname entry
+var entry = func() { fromVarLinkname() }
+
+func fromVarLinkname() {}
+
+// unreadRef holds inUnreadRef, and nothing reads it.
+var unreadRef = inUnreadRef
+
+func inUnreadRef() {}

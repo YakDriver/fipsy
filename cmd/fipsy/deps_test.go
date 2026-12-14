@@ -233,3 +233,130 @@ func TestScan_dependencyText(t *testing.T) {
 		}
 	}
 }
+
+// TestScan_dependencyComment checks that a dependency's //fipsy:waive
+// comment doesn't waive its own use: only the program's owner can.
+func TestScan_dependencyComment(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"dep/dep.go": "package dep\n\nimport \"crypto/md5\"\n\ntype Sum struct{}\n\n" +
+			"func (Sum) String() string { md5.Sum(nil); return \"\" } //fipsy:waive non-security the dependency says so\n",
+		"main_test.go": "package main\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Waived != nil || len(r.Waivers) != 0 {
+		t.Errorf("exit code = %d, uses = %+v, waiver findings = %+v; want 1, one unwaived use, and none\n%s", code, r.Uses, r.Waivers, stderr)
+	}
+}
+
+// implModule is a module app that signs through crypto.Signer with a
+// replaced github.com/cloudflare/circl, so it names no circl function.
+// ed448 calls another circl package, so the module has two reachable
+// packages.
+func implModule(t *testing.T, hcl string) string {
+	t.Helper()
+
+	files := map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n\nreplace github.com/cloudflare/circl => ./circl\n",
+		"main.go": `package main
+
+import (
+	"crypto"
+
+	"github.com/cloudflare/circl/sign/ed448"
+)
+
+func main() {
+	var s crypto.Signer = ed448.PrivateKey{}
+	_, _ = s.Sign(nil, nil, crypto.Hash(0))
+}
+`,
+		"circl/go.mod": "module github.com/cloudflare/circl\n\ngo 1.27.5\n",
+		"circl/sign/ed448/ed448.go": `package ed448
+
+import (
+	"crypto"
+	"crypto/sha3"
+	"io"
+
+	"github.com/cloudflare/circl/sign/other"
+)
+
+type PrivateKey []byte
+
+func (PrivateKey) Public() crypto.PublicKey { return nil }
+
+func (k PrivateKey) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) { return sign(k), nil }
+
+func sign(k PrivateKey) []byte {
+	h := sha3.NewSHAKE256()
+	h.Write(k)
+	other.Sign()
+	return nil
+}
+`,
+		"circl/sign/other/other.go": "package other\n\nfunc Sign() {}\n",
+	}
+	if hcl != "" {
+		files["fipsy.hcl"] = hcl
+	}
+	return writeTree(t, files)
+}
+
+// TestScan_implementation checks that a package implementing cryptography
+// outside the module is one use, at the function a shortest path reaches,
+// even when the program calls it only through an interface.
+func TestScan_implementation(t *testing.T) {
+	t.Parallel()
+
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", implModule(t, ""), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	var got []string
+	for _, u := range r.Uses {
+		got = append(got, u.Rule+" "+u.Function+" "+u.Reach)
+	}
+	// One use for the module's rule, at the method nearest main, and none
+	// for ed448's own SHAKE call or for the other circl package.
+	want := []string{"circl (github.com/cloudflare/circl/sign/ed448.PrivateKey).Public reachable"}
+	if !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q", got, want)
+	}
+}
+
+// TestScan_implementationWaiver checks that a waiver block can waive an
+// implementation's use, and that one aimed at its internal references is
+// stale, because they aren't uses.
+func TestScan_implementationWaiver(t *testing.T) {
+	t.Parallel()
+
+	hcl := "waiver \"ed448\" {\n  package  = \"github.com/cloudflare/circl/sign/ed448\"\n  category = \"legacy\"\n  reason   = \"Reads old signatures.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"internal\" {\n  uses     = [\"crypto/sha3.NewSHAKE256\"]\n  category = \"legacy\"\n  reason   = \"Not a use.\"\n  owner    = \"@team\"\n}\n"
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", implModule(t, hcl), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 for the stale block\n%s", code, stderr)
+	}
+	if len(r.Uses) != 1 || r.Uses[0].Waived == nil || r.Uses[0].Waived.Name != "ed448" {
+		t.Errorf("uses = %+v, want one waived by ed448", r.Uses)
+	}
+	if len(r.Waivers) != 1 || r.Waivers[0].Rule != policy.RuleWaiverUnused || !strings.Contains(r.Waivers[0].Message, `"internal"`) {
+		t.Errorf("waiver findings = %+v, want internal unused", r.Waivers)
+	}
+}
+
+// TestImplementationUses checks that candidates collapse to one use per
+// module and rule, at the reachable function nearest an entry point.
+func TestImplementationUses(t *testing.T) {
+	t.Parallel()
+
+	dir := implModule(t, "")
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if len(r.Uses) != 1 {
+		t.Fatalf("uses = %+v, want 1\n%s", r.Uses, stderr)
+	}
+	if u := r.Uses[0]; u.Module != "github.com/cloudflare/circl@v1.6.0 => ./circl" || u.Path[len(u.Path)-1].Name != u.Function || u.File != "github.com/cloudflare/circl@v1.6.0/sign/ed448/ed448.go" {
+		t.Errorf("use = %+v", u)
+	}
+}

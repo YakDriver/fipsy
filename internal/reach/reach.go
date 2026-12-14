@@ -14,11 +14,17 @@ package reach
 import (
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/token"
 	"go/types"
+	"maps"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/YakDriver/fipsy/internal/policy"
 	"golang.org/x/tools/go/packages"
@@ -38,6 +44,7 @@ const (
 	EdgeUsesType = "uses type"
 	EdgeMethod   = "has method"
 	EdgeContains = "contains"
+	EdgeAssembly = "may call from assembly"
 	EdgeRoot     = "entry point"
 )
 
@@ -55,10 +62,11 @@ const (
 	usesType
 	method
 	contains
+	assembly
 	root
 )
 
-var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, root: EdgeRoot}
+var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly, root: EdgeRoot}
 
 // Graph holds summaries of packages. The zero value is empty and ready.
 type Graph struct {
@@ -66,31 +74,38 @@ type Graph struct {
 	names []string
 	kinds []string
 	out   [][]edge
-	// body marks the functions whose source was summarized.
+	// body marks the functions and variables whose source was summarized.
 	body []bool
 	// typed marks the type nodes whose methods and contents are recorded.
 	typed map[int]bool
-	// unproven are functions code fipsy can't follow can call.
+	// unproven are functions and variables code fipsy can't follow can
+	// use.
 	unproven []int
 	// tests are the test functions the go command's generated test main
 	// calls, in the _test.go files added.
 	tests []string
 }
 
-// node returns the node for name, a function, type, or variable by kind.
-// Functions are keyed by name alone, so callers can look them up.
+// node returns the node for name. Functions and package-level variables
+// share a package's namespace, so they're keyed by name alone, and callers
+// can look up either. Types are keyed apart: a type declared in a function
+// can have the name of a package-level function.
 func (g *Graph) node(name, kind string) int {
 	if g.ids == nil {
 		g.ids, g.typed = map[string]int{}, map[int]bool{}
 	}
 	key := name
-	if kind != KindFunction {
-		key = kind + " " + name
+	if kind == KindType {
+		key = "type " + name
 	}
 	if id, ok := g.ids[key]; ok {
+		// A linkname names a symbol before fipsy knows its kind.
+		if kind == KindVariable {
+			g.kinds[id] = kind
+		}
 		return id
 	}
-	id := int(len(g.names))
+	id := len(g.names)
 	g.ids[key] = id
 	g.names = append(g.names, name)
 	g.kinds = append(g.kinds, kind)
@@ -118,15 +133,35 @@ func InitID(path string) string {
 	return path + ".init"
 }
 
-// Add summarizes p, which needs syntax and type information. Adding a
-// package twice, such as a package and its test variant, merges the two.
-func (g *Graph) Add(p *packages.Package) {
+// Pos is a position in source, with //line adjustments, as a use reports it.
+type Pos struct {
+	File         string
+	Line, Column int
+}
+
+// Owners maps the position of each reference to a function in a package's
+// source to the node that holds the reference: a function, a function
+// literal, a package's initialization, or a package-level variable. That
+// node's state, from Result.State, is the reference's.
+type Owners map[Pos]string
+
+// Add summarizes p, which needs syntax, type information, and its files.
+// Adding a package twice, such as a package and its test variant, merges the
+// two. It returns the owners of the package's references to functions.
+func (g *Graph) Add(p *packages.Package) (Owners, error) {
 	init := g.node(InitID(p.PkgPath), KindFunction)
 	g.body[init] = true
-	w := summarizer{g: g, info: p.TypesInfo, fset: p.Fset, pkg: p.PkgPath}
+	w := summarizer{g: g, info: p.TypesInfo, fset: p.Fset, pkg: p.PkgPath, owners: Owners{}}
+	asm, err := asmSymbols(p)
+	if err != nil {
+		return nil, err
+	}
 	for _, f := range p.Syntax {
 		g.directives(p, f)
 		test := strings.HasSuffix(p.Fset.File(f.FileStart).Name(), "_test.go")
+		if test {
+			g.tests = append(g.tests, testRoots(p, f)...)
+		}
 		for _, d := range f.Decls {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
@@ -137,14 +172,17 @@ func (g *Graph) Add(p *packages.Package) {
 						continue
 					}
 					from = g.node(FuncID(fn), KindFunction)
-					if test && d.Recv == nil && isTestFunc(d.Name.Name) {
-						g.tests = append(g.tests, FuncID(fn))
-					}
 				}
 				g.body[from] = true
-				if d.Body != nil {
-					w.walk(from, d.Body)
+				if d.Body == nil {
+					// Implemented in assembly, which can call any
+					// function it names.
+					for _, sym := range asm {
+						g.link(from, g.node(sym, KindFunction), assembly)
+					}
+					continue
 				}
+				w.walk(from, d.Body)
 			case *ast.GenDecl:
 				for _, s := range d.Specs {
 					if v, ok := s.(*ast.ValueSpec); ok {
@@ -154,6 +192,79 @@ func (g *Graph) Add(p *packages.Package) {
 			}
 		}
 	}
+	return w.owners, nil
+}
+
+// asmSym matches a Go symbol an assembly file refers to, such as
+// ·checksum(SB) or example.com∕p·F(SB): a package path with ∕ for /,
+// then ·, then a name.
+var asmSym = regexp.MustCompile(`([\p{L}\p{N}_.\-∕]*)·([\p{L}\p{N}_]+)(?:<[^>]*>)?\(SB\)`)
+
+// asmSymbols returns the functions and variables that p's assembly files
+// name, as FuncIDs. A symbol with no package path is p's.
+func asmSymbols(p *packages.Package) ([]string, error) {
+	seen := map[string]bool{}
+	for _, name := range p.OtherFiles {
+		if !strings.HasSuffix(name, ".s") {
+			continue
+		}
+		src, err := os.ReadFile(name) //nolint:gosec // G304: a file of a loaded package, from go list.
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range asmSym.FindAllStringSubmatch(string(src), -1) {
+			pkg := strings.ReplaceAll(m[1], "∕", "/")
+			if pkg == "" {
+				pkg = p.PkgPath
+			}
+			seen[pkg+"."+m[2]] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// testRoots returns the functions in f, a _test.go file, that the go
+// command's generated test main registers (cmd/go/internal/load/test.go):
+// TestMain, and Test, Benchmark, and Fuzz functions whose name continues
+// with anything but a lowercase letter, and examples with output.
+func testRoots(p *packages.Package, f *ast.File) []string {
+	runnable := map[string]bool{}
+	for _, ex := range doc.Examples(f) {
+		if ex.Output != "" || ex.EmptyOutput {
+			runnable["Example"+ex.Name] = true
+		}
+	}
+	var out []string
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil {
+			continue
+		}
+		name := fd.Name.Name
+		if name != "TestMain" && !runnable[name] && !slices.ContainsFunc([]string{"Test", "Benchmark", "Fuzz"}, func(prefix string) bool {
+			return isTestName(name, prefix)
+		}) {
+			continue
+		}
+		if fn, ok := p.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+			out = append(out, FuncID(fn))
+		}
+	}
+	return out
+}
+
+// isTestName reports whether name is prefix followed by nothing or by a
+// rune that isn't a lowercase letter, as go test requires.
+func isTestName(name, prefix string) bool {
+	rest, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return !unicode.IsLower(r)
 }
 
 // LitID names the function literal at pos in the package at path, by its
@@ -166,10 +277,19 @@ func LitID(fset *token.FileSet, path string, pos token.Pos) string {
 
 // summarizer records one package's summaries in a graph.
 type summarizer struct {
-	g    *Graph
-	info *types.Info
-	fset *token.FileSet
-	pkg  string
+	g      *Graph
+	info   *types.Info
+	fset   *token.FileSet
+	pkg    string
+	owners Owners
+}
+
+// varNode returns the node of v, a package-level variable of the package
+// being summarized, whose initializer and stores this summary records.
+func (w summarizer) varNode(v *types.Var) int {
+	id := w.g.node(varID(v), KindVariable)
+	w.g.body[id] = true
+	return id
 }
 
 // valueSpec records what a package-level variable's initializer refers to.
@@ -189,7 +309,7 @@ func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 					continue
 				}
 				if obj, ok := w.info.Defs[name].(*types.Var); ok {
-					vars = append(vars, w.g.node(varID(obj), KindVariable))
+					vars = append(vars, w.varNode(obj))
 				}
 			}
 			if len(vars) == 0 {
@@ -204,8 +324,14 @@ func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 	}
 }
 
+// pureBuiltins are the builtins that change no state, so a call to one
+// doesn't make an initializer run code. copy, append, clear, and delete can
+// write into storage that other code reads.
+var pureBuiltins = []string{"len", "cap", "make", "new", "complex", "real", "imag", "min", "max"}
+
 // hasCall reports whether e calls a function, other than a conversion or a
-// builtin. A function literal's body runs only when something calls it.
+// builtin in pureBuiltins. A function literal's body runs only when
+// something calls it.
 func (w summarizer) hasCall(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -213,7 +339,11 @@ func (w summarizer) hasCall(e ast.Expr) bool {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			if tv, ok := w.info.Types[n.Fun]; ok && (tv.IsType() || tv.IsBuiltin()) {
+			tv, ok := w.info.Types[n.Fun]
+			if ok && tv.IsType() {
+				return true
+			}
+			if id, isIdent := ast.Unparen(n.Fun).(*ast.Ident); ok && tv.IsBuiltin() && isIdent && slices.Contains(pureBuiltins, id.Name) {
 				return true
 			}
 			found = true
@@ -223,13 +353,16 @@ func (w summarizer) hasCall(e ast.Expr) bool {
 	return found
 }
 
-// storedVar returns the package-level variable that an assignment to lhs
-// stores into, as in v = x, v[k] = x, or v.f = x, or nil.
+// storedVar returns the package-level variable of the package being
+// summarized that an assignment to lhs stores into, as in v = x, v[k] = x,
+// or v.f = x, or nil. Another package's variable, such as
+// http.DefaultTransport, may be read by code fipsy has no summary of, so a
+// store into it doesn't count.
 func (w summarizer) storedVar(lhs ast.Expr) (*ast.Ident, *types.Var) {
 	for {
 		switch e := ast.Unparen(lhs).(type) {
 		case *ast.Ident:
-			if v, ok := w.info.Uses[e].(*types.Var); ok && isPackageVar(v) {
+			if v, ok := w.info.Uses[e].(*types.Var); ok && isPackageVar(v) && v.Pkg().Path() == w.pkg {
 				return e, v
 			}
 			return nil, nil
@@ -253,14 +386,6 @@ func varID(v *types.Var) string {
 // isPackageVar reports whether v is a package-level variable.
 func isPackageVar(v *types.Var) bool {
 	return v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
-}
-
-// isTestFunc reports whether a function in a _test.go file is one the
-// generated test main can call (go help testfunc).
-func isTestFunc(name string) bool {
-	return name == "TestMain" || slices.ContainsFunc([]string{"Test", "Benchmark", "Fuzz", "Example"}, func(prefix string) bool {
-		return strings.HasPrefix(name, prefix)
-	})
 }
 
 // TestRoots returns the test functions in the _test.go files added, which a
@@ -323,16 +448,20 @@ func (w summarizer) walk(from int, n ast.Node) {
 				// The variable is written, not read, but an index in lhs
 				// is evaluated here.
 				w.walkExcept(from, lhs, id)
-				w.walk(g.node(varID(v), KindVariable), n.Rhs[i])
+				w.walk(w.varNode(v), n.Rhs[i])
 			}
 			return false
 		case *ast.Ident:
-			if fn, ok := info.Uses[n].(*types.Func); ok && fn.Pkg() != nil && !isAbstract(fn) {
-				kind := refers
-				if called[n] {
-					kind = calls
+			if fn, ok := info.Uses[n].(*types.Func); ok && fn.Pkg() != nil {
+				p := w.fset.Position(n.Pos())
+				w.owners[Pos{p.Filename, p.Line, p.Column}] = g.names[from]
+				if !isAbstract(fn) {
+					kind := refers
+					if called[n] {
+						kind = calls
+					}
+					g.link(from, g.node(FuncID(fn), KindFunction), kind)
 				}
-				g.link(from, g.node(FuncID(fn), KindFunction), kind)
 			}
 			if v, ok := info.Uses[n].(*types.Var); ok && isPackageVar(v) {
 				g.link(from, g.node(varID(v), KindVariable), refers)
@@ -475,10 +604,10 @@ func (g *Graph) typeNode(n *types.Named) int {
 	return id
 }
 
-// directives records the functions in f that code fipsy can't follow can
-// call: a //go:linkname target, in either direction, and a cgo //export.
-// A linkname that pulls another package's function into a body-less
-// declaration also refers to that function.
+// directives records the functions and variables in f that code fipsy
+// can't follow can use: a //go:linkname target, in either direction, and a
+// cgo //export. A linkname that pulls another package's symbol into a
+// declaration also refers to that symbol.
 func (g *Graph) directives(p *packages.Package, f *ast.File) {
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
@@ -494,10 +623,14 @@ func (g *Graph) directives(p *packages.Package, f *ast.File) {
 			if len(fields) == 0 {
 				continue
 			}
-			local := g.node(p.PkgPath+"."+fields[0], KindFunction)
+			kind := KindFunction
+			if _, ok := p.Types.Scope().Lookup(fields[0]).(*types.Var); ok {
+				kind = KindVariable
+			}
+			local := g.node(p.PkgPath+"."+fields[0], kind)
 			g.unproven = append(g.unproven, local)
 			if len(fields) > 1 {
-				remote := g.node(linknameID(fields[1]), KindFunction)
+				remote := g.node(linknameID(fields[1]), kind)
 				g.unproven = append(g.unproven, remote)
 				g.link(local, remote, refers)
 			}
@@ -529,6 +662,7 @@ type Result struct {
 	state  []uint8
 	parent []int
 	via    []edgeKind
+	depth  []int
 }
 
 const (
@@ -543,7 +677,7 @@ const (
 // reach, unless the roots reach them already.
 func (g *Graph) Reach(roots []string) Result {
 	n := len(g.names)
-	r := Result{g: g, state: make([]uint8, n), parent: make([]int, n), via: make([]edgeKind, n)}
+	r := Result{g: g, state: make([]uint8, n), parent: make([]int, n), via: make([]edgeKind, n), depth: make([]int, n)}
 	var queue []int
 	start := func(ids []int, state uint8) {
 		for _, id := range ids {
@@ -557,7 +691,7 @@ func (g *Graph) Reach(roots []string) Result {
 			queue = queue[1:]
 			for _, e := range g.out[id] {
 				if r.state[e.to] == stateNone {
-					r.state[e.to], r.parent[e.to], r.via[e.to] = state, id, e.kind
+					r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = state, id, e.kind, r.depth[id]+1
 					queue = append(queue, e.to)
 				}
 			}
@@ -574,10 +708,11 @@ func (g *Graph) Reach(roots []string) Result {
 	return r
 }
 
-// State returns whether the entry points reach fn, a FuncID or InitID:
-// policy.ReachYes, ReachNo, or ReachUnproven. A function reached only from
-// one that code fipsy can't follow calls is unproven, and so is one whose
-// source wasn't summarized, since fipsy can't tell what calls it.
+// State returns whether the entry points reach fn, a function's or
+// variable's name as Owners gives it: policy.ReachYes, ReachNo, or
+// ReachUnproven. A function reached only from one that code fipsy can't
+// follow calls is unproven, and so is one whose source wasn't summarized,
+// since fipsy can't tell what calls it.
 func (r Result) State(fn string) string {
 	id, ok := r.g.ids[fn]
 	switch {
@@ -589,6 +724,16 @@ func (r Result) State(fn string) string {
 		return policy.ReachUnproven
 	}
 	return policy.ReachYes
+}
+
+// Depth returns the length of a shortest path to fn, or -1 if nothing
+// reaches it.
+func (r Result) Depth(fn string) int {
+	id, ok := r.g.ids[fn]
+	if !ok || r.state[id] == stateNone {
+		return -1
+	}
+	return r.depth[id]
 }
 
 // Path returns a shortest path to fn from an entry point, or from a
