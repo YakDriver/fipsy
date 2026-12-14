@@ -192,13 +192,13 @@ func TestScanReport_command(t *testing.T) {
 
 	r := scanReport{
 		Inputs: scanInputs{Patterns: []string{"./...", "-weird"}, FailOn: []string{}, GOFLAGS: []string{"-modfile=alt file.mod", "-mod=mod"}},
-		Target: policy.Settings{GOOS: "linux", GOARCH: "amd64", CGOEnabled: "0"},
+		Target: policy.Settings{GOOS: "linux", GOARCH: "amd64", CGOEnabled: "0", ArchFeatureVar: "GOAMD64", ArchFeature: "v3"},
 	}
 	got, err := r.command()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS=''\''-modfile=alt file.mod'\'' -mod=mod' fipsy scan --format markdown --gofips140 off --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on '' -- ./... -weird`
+	want := `GOAMD64=v3 CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS=''\''-modfile=alt file.mod'\'' -mod=mod' fipsy scan --format markdown --gofips140 off --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on '' -- ./... -weird`
 	if got != want {
 		t.Errorf("command =\n%s\nwant\n%s", got, want)
 	}

@@ -693,6 +693,21 @@ func TestScan_registerHash(t *testing.T) {
 	}
 }
 
+// TestScan_archFeature checks that the target records the architecture
+// feature level, which selects files by tags such as amd64.v3.
+func TestScan_archFeature(t *testing.T) {
+	t.Parallel()
+
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", scanFixture, "--gofips140", "v1.26.0"}, validatedTarget, []string{"./plain"})...)
+	if r.Target.ArchFeatureVar != "GOAMD64" || r.Target.ArchFeature == "" {
+		t.Errorf("target = %+v, want GOAMD64 and its level\n%s", r.Target, stderr)
+	}
+	r, _, stderr = scanJSON(t, slices.Concat([]string{"-C", scanFixture, "--gofips140", "v1.26.0", "--goos", "linux", "--goarch", "s390x"}, []string{"./plain"})...)
+	if r.Target.ArchFeatureVar != "" || r.Target.ArchFeature != "" {
+		t.Errorf("s390x target = %+v, want no architecture feature\n%s", r.Target, stderr)
+	}
+}
+
 // TestScan_uses checks the uses scan reports in the fixture's source, with
 // and without test files.
 func TestScan_uses(t *testing.T) {

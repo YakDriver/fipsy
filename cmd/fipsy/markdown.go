@@ -153,6 +153,9 @@ func mdTarget(b *strings.Builder, s policy.Settings) {
 	b.WriteString("### Target build\n\n")
 	fmt.Fprintf(b, "- **Go:** %s\n", mdCode(s.GoVersion))
 	fmt.Fprintf(b, "- **Platform:** %s\n", mdCode(s.GOOS+"/"+s.GOARCH))
+	if s.ArchFeatureVar != "" {
+		fmt.Fprintf(b, "- **%s:** %s\n", md(s.ArchFeatureVar), mdCode(orUnset(s.ArchFeature)))
+	}
 	fmt.Fprintf(b, "- **GOFIPS140:** %s\n", mdCode(orUnset(s.GOFIPS140)))
 	fmt.Fprintf(b, "- **CGO_ENABLED:** %s\n", mdCode(orUnset(s.CGOEnabled)))
 	if s.Tags != "" {
@@ -449,7 +452,7 @@ func (r scanReport) markdown(w io.Writer) error {
 		tests = "included"
 	}
 	fmt.Fprintf(&b, "- **Policy:** fail on %s; test files %s; required module %s\n", md(failOn), tests, mdCode(cmp.Or(in.Module, "none")))
-	b.WriteString("\nIn the scanned module's root, with the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
+	b.WriteString("\nRun it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
 	command, err := r.command()
 	if err != nil {
 		return err
@@ -470,19 +473,23 @@ func (r scanReport) command() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("GOFLAGS: %w", err)
 	}
-	args := []string{
-		"CGO_ENABLED=" + shellQuote(t.CGOEnabled),
-		"GOEXPERIMENT=" + shellQuote(t.GOEXPERIMENT),
-		"GOFLAGS=" + shellQuote(goflags),
+	var args []string
+	if t.ArchFeatureVar != "" {
+		args = append(args, t.ArchFeatureVar+"="+shellQuote(t.ArchFeature))
+	}
+	args = append(args,
+		"CGO_ENABLED="+shellQuote(t.CGOEnabled),
+		"GOEXPERIMENT="+shellQuote(t.GOEXPERIMENT),
+		"GOFLAGS="+shellQuote(goflags),
 		"fipsy", "scan", "--format", "markdown",
 		// go env reports an unset GOFIPS140 as empty, which means off.
 		"--gofips140", shellQuote(cmp.Or(t.GOFIPS140, "off")),
 		"--goos", shellQuote(t.GOOS), "--goarch", shellQuote(t.GOARCH),
 		"--tags", shellQuote(t.Tags),
-		"--include-tests=" + strconv.FormatBool(in.IncludeTests),
+		"--include-tests="+strconv.FormatBool(in.IncludeTests),
 		"--fail-on", shellQuote(strings.Join(in.FailOn, ",")),
 		"--",
-	}
+	)
 	for _, p := range in.Patterns {
 		args = append(args, shellQuote(p))
 	}

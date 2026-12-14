@@ -176,6 +176,9 @@ func (r binaryReport) text(w io.Writer) error {
 	if s.GOEXPERIMENT != "" {
 		fmt.Fprintf(&b, ", GOEXPERIMENT=%s", s.GOEXPERIMENT)
 	}
+	if s.ArchFeatureVar != "" {
+		fmt.Fprintf(&b, ", %s=%s", s.ArchFeatureVar, s.ArchFeature)
+	}
 	fmt.Fprintf(&b, "\n  GOFIPS140=%s, DefaultGODEBUG=%s\n", orUnset(s.GOFIPS140), orUnset(s.DefaultGODEBUG))
 	if m := r.Module; m != nil {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",

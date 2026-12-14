@@ -382,6 +382,9 @@ func (r scanReport) text(w io.Writer) error {
 	if t.GOEXPERIMENT != "" {
 		fmt.Fprintf(&b, ", GOEXPERIMENT=%s", t.GOEXPERIMENT)
 	}
+	if t.ArchFeatureVar != "" {
+		fmt.Fprintf(&b, ", %s=%s", t.ArchFeatureVar, t.ArchFeature)
+	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "Policy: fail on %s", cmp.Or(strings.Join(in.FailOn, ", "), "no class of use"))
 	if in.Module != "" {
@@ -570,7 +573,8 @@ func goCommand(dir string, env goEnvOverrides, args ...string) ([]byte, error) {
 // It also returns the file whose godebug lines apply: go.work in workspace
 // mode, else the main module's go.mod, else "".
 func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile string, err error) {
-	out, err := goCommand(dir, env, "env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK", "GOMOD", "GOFLAGS")
+	vars := slices.Concat([]string{"env", "-json", "GOVERSION", "GOROOT", "GOFIPS140", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK", "GOMOD", "GOFLAGS"}, policy.ArchFeatureVars())
+	out, err := goCommand(dir, env, vars...)
 	if err != nil {
 		return s, "", err
 	}
@@ -609,7 +613,7 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 	if err != nil {
 		return s, "", err
 	}
-	return policy.Settings{
+	s = policy.Settings{
 		GoVersion:    e["GOVERSION"],
 		GOFIPS140:    snapshot,
 		GOEXPERIMENT: e["GOEXPERIMENT"],
@@ -617,7 +621,11 @@ func scanTarget(dir string, env goEnvOverrides) (s policy.Settings, goDebugFile 
 		Tags:         tags,
 		GOOS:         e["GOOS"],
 		GOARCH:       e["GOARCH"],
-	}, goDebugFile, nil
+	}
+	if v := policy.ArchFeatureVar(s.GOARCH); v != "" {
+		s.ArchFeatureVar, s.ArchFeature = v, e[v]
+	}
+	return s, goDebugFile, nil
 }
 
 // goFlagsTags returns the build tags that a -tags flag in GOFLAGS sets. The

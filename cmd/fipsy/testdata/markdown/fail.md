@@ -23,6 +23,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 - **Go:** `go1.27.5`
 - **Platform:** `linux/amd64`
+- **GOAMD64:** `v1`
 - **GOFIPS140:** `v1.26.0-cd900eea`
 - **CGO_ENABLED:** `0`
 
@@ -253,9 +254,9 @@ Notes:
 - **Config:** `none`
 - **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`
 
-In the scanned module's root, with the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
+Run it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
 
 ```sh
-CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown -- ./...
+GOAMD64=v1 CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown -- ./...
 ```
 
