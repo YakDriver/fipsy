@@ -120,3 +120,11 @@ type APIBox[T interface{ apiBoxed | int }] struct{ v T }
 type apiBoxed struct{}
 
 func (apiBoxed) Boxed() {}
+
+// A generic alias's constraint.
+
+type APIGenericAlias[T interface{ Next() apiAliasConstrained }] = struct{ Value T }
+
+type apiAliasConstrained struct{}
+
+func (apiAliasConstrained) AliasConstrained() {}

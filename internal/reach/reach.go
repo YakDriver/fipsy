@@ -748,6 +748,10 @@ func (g *Graph) Exported(p *packages.Package) []string {
 			// const Public dep.T = 0 lets an importer call Public.M().
 			use(obj.Type())
 		case *types.TypeName:
+			// A generic alias's type parameters don't survive Unalias.
+			if a, ok := obj.Type().(*types.Alias); ok {
+				constraints(a.TypeParams())
+			}
 			use(obj.Type())
 		}
 	}
@@ -949,6 +953,9 @@ func (g *Graph) named(t types.Type, seen map[types.Type]bool, f func(*types.Name
 		for term := range t.Terms() {
 			g.named(term.Type(), seen, f)
 		}
+	case *types.TypeParam:
+		// What a value of type T can give is what its constraint names.
+		g.named(t.Constraint(), seen, f)
 	}
 }
 
