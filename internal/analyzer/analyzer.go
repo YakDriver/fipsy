@@ -48,6 +48,10 @@ type Config struct {
 	// Date is the day expiry is checked against, YYYY-MM-DD. Empty expires
 	// nothing, so a caller sets it.
 	Date string
+	// IgnoreComments ignores //fipsy:waive comments, for a dependency: a
+	// waiver records the program owner's decision, and a dependency's
+	// author can't make it (docs/design/initial.md, Waivers).
+	IgnoreComments bool
 }
 
 // Result is what the analyzer finds in a package, in source order.
@@ -86,6 +90,11 @@ func New(cfg Config) *analysis.Analyzer {
 func Run(pass *analysis.Pass, cfg Config) Result {
 	var uses []policy.Use
 	var diags []analysis.Diagnostic
+	// The file's own name: a //line directive can name any file, so the
+	// adjusted name could pass a program file off as a test.
+	files := slices.DeleteFunc(slices.Clone(pass.Files), func(f *ast.File) bool {
+		return !cfg.IncludeTests && strings.HasSuffix(pass.Fset.File(f.FileStart).Name(), "_test.go")
+	})
 	add := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule) {
 		r, ok := r.ForModule(cfg.Module)
 		if !ok {
@@ -112,11 +121,6 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		diags = append(diags, analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: url})
 	}
 
-	// The file's own name: a //line directive can name any file, so the
-	// adjusted name could pass a program file off as a test.
-	files := slices.DeleteFunc(slices.Clone(pass.Files), func(f *ast.File) bool {
-		return !cfg.IncludeTests && strings.HasSuffix(pass.Fset.File(f.FileStart).Name(), "_test.go")
-	})
 	in := inspector.New(files)
 	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
 	for c := range in.Root().Preorder((*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
@@ -164,7 +168,10 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		}
 	}
 
-	waivers := applyWaivers(pass, files, uses, diags)
+	var waivers []waiverFinding
+	if !cfg.IgnoreComments {
+		waivers = applyWaivers(pass, files, uses, diags)
+	}
 	expired, matched := applyBlocks(pass, cfg, uses, diags)
 	waivers = append(waivers, expired...)
 	failOn := cfg.FailOn

@@ -21,6 +21,7 @@ import (
 	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/config"
 	"github.com/YakDriver/fipsy/internal/policy"
+	"github.com/YakDriver/fipsy/internal/reach"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
@@ -43,9 +44,11 @@ type scanReport struct {
 	// order. A reference that two rules flag, such as a PBKDF2 key with too
 	// few iterations and too short a length, is two entries.
 	Summary []classCount `json:"summary"`
-	// Uses are references in the scanned packages' source to cryptography,
-	// sorted by position. A waived use keeps its class and doesn't fail the
-	// scan.
+	// Uses are references in the source of the scanned packages and their
+	// dependencies to cryptography, sorted by position, the scanned
+	// packages' first. A waived use keeps its class and doesn't fail the
+	// scan, and neither does a dependency's use that no entry point
+	// reaches.
 	Uses []policy.Use `json:"uses"`
 	// Waivers are problems with //fipsy:waive comments, which always fail
 	// the scan.
@@ -53,12 +56,13 @@ type scanReport struct {
 	Notes   []string               `json:"notes"`
 }
 
-// classCount is how many uses have a class, and how many of those are
-// waived.
+// classCount is how many uses have a class, how many of those are waived,
+// and how many are a dependency's uses that no entry point reaches.
 type classCount struct {
-	Class  string `json:"class"`
-	Uses   int    `json:"uses"`
-	Waived int    `json:"waived"`
+	Class       string `json:"class"`
+	Uses        int    `json:"uses"`
+	Waived      int    `json:"waived"`
+	Unreachable int    `json:"unreachable"`
 }
 
 // summarize counts uses by class. Every class is listed, so a zero is
@@ -72,6 +76,9 @@ func summarize(uses []policy.Use) []classCount {
 				out[i].Uses++
 				if u.Waived != nil {
 					out[i].Waived++
+				}
+				if u.Reach == policy.ReachNo {
+					out[i].Unreachable++
 				}
 			}
 		}
@@ -109,10 +116,16 @@ type scanInputs struct {
 type scanScope struct {
 	In  []scopeItem `json:"in"`
 	Out []scopeItem `json:"out"`
-	// Packages are the packages whose source was scanned for uses, and
-	// Modules the modules that provide them, as path or path@version.
+	// Packages are the packages matching the patterns, whose source was
+	// scanned for uses, and Modules the modules that provide them, as path
+	// or path@version.
 	Packages []string `json:"packages"`
 	Modules  []string `json:"modules"`
+	// Dependencies are the other non-standard packages in the build, whose
+	// source was scanned for uses too, and DependencyModules the modules
+	// that provide them.
+	Dependencies      []string `json:"dependencies"`
+	DependencyModules []string `json:"dependency_modules"`
 }
 
 // scanPackage is one main package's declared settings and findings.
@@ -146,20 +159,27 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// scanScopeFor returns what a scan of pkgs, with mains among them, covers
-// and doesn't.
-func scanScopeFor(pkgs, mods []string, mains int, includeTests bool) scanScope {
+// scanScopeFor returns what a scan of pkgs, with mains among them, and of
+// their dependencies, deps, covers and doesn't. mods and depMods are the
+// modules that provide them.
+func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests bool) scanScope {
+	entry := "main and the initialization of every package a main package links"
+	if includeTests {
+		entry += ", and each test binary's test functions and the packages it links"
+	}
 	s := scanScope{
 		In: []scopeItem{
-			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed."},
+			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it."},
+			{Item: "Source of " + count(len(deps), "dependency package"), Reason: "The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: " + entry + ". A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts."},
 			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
 		},
 		Out: []scopeItem{
-			{Item: "Dependencies' source", Reason: "Only references in the scanned packages are uses. A dependency's own uses of cryptography aren't checked."},
-			{Item: "Whether a use runs", Reason: "A reference in source doesn't mean the program reaches or calls it."},
+			{Item: "Whether a use runs", Reason: "Reachable means a path exists in the source, not that the program takes it. The path can depend on input, configuration, or a branch on fips140.Enabled()."},
 		},
-		Packages: pkgs,
-		Modules:  mods,
+		Packages:          pkgs,
+		Modules:           mods,
+		Dependencies:      deps,
+		DependencyModules: depMods,
 	}
 	if includeTests {
 		s.In = append(s.In, scopeItem{Item: "Test files", Reason: "include_tests or --include-tests is set, so their uses are reported."})
@@ -254,7 +274,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if tagsSet {
 		target.Tags = strings.Join(tags, ",")
 	}
-	pkgs, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
+	pkgs, listing, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
 	if err != nil {
 		return err
 	}
@@ -335,14 +355,29 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
 	cfg.Waivers, cfg.Date = conf.Waivers, date
-	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg)
+	var g reach.Graph
+	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g)
 	if err != nil {
 		return err
 	}
+	deps, err := dependencyUses(*dir, env, dependencyPaths(listing, src.packages), buildFlags, cfg, &g)
+	if err != nil {
+		return err
+	}
+	res := g.Reach(entryPoints(listing, pkgs, *includeTests, &g))
+	impls := implementationUses(deps.impls, res, conf.Waivers)
+	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
+	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
+	reachDependencies(deps.uses, res, failOn)
+	for name := range deps.matched {
+		src.matched[name] = true
+	}
+	for name := range implMatched {
+		src.matched[name] = true
+	}
 	r.Uses, r.Waivers = src.uses, src.waivers
-	r.Summary = summarize(r.Uses)
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
-	r.Scope = scanScopeFor(src.packages, src.modules, len(pkgs), *includeTests)
+	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), *includeTests)
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
@@ -359,9 +394,20 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	for i := range r.Waivers {
 		r.Waivers[i].File = relPath(root, r.Waivers[i].File)
 	}
+	// A dependency's file is already relative to its module, and its
+	// waivers come from blocks beside fipsy.hcl.
+	for _, u := range deps.uses {
+		if w := u.Waived; w != nil {
+			w.File = rootPath(root, w.File)
+		}
+		r.Uses = append(r.Uses, u)
+	}
+	slices.SortFunc(r.Uses, compareUses)
+	r.Waivers = append(r.Waivers, deps.waivers...)
+	r.Summary = summarize(r.Uses)
 	// Sorted once every path is relative, so the order doesn't depend on
 	// where the tree is.
-	r.Waivers = append(r.Waivers, staleBlocks(root, conf.Waivers, src)...)
+	r.Waivers = append(r.Waivers, staleBlocks(root, conf.Waivers, src.matched, slices.Concat(src.packages, deps.packages))...)
 	slices.SortFunc(r.Waivers, compareWaivers)
 
 	if err := emit(stdout, *f, r, r.text, r.markdown); err != nil {
@@ -380,10 +426,11 @@ func (r scanReport) failingPackages() []scanPackage {
 	})
 }
 
-// failingUses returns the unwaived uses whose class is in fail_on.
+// failingUses returns the unwaived uses whose class is in fail_on, except a
+// dependency's uses that no entry point reaches.
 func (r scanReport) failingUses() []policy.Use {
 	return slices.DeleteFunc(slices.Clone(r.Uses), func(u policy.Use) bool {
-		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class)
+		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class) || u.Reach == policy.ReachNo
 	})
 }
 
@@ -451,18 +498,23 @@ func (r scanReport) text(w io.Writer) error {
 	// the scan, the text counts it by function and leaves its positions to
 	// the JSON.
 	counted := []string{policy.ClassApproved, policy.ClassUnassessed}
-	// A waived use is listed, so every waiver that applies is visible.
+	// A waived use is listed, so every waiver that applies is visible. A
+	// dependency's use that no entry point reaches is counted by module.
 	listed := func(u policy.Use) bool {
-		return u.Waived != nil || !slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class)
+		return u.Waived != nil || u.Reach != policy.ReachNo && (!slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class))
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
-		fmt.Fprintf(&b, "Uses (evidence: %s):\n", policy.EvidenceReferenced)
+		fmt.Fprintf(&b, "Uses (evidence: %s, and for a dependency's use, %s or unproven):\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	}
-	byFunc := map[string]map[string]int{}
+	byFunc, unreachable := map[string]map[string]int{}, map[string]int{}
 	for _, u := range r.Uses {
 		fn := u.Function
 		if u.Argument != "" {
 			fn += " with " + u.Argument
+		}
+		if u.Reach == policy.ReachNo && u.Waived == nil {
+			unreachable[u.Module+": "+u.Class+" "+fn]++
+			continue
 		}
 		if !listed(u) {
 			if byFunc[u.Class] == nil {
@@ -473,6 +525,16 @@ func (r scanReport) text(w io.Writer) error {
 		}
 		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
 			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
+		switch {
+		case u.Reach == policy.ReachUnproven && len(u.Path) == 0:
+			fmt.Fprintf(&b, "    Reach: unproven: fipsy has no summary of %s, so it can't show nothing calls it.\n", u.Caller)
+		case u.Reach == policy.ReachUnproven:
+			fmt.Fprintf(&b, "    Reach: unproven, from code fipsy can't follow: %s\n", pathText(u.Path))
+		case len(u.Path) > 0:
+			fmt.Fprintf(&b, "    Path: %s\n", pathText(u.Path))
+		case u.Reach == policy.ReachNo:
+			b.WriteString("    Reach: unreachable: no entry point reaches it, so it doesn't fail.\n")
+		}
 		if w := u.Waived; w != nil {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
 			if w.Name != "" {
@@ -493,6 +555,12 @@ func (r scanReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "  %s: %s\n", fn, count(byFunc[class][fn], "use"))
 		}
 	}
+	if len(unreachable) > 0 {
+		b.WriteString("Unwaived dependency uses no entry point reaches, which don't fail, by module:\n")
+		for _, k := range slices.Sorted(maps.Keys(unreachable)) {
+			fmt.Fprintf(&b, "  %s: %s\n", k, count(unreachable[k], "use"))
+		}
+	}
 	if len(r.Waivers) > 0 {
 		b.WriteString("Waiver findings:\n")
 	}
@@ -507,17 +575,41 @@ func (r scanReport) text(w io.Writer) error {
 }
 
 // writeSummary writes the count of uses of each class, as in "Uses by class:
-// 1 not-allowed, 0 outside-module, 2 unknown (1 waived), 5 unassessed, 3
-// approved".
+// 1 not-allowed, 0 outside-module, 2 unknown (1 waived), 5 unassessed (2
+// unreachable), 3 approved".
 func writeSummary(b *strings.Builder, summary []classCount) {
 	parts := make([]string, len(summary))
 	for i, c := range summary {
 		parts[i] = fmt.Sprintf("%d %s", c.Uses, c.Class)
+		var notes []string
 		if c.Waived > 0 {
-			parts[i] += fmt.Sprintf(" (%d waived)", c.Waived)
+			notes = append(notes, fmt.Sprintf("%d waived", c.Waived))
+		}
+		if c.Unreachable > 0 {
+			notes = append(notes, fmt.Sprintf("%d unreachable", c.Unreachable))
+		}
+		if len(notes) > 0 {
+			parts[i] += " (" + strings.Join(notes, ", ") + ")"
 		}
 	}
 	fmt.Fprintf(b, "Uses by class: %s\n", strings.Join(parts, ", "))
+}
+
+// pathText writes a path from an entry point as "a → b → (refers to) c":
+// each step after the first follows an arrow, with how it's reached unless
+// it's a call.
+func pathText(steps []policy.Step) string {
+	var b strings.Builder
+	for i, st := range steps {
+		if i > 0 {
+			b.WriteString(" → ")
+			if st.Edge != reach.EdgeCalls {
+				b.WriteString("(" + st.Edge + ") ")
+			}
+		}
+		b.WriteString(st.Name)
+	}
+	return b.String()
 }
 
 // rootPath returns path, a file at the module or workspace root, relative to
@@ -695,6 +787,7 @@ type listedPackage struct {
 	Name           string
 	Dir            string
 	DepOnly        bool
+	Standard       bool
 	GoFiles        []string
 	CgoFiles       []string
 	Imports        []string
@@ -720,7 +813,7 @@ type listError struct {
 // test packages too when test is set. A package that fails to load is an
 // error.
 func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}
@@ -754,11 +847,11 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 // Versions are as policy.RuleFor wants: the replacement's version for a
 // replacement with the same path, or "=> path version" for any other
 // replacement. With includeTests, the view includes test binaries and their
-// dependencies.
-func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool) (mains []listedPackage, cfg analyzer.Config, err error) {
+// dependencies. listing is the go list output the view comes from.
+func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool) (mains, listing []listedPackage, cfg analyzer.Config, err error) {
 	pkgs, err := goList(dir, env, patterns, buildFlags, false)
 	if err != nil {
-		return nil, cfg, err
+		return nil, nil, cfg, err
 	}
 	// Mains come from this listing: with -test, generated test mains are
 	// named main too, and only their import paths tell them apart.
@@ -769,7 +862,7 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 	}
 	if includeTests {
 		if pkgs, err = goList(dir, env, patterns, buildFlags, true); err != nil {
-			return nil, cfg, err
+			return nil, nil, cfg, err
 		}
 	}
 	deps, paths := map[string]string{}, map[string]bool{}
@@ -791,7 +884,7 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 		}
 	}
 	cfg = analyzer.Config{Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs)}
-	return mains, cfg, nil
+	return mains, pkgs, cfg, nil
 }
 
 // customRand maps each package that a program in pkgs links to whether one
@@ -857,16 +950,17 @@ func loadConfig(dir string) (config.Config, error) {
 }
 
 // staleBlocks returns a finding for each waiver block that matches no use in
-// the scanned packages, at the block, relative to root.
-func staleBlocks(root string, blocks []policy.WaiverBlock, src sourceResult) []policy.WaiverFinding {
+// pkgs, the scanned packages and their dependencies, at the block, relative
+// to root. matched names the blocks that match a use.
+func staleBlocks(root string, blocks []policy.WaiverBlock, matched map[string]bool, pkgs []string) []policy.WaiverFinding {
 	var out []policy.WaiverFinding
 	for _, b := range blocks {
-		if src.matched[b.Name] {
+		if matched[b.Name] {
 			continue
 		}
-		msg := fmt.Sprintf("Waiver %q matches no use in the scanned packages.", b.Name)
-		if b.Package != "" && !slices.Contains(src.packages, b.Package) {
-			msg += fmt.Sprintf(" Its package, %s, isn't one of them: fipsy doesn't scan dependencies' source yet.", b.Package)
+		msg := fmt.Sprintf("Waiver %q matches no use in the scanned packages or their dependencies.", b.Name)
+		if b.Package != "" && !slices.Contains(pkgs, b.Package) {
+			msg += fmt.Sprintf(" Its package, %s, isn't in the build.", b.Package)
 		}
 		out = append(out, policy.WaiverFinding{Rule: policy.RuleWaiverUnused, Message: msg, File: rootPath(root, b.File), Line: b.Line, Column: 1})
 	}
@@ -889,16 +983,16 @@ type sourceResult struct {
 	matched map[string]bool
 }
 
-// sourceUses runs the analyzer, with acfg, on the packages matching
-// patterns. A package that doesn't load or type-check is an error, because
-// the analyzer would skip it and the report would look clean.
-func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config) (sourceResult, error) {
+// packagesConfig returns the go/packages configuration that loads the
+// target build's packages, with syntax and types, and go env GOFLAGS, split.
+// tests loads test variants too.
+func packagesConfig(dir string, env goEnvOverrides, buildFlags []string, tests bool) (*packages.Config, []string, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
 		Dir:        dir,
 		Env:        env.environ(),
-		Tests:      acfg.IncludeTests,
+		Tests:      tests,
 		BuildFlags: slices.Clone(buildFlags),
 	}
 	// go/packages runs one go list in GOPATH mode, which rejects -modfile in
@@ -906,11 +1000,11 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	// includes the go env file.
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
-		return sourceResult{}, err
+		return nil, nil, err
 	}
 	flags, err := splitQuoted(strings.TrimSpace(string(out)))
 	if err != nil {
-		return sourceResult{}, fmt.Errorf("parsing GOFLAGS: %w", err)
+		return nil, nil, fmt.Errorf("parsing GOFLAGS: %w", err)
 	}
 	if slices.ContainsFunc(flags, isModfileFlag) {
 		var rest []string
@@ -923,33 +1017,82 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		}
 		goflags, err := joinQuoted(rest)
 		if err != nil {
-			return sourceResult{}, fmt.Errorf("GOFLAGS: %w", err)
+			return nil, nil, fmt.Errorf("GOFLAGS: %w", err)
 		}
 		// The last value of a variable wins.
 		cfg.Env = append(cfg.Env, "GOFLAGS="+goflags)
 	}
+	return cfg, flags, nil
+}
+
+// analyze loads the packages matching patterns with cfg, adds them to g,
+// and runs the analyzer on them with acfg, except those skip accepts. It
+// returns the analyzer's actions, the packages, and the owners of their
+// references, from g. A package that doesn't load or type-check is an
+// error, because the analyzer would skip it and the report would look clean.
+func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *reach.Graph, skip func(*packages.Package) bool) ([]*checker.Action, []*packages.Package, reach.Owners, error) {
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return sourceResult{}, fmt.Errorf("loading packages: %w", err)
+		return nil, nil, nil, fmt.Errorf("loading packages: %w", err)
 	}
+	owners := reach.Owners{}
+	var checked []*packages.Package
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			return sourceResult{}, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+			return nil, nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+		}
+		o, err := g.Add(p)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("summarizing %s: %w", p.ID, err)
+		}
+		// As within a package, //line directives can give references in
+		// two packages one position, and then neither owner is the use's.
+		for k, v := range o {
+			if prev, ok := owners[k]; ok && prev != v {
+				v = ""
+			}
+			owners[k] = v
+		}
+		if skip == nil || !skip(p) {
+			checked = append(checked, p)
 		}
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.
-	g, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, pkgs, nil)
+	a, err := checker.Analyze([]*analysis.Analyzer{analyzer.New(acfg)}, checked, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, act := range a.Roots {
+		if act.Err != nil {
+			return nil, nil, nil, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
+		}
+	}
+	return a.Roots, pkgs, owners, nil
+}
+
+// sourceUses runs the analyzer, with acfg, on the packages matching
+// patterns, and adds them to g.
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config, g *reach.Graph) (sourceResult, error) {
+	cfg, flags, err := packagesConfig(dir, env, buildFlags, acfg.IncludeTests)
+	if err != nil {
+		return sourceResult{}, err
+	}
+	roots, _, owners, err := analyze(cfg, patterns, acfg, g, nil)
 	if err != nil {
 		return sourceResult{}, err
 	}
 	uses, waivers, imports, matched := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}, map[string]bool{}
 	pkgPaths, mods := map[string]bool{}, map[string]bool{}
-	for _, act := range g.Roots {
-		if act.Err != nil {
-			return sourceResult{}, fmt.Errorf("analyzing %s: %w", act.Package.ID, act.Err)
-		}
+	for _, act := range roots {
 		res := act.Result.(analyzer.Result)
+		for i := range res.Uses {
+			u := &res.Uses[i]
+			if m := act.Package.Module; m != nil {
+				u.Module = moduleID(m)
+			}
+			u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+		}
 		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
 		for _, name := range res.Matched {
 			matched[name] = true
@@ -1087,8 +1230,12 @@ func joinQuoted(fields []string) (string, error) {
 	return strings.Join(quoted, " "), nil
 }
 
+// compareUses orders uses by position, the scanned packages' first and
+// then each dependency module's.
 func compareUses(a, b policy.Use) int {
 	return cmp.Or(
+		cmp.Compare(boolInt(a.Reach != ""), boolInt(b.Reach != "")),
+		strings.Compare(a.Module, b.Module),
 		strings.Compare(a.File, b.File),
 		cmp.Compare(a.Line, b.Line),
 		cmp.Compare(a.Column, b.Column),

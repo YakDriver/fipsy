@@ -1,0 +1,198 @@
+package reach_test
+
+import (
+	"go/types"
+	"maps"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/YakDriver/fipsy/internal/policy"
+	"github.com/YakDriver/fipsy/internal/reach"
+	"golang.org/x/tools/go/packages"
+)
+
+// load summarizes the fixture module r, with test files, and returns the
+// owners of its references.
+func load(t *testing.T) (*reach.Graph, reach.Owners) {
+	t.Helper()
+
+	cfg := &packages.Config{
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
+		Dir:   filepath.Join("testdata", "r"),
+		Tests: true,
+	}
+	pkgs, err := packages.Load(cfg, "./...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g reach.Graph
+	owners := reach.Owners{}
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			t.Fatalf("loading %s: %v", p.ID, p.Errors[0])
+		}
+		o, err := g.Add(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps.Copy(owners, o)
+	}
+	return &g, owners
+}
+
+func TestReach(t *testing.T) {
+	t.Parallel()
+
+	g, _ := load(t)
+	res := g.Reach([]string{"r.main", reach.InitID("r"), reach.InitID("r/lib")})
+	tests := []struct {
+		fn   string
+		want string
+	}{
+		{fn: "r/lib.Called", want: policy.ReachYes},
+		{fn: "r/lib.Uncalled", want: policy.ReachNo},
+		// A field's type's methods: fmt can reach them through reflection.
+		{fn: "(r/lib.inner).String", want: policy.ReachYes},
+		// []Ptr makes *Ptr's methods reachable too: encoding/json checks the
+		// pointer type.
+		{fn: "(*r/lib.Ptr).MarshalJSON", want: policy.ReachYes},
+		// A table of functions in a package variable is reachable when
+		// reachable code reads the variable, and a call in an initializer
+		// runs during initialization.
+		{fn: "r/lib.unread", want: policy.ReachNo},
+		{fn: "r/lib.inTable", want: policy.ReachYes},
+		{fn: "r/lib.fromBuild", want: policy.ReachYes},
+		// A store into an element counts where it's made: another
+		// variable can share the storage.
+		{fn: "r/lib.inStore", want: policy.ReachYes},
+		{fn: "r/lib.fromAlias", want: policy.ReachYes},
+		// Replacing a variable that nothing reads.
+		{fn: "r/lib.inReplaced", want: policy.ReachNo},
+		// A function literal is a node of its own.
+		{fn: "r/lib.inClosure", want: policy.ReachNo},
+		{fn: "r/lib.inCalledLit", want: policy.ReachYes},
+		// Assembly can call what it names.
+		{fn: "r/lib.fromAsm", want: policy.ReachYes},
+		// copy in an initializer runs.
+		{fn: "r/lib.fromCopy", want: policy.ReachYes},
+		// A store into another package's variable counts where it's made.
+		{fn: "r/lib.fromRoundTrip", want: policy.ReachYes},
+		// A variable's linkname.
+		{fn: "r/lib.fromVarLinkname", want: policy.ReachUnproven},
+		{fn: "r/lib.unreadRef", want: policy.ReachNo},
+		{fn: "r/lib.inUnreadRef", want: policy.ReachNo},
+		// A local type with a package-level type's name has its own node.
+		{fn: "r/lib.fromField", want: policy.ReachYes},
+		// A type argument is used like a value of its type.
+		{fn: "(r/lib.Generic).Method", want: policy.ReachYes},
+		// Reflection can call Made.Make and use its result.
+		{fn: "(r/lib.Result).Method", want: policy.ReachYes},
+		{fn: "(r/lib.Dead).Method", want: policy.ReachNo},
+		// Only a linkname reaches it.
+		{fn: "r/lib.fromPushed", want: policy.ReachUnproven},
+		// The roots don't include test functions.
+		{fn: "r/lib.fromTest", want: policy.ReachNo},
+		// No summary.
+		{fn: "example.com/other.F", want: policy.ReachUnproven},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fn, func(t *testing.T) {
+			t.Parallel()
+
+			if got := res.State(tt.fn); got != tt.want {
+				t.Errorf("State(%q) = %q, want %q", tt.fn, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReach_testRoots(t *testing.T) {
+	t.Parallel()
+
+	g, _ := load(t)
+	roots := g.TestRoots()
+	if want := []string{"r/lib.TestCalled", "r/lib.ExampleUncalled"}; !slices.Equal(roots, want) {
+		t.Fatalf("TestRoots() = %q, want %q", roots, want)
+	}
+	if got := g.Reach(roots).State("r/lib.fromTest"); got != policy.ReachYes {
+		t.Errorf("State(fromTest) = %q, want %q", got, policy.ReachYes)
+	}
+}
+
+// TestReach_owners checks that a reference's owner is the node that holds
+// it: an unread variable's initializer is the variable's, not init's.
+func TestReach_owners(t *testing.T) {
+	t.Parallel()
+
+	g, owners := load(t)
+	got := map[string]bool{}
+	for _, o := range owners {
+		got[o] = true
+	}
+	for _, want := range []string{"r/lib.unreadRef", "r/lib.replaced", "r/lib.init", "r.main"} {
+		if !got[want] {
+			t.Errorf("no reference owned by %s", want)
+		}
+	}
+	res := g.Reach([]string{"r.main", reach.InitID("r"), reach.InitID("r/lib")})
+	for pos, o := range owners {
+		if o == "r/lib.unreadRef" && res.State(o) != policy.ReachNo {
+			t.Errorf("reference at %+v: state %s, want unreachable", pos, res.State(o))
+		}
+	}
+}
+
+// TestReach_ownersLine checks that references //line directives put at one
+// position have no owner, so a use there is unproven rather than taking
+// either function's state.
+func TestReach_ownersLine(t *testing.T) {
+	t.Parallel()
+
+	_, owners := load(t)
+	n := 0
+	for pos, o := range owners {
+		if filepath.Base(pos.File) == "x.go" && pos.Line == 1 {
+			n++
+			if o != "" {
+				t.Errorf("owner at %+v = %q, want none", pos, o)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d positions at x.go:1, want 1", n)
+	}
+}
+
+func TestReach_path(t *testing.T) {
+	t.Parallel()
+
+	g, _ := load(t)
+	res := g.Reach([]string{"r.main"})
+	got := res.Path("(r/lib.inner).String")
+	want := []policy.Step{
+		{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot},
+		{Name: "r/lib.Outer", Kind: reach.KindType, Edge: reach.EdgeUsesType},
+		{Name: "r/lib.inner", Kind: reach.KindType, Edge: reach.EdgeContains},
+		{Name: "(r/lib.inner).String", Kind: reach.KindFunction, Edge: reach.EdgeMethod},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Path = %+v\nwant %+v", got, want)
+	}
+	if got := res.Path("r/lib.Uncalled"); got != nil {
+		t.Errorf("Path(Uncalled) = %+v, want nil", got)
+	}
+}
+
+func TestFuncID(t *testing.T) {
+	t.Parallel()
+
+	pkg := types.NewPackage("example.com/p", "p")
+	sig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+	if got := reach.FuncID(types.NewFunc(0, pkg, "F", sig)); got != "example.com/p.F" {
+		t.Errorf("FuncID = %q", got)
+	}
+	if got := reach.InitID("example.com/p"); got != "example.com/p.init" {
+		t.Errorf("InitID = %q", got)
+	}
+}

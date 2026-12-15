@@ -22,7 +22,7 @@ Each report starts with the fipsy that wrote it: its version, the Go it was buil
 Each report also records what it checked, so it can be read and rerun without knowing fipsy:
 
 - **Inputs:** the package patterns, `fail_on`, `include_tests`, the required module, the go environment's `GOFLAGS`, and the SHA-256 of `fipsy.hcl` and its waiver files. `fipsy binary` records the file's SHA-256, read from the same open file as everything else it reports.
-- **Scope:** what the checks covered and what they didn't, each with a reason, such as dependencies' source, test files, and a runtime `GODEBUG`. `fipsy scan` lists the packages and modules it scanned.
+- **Scope:** what the checks covered and what they didn't, each with a reason, such as test files and a runtime `GODEBUG`. `fipsy scan` lists the packages and modules it scanned, and the dependency packages and modules.
 - **Criteria:** the build checks and rules that apply to the target's module, with their sources. Text reports list them by ID.
 - **Uses:** `fipsy scan` lists every reference in the scanned source to a function of `crypto`, the packages below it, and `golang.org/x/crypto`, and to third-party cryptography that a rule covers, with a count for each class. A use that no rule flags is `approved` when it's an approved service of the target's module in its Security Policy, such as SHA-256 or HMAC with a long enough key, and `unassessed` otherwise. With the module unknown, nothing is `approved`. `fipsy rules` lists the approved services with their citations. Approved uses never fail the scan, unassessed ones only when `fail_on` includes them, and text reports count both by function.
 
@@ -80,7 +80,7 @@ waiver "cache-keys" {
 
 - A comment at the call site wins over a block. When several blocks match a use, the first waives it.
 - An expired block waives nothing, and each use it matches is a `waiver-expired` finding. `fipsy scan --date` sets the day it checks against, and the report records it.
-- `fipsy scan` reports a block that matches no use in the scanned packages as `waiver-unused`. That includes a block for a dependency's package, because fipsy doesn't scan dependencies' source yet. `fipsy-vet` sees one package at a time, so it doesn't report unused blocks.
+- `fipsy scan` reports a block that matches no use in the scanned packages or their dependencies as `waiver-unused`. `fipsy-vet` sees one package at a time, so it doesn't report unused blocks.
 
 ## fipsy-vet in CI
 

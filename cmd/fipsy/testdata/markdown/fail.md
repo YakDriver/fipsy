@@ -6,16 +6,18 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 **Result: fail.** The scan fails because:
 
-- 2 unwaived uses have a class the policy fails on (not-allowed, outside-module, unknown).
-- 3 waivers have a problem.
+- 3 unwaived uses have a class the policy fails on (not-allowed, outside-module, unknown).
+- 4 waivers have a problem.
 
-| Class | Meaning | Uses | Waived | Fails unwaived |
-|---|---|---|---|---|
-| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | yes |
-| `outside-module` | Cryptography the module doesn't provide. | 2 | 1 | yes |
-| `unknown` | A value that decides the class isn't known statically. | 1 | 0 | yes |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | no |
-| `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | never |
+| Class | Meaning | Uses | Waived | Unreachable | Fails unwaived |
+|---|---|---|---|---|---|
+| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | yes |
+| `outside-module` | Cryptography the module doesn't provide. | 4 | 1 | 1 | yes |
+| `unknown` | A value that decides the class isn't known statically. | 1 | 0 | 0 | yes |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | no |
+| `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | 0 | never |
+
+Unreachable uses are a dependency's uses that no entry point reaches. They don't fail.
 
 ## Scope
 
@@ -37,13 +39,13 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 ### Covered
 
-- **Source of 1 package.** The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed.
+- **Source of 1 package.** The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it.
+- **Source of 1 dependency package.** The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: main and the initialization of every package a main package links. A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts.
 - **Build settings of 1 main package.** DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT.
 
 ### Not covered
 
-- **Dependencies' source.** Only references in the scanned packages are uses. A dependency's own uses of cryptography aren't checked.
-- **Whether a use runs.** A reference in source doesn't mean the program reaches or calls it.
+- **Whether a use runs.** Reachable means a path exists in the source, not that the program takes it. The path can depend on input, configuration, or a branch on fips140.Enabled().
 - **Test files.** Tests don't ship, so their uses aren't reported by default. --include-tests adds them.
 - **//go:debug directives in test files.** They affect only test binaries.
 - **Runtime GODEBUG.** A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info.
@@ -59,6 +61,15 @@ Modules:
 Packages:
 
 - `fail`
+
+</details>
+
+<details>
+<summary>1 dependency package in 1 module</summary>
+
+Modules. The JSON report lists the packages.
+
+- `example.com/dep@v0.1.0 => ./dep`
 
 </details>
 
@@ -194,21 +205,37 @@ No build findings.
 
 ### Findings
 
-Every use whose class is a finding, or that the policy fails on, by position. Evidence: referenced.
+Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: referenced, and for a dependency's use, reachable or unproven.
 
-| Location | Class | Rule | Use | Finding | Waived |
-|---|---|---|---|---|---|
-| `main.go:18:7` | `unknown` | `hmac-unknown` | `crypto/hmac.New` with `key: key` | A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3). [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |  |
-| `main.go:19:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |
-| `main.go:20:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | protocol |
+| Location | Class | Rule | Use | Finding | Reach | Waived |
+|---|---|---|---|---|---|---|
+| `main.go:21:7` | `unknown` | `hmac-unknown` | `crypto/hmac.New` with `key: key` | A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3). [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |  |  |
+| `main.go:22:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
+| `main.go:23:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | protocol |
+| `example.com/dep@v0.1.0/dep.go:11:47` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | reachable |  |
+
+### Dependency paths
+
+A shortest path from an entry point to each dependency finding. An unproven use starts from code fipsy can't follow, or has no path when fipsy has no summary of its function.
+
+- `example.com/dep@v0.1.0/dep.go:11:47`, `crypto/md5.Sum`: `fail.main` → `example.com/dep.Checksum`
+
+### Unreachable dependency uses
+
+A dependency's uses that no entry point reaches, by module. They don't fail. The JSON report gives each use's position.
+
+| Module | Class | Function | Uses |
+|---|---|---|---|
+| `example.com/dep@v0.1.0 => ./dep` | `outside-module` | `crypto/sha1.Sum` | 1 |
 
 ### Waiver problems
 
 | Location | Rule | Problem |
 |---|---|---|
-| `fipsy.hcl:3:1` | `waiver-unused` | Waiver "dependency-checksums" matches no use in the scanned packages. Its package, github.com/aws/aws-sdk-go-v2/service/internal/checksum, isn't one of them: fipsy doesn't scan dependencies' source yet. |
-| `main.go:19:6` | `waiver-expired` | Waiver "old-md5" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum. |
-| `main.go:21:2` | `waiver-unused` | The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line. |
+| `example.com/dep@v0.1.0/dep.go:11:47` | `waiver-expired` | Waiver "old-md5" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum. |
+| `fipsy.hcl:3:1` | `waiver-unused` | Waiver "dependency-checksums" matches no use in the scanned packages or their dependencies. Its package, github.com/aws/aws-sdk-go-v2/service/internal/checksum, isn't in the build. |
+| `main.go:22:6` | `waiver-expired` | Waiver "old-md5" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum. |
+| `main.go:24:2` | `waiver-unused` | The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line. |
 
 ### Approved uses
 
@@ -233,14 +260,15 @@ A waived use keeps its class and is listed under Results too. A waiver is a `//f
 
 | Waiver | Category | Reason | Owner | Expires | Use at | Use | Class |
 |---|---|---|---|---|---|---|---|
-| `main.go:20` | protocol | the \*peer\* needs SHA-1 \| &lt;b&gt;see&lt;/b&gt; \[ticket\](https://example.com) \`x\` | none: a comment |  | `main.go:20:7` | `crypto/sha1.Sum` | `outside-module` |
+| `main.go:23` | protocol | the \*peer\* needs SHA-1 \| &lt;b&gt;see&lt;/b&gt; \[ticket\](https://example.com) \`x\` | none: a comment |  | `main.go:23:7` | `crypto/sha1.Sum` | `outside-module` |
 
 ## Limitations
 
 Each result names the kinds of evidence behind it. Each kind shows something different:
 
 - **declared:** Build settings the go command records or computes: GOFIPS140, DefaultGODEBUG, the platform, cgo, tags, and GOEXPERIMENT. They don't show a GODEBUG set when the program runs.
-- **referenced:** A reference to a cryptography function in a scanned package's source. It doesn't show whether the program reaches or calls it, and dependencies' own source isn't scanned.
+- **referenced:** A reference to a cryptography function in the source of a scanned package or a dependency. By itself, it doesn't show whether the program reaches or calls it.
+- **reachable:** A path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. It overapproximates: the program may never take the path, for example because of its input, its configuration, or a branch on fips140.Enabled().
 
 `approved` rests on the module's Security Policy and CAVP certificates. It says a use is an approved service of the module, not that the program runs in FIPS 140-3 mode: the build checks cover that. The certificate's caveat, under Scope, applies too.
 
@@ -254,7 +282,7 @@ Notes:
 - **fipsy:** FIPSY
 - **Go toolchain:** `go1.27.5`
 - **Workspace:** `off`
-- **Config:** `fipsy.hcl`, `fipsy.hcl` sha256:`aceff3fef89fe835016627865e17b4e2f1cda253c67d471bba58bc09cdef71c7`
+- **Config:** `fipsy.hcl`, `fipsy.hcl` sha256:`cd3de6e07a20f18fb7e943e6930e778e41ff6a4a1f9d25264605153ac037ea82`
 - **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`
 
 Run it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
