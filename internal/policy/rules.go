@@ -651,6 +651,15 @@ var approvedRules = []Rule{
 	approved("x-pbkdf2-5247", v10, "golang.org/x/crypto/pbkdf2", pbkdf2v10+forwards, "Key"),
 	approved("aes-5581", v126, "crypto/cipher", aesv126, aesFuncs...),
 	approved("aes-5247", v10, "crypto/cipher", aesv10, aesFuncs...),
+	approved("rsa-keygen-5581", v126, "crypto/rsa", rsaKeygen+v126Keygen, "GenerateKey", "GenerateMultiPrimeKey"),
+	approved("ecdsa-keygen-5581", v126, "crypto/ecdsa", ecdsaKeygen+v126Keygen, "GenerateKey"),
+	approved("ed25519-keygen-5581", v126, "crypto/ed25519", ed25519Keygen+v126Keygen, "GenerateKey"),
+	approved("x-ed25519-keygen-5581", v126, "golang.org/x/crypto/ed25519", ed25519Keygen+v126Keygen+forwards, "GenerateKey"),
+	approved("mldsa-keygen-5581", v126, "crypto/mldsa", mldsaKeygen, "GenerateKey"),
+	approved("rsa-keygen-5247", v10, "crypto/rsa", rsaKeygen+v10Keygen, "GenerateKey", "GenerateMultiPrimeKey"),
+	approved("ecdsa-keygen-5247", v10, "crypto/ecdsa", ecdsaKeygen+v10Keygen, "GenerateKey"),
+	approved("ed25519-keygen-5247", v10, "crypto/ed25519", ed25519Keygen+v10Keygen, "GenerateKey"),
+	approved("x-ed25519-keygen-5247", v10, "golang.org/x/crypto/ed25519", ed25519Keygen+v10Keygen+forwards, "GenerateKey"),
 	approved("mlkem-5581", v126, "crypto/mlkem", mlkemv126, mlkemFuncs...),
 	approved("mlkem-5247", v10, "crypto/mlkem", mlkemv10, mlkemFuncs...),
 }
@@ -700,6 +709,13 @@ const (
 	pbkdf2v10  = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key."
 	mlkemv10   = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): ML-KEM key generation, encapsulation, and decapsulation in modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and §2.10). 5247's approved services have no ML-KEM row of their own. Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	forwards   = " golang.org/x/crypto forwards to the standard library at this version."
+
+	rsaKeygen     = "RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, two primes, and a random source the module's DRBG backs"
+	ecdsaKeygen   = "ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, with a random source the module's DRBG backs"
+	ed25519Keygen = "EdDSA key generation (FIPS 186-5) on Ed25519, with crypto/rand.Reader"
+	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A random source the module's DRBG backs is crypto/rand.Reader, or any source when cryptocustomrand isn't 1, because Go ignores it then."
+	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). A random source the module's DRBG backs is crypto/rand.Reader, or any source when cryptocustomrand isn't 1, because Go ignores it then."
+	mldsaKeygen   = "ML-DSA key generation (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87: the ML-DSA Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 
 	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
 	aesv10  = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."

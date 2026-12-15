@@ -34,6 +34,7 @@ var fixtures = []struct {
 	{name: "a //line directive naming a test file", pkg: "linedirective"},
 	{name: "approved services of v1.26.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes}},
 	{name: "approved services of v1.0.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
+	{name: "approved services of v1.26.0 only", pkg: "approvedv126", cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes}},
 	{name: "PBKDF2's minimums for approval with v1.0.0", pkg: "approvedv100", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
 	{
 		name: "forwarding x/crypto with v1.26.0", pkg: "approvedforwards",

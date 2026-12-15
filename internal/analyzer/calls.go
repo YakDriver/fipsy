@@ -228,14 +228,20 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
 		k.ecb(pos, fn, recv, blockDirection(fn))
 	case "crypto/hpke.AES128GCM", "crypto/hpke.AES256GCM":
 		k.hpkeGCM(callCursor, call, pos, fn, "")
+	// With module v1.0.0 or v1.0.1, mldsa-unavailable reports it, so it
+	// isn't approved whatever this returns.
+	case "crypto/mldsa.GenerateKey":
+		if isCall && k.madeBy(arg(0), mldsaParams, 0) != "" {
+			return argsPassed
+		}
 	case "crypto/hpke.NewAEAD", "crypto/hpke.NewKEM":
 		k.hpkeID(callCursor, call, pos, fn)
 	default:
 		if check, ok := policy.ParamCheckFor(name); ok {
 			return k.params(pos, fn, call, check)
 		}
-		if k.publicKey(pos, fn, recv, arg) {
-			return argsNotPassed
+		if r := k.publicKey(pos, fn, recv, arg); r != argsUnchecked {
+			return r
 		}
 		// An interface the program declares can hold an AES block too,
 		// such as interface{ Encrypt(dst, src []byte) }.
@@ -929,23 +935,39 @@ func (k *checker) report(pos token.Pos, fn *types.Func, a argFindings) {
 	}
 }
 
+// approvedRSABits are the RSA key sizes CAVP tested for key generation
+// (Security Policy 5581 and 5247 Table 6). Other sizes of at least 2,048
+// bits break no rule, but they're no basis for approval.
+var approvedRSABits = []int{2048, 3072, 4096}
+
 // publicKey checks the deciding arguments of RSA, ECDSA, Ed25519, and ECDH
-// functions (Security Policy Table 8), and reports whether fn is one. recv
-// and arg are as from operands.
+// functions (Security Policy Table 8). It returns argsUnchecked when fn
+// isn't one, argsPassed for a key generation whose every deciding argument
+// resolved and is allowed, and argsNotPassed otherwise. recv and arg are as
+// from operands.
 //
 // ECDSA's SignASN1, Sign, and VerifyASN1 take a digest without naming its
 // hash, so only the random source decides. The hash that made the digest
 // is a use of its own.
-func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg func(int) ast.Expr) bool {
+func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg func(int) ast.Expr) int {
 	var a argFindings
+	// pass is set where the checks below vouch for every deciding argument
+	// when they find nothing.
+	pass := false
 	switch fn.FullName() {
 	case "crypto/rsa.GenerateKey":
 		k.reader(&a, arg(0), false, false)
-		k.rsaBits(&a, arg(1))
+		bits, ok := k.rsaBits(&a, arg(1))
+		pass = ok && slices.Contains(approvedRSABits, bits)
 	case "crypto/rsa.GenerateMultiPrimeKey":
 		k.reader(&a, arg(0), false, false)
 		if k.rsaPrimes(&a, arg(1)) {
-			k.rsaBits(&a, arg(2))
+			bits, ok := k.rsaBits(&a, arg(2))
+			primes, known := 0, false
+			if arg(1) != nil {
+				primes, known = k.intValue(arg(1), 0)
+			}
+			pass = ok && known && primes == 2 && slices.Contains(approvedRSABits, bits)
 		}
 	case "crypto/rsa.SignPKCS1v15":
 		// The random source is ignored.
@@ -983,6 +1005,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		k.rsaDecrypterOpts(&a, arg(2))
 	case "crypto/ecdsa.GenerateKey":
 		k.reader(&a, arg(1), false, false)
+		pass = k.madeBy(arg(0), approvedCurves, 0) != ""
 	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
 		k.reader(&a, arg(0), false, false)
 	case "(*crypto/ecdsa.PrivateKey).Sign":
@@ -993,25 +1016,61 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
 		k.reader(&a, arg(0), true, true)
+		pass = true
 	case "golang.org/x/crypto/ed25519.GenerateKey":
 		if _, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); ok {
-			return true // Not forwarding at this version, so it's reported already.
+			return argsNotPassed // Not forwarding at this version, so it's reported already.
 		}
 		k.reader(&a, arg(0), true, true)
+		pass = true
 	case "(crypto/ed25519.PrivateKey).Sign":
 		k.ed25519Opts(&a, arg(2))
 	case "crypto/ed25519.VerifyWithOptions":
 		k.ed25519Opts(&a, arg(3))
 	case "(crypto/ecdh.Curve).GenerateKey":
 		if k.reportedCall(recv, 0) {
-			return true // A curve outside the module, such as X25519.
+			return argsNotPassed // A curve outside the module, such as X25519.
 		}
 		k.reader(&a, arg(0), false, false)
 	default:
-		return false
+		return argsUnchecked
 	}
 	k.report(pos, fn, a)
-	return true
+	if !pass || len(a.bad) > 0 || len(a.unknown) > 0 {
+		return argsNotPassed
+	}
+	return argsPassed
+}
+
+// approvedCurves are the crypto/elliptic curves of ECDSA key generation
+// (Security Policy 5581 and 5247 Table 6).
+var approvedCurves = []string{"crypto/elliptic.P224", "crypto/elliptic.P256", "crypto/elliptic.P384", "crypto/elliptic.P521"}
+
+// mldsaParams are ML-DSA's parameter sets, all of which ML-DSA key
+// generation covers (Security Policy 5581 Table 6). A zero Parameters isn't
+// one.
+var mldsaParams = []string{"crypto/mldsa.MLDSA44", "crypto/mldsa.MLDSA65", "crypto/mldsa.MLDSA87"}
+
+// madeBy returns the full name of the function among fns, all without
+// parameters, whose call made e, directly or through a local variable, or
+// "" when it's none of them or fipsy can't tell.
+func (k *checker) madeBy(e ast.Expr, fns []string, depth int) string {
+	if e == nil || depth > maxDepth {
+		return ""
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		if fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func); ok && len(x.Args) == 0 && slices.Contains(fns, fn.FullName()) {
+			return fn.FullName()
+		}
+	case *ast.Ident:
+		if v := localVar(k.pass, x); v != nil {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.madeBy(rhs, fns, depth+1)
+			}
+		}
+	}
+	return ""
 }
 
 // mayBeNil reports whether the random source e may be nil at run time: nil,
@@ -1095,18 +1154,21 @@ func (k *checker) readerKind(e ast.Expr, depth int) int {
 	return readerUnknown
 }
 
-// rsaBits checks the size of an RSA key to generate.
-func (k *checker) rsaBits(a *argFindings, e ast.Expr) {
+// rsaBits checks the size of an RSA key to generate, and returns it when
+// it's known.
+func (k *checker) rsaBits(a *argFindings, e ast.Expr) (int, bool) {
 	if e == nil {
 		a.notKnown("rsa-unknown", valueArg)
-		return
+		return 0, false
 	}
-	switch n, ok := k.intValue(e, 0); {
+	n, ok := k.intValue(e, 0)
+	switch {
 	case !ok:
 		a.notKnown("rsa-unknown", "bits: "+types.ExprString(e))
 	case n < 2048 || n%2 != 0:
 		a.notAllowed("rsa-key-size", "bits: "+strconv.Itoa(n))
 	}
+	return n, ok
 }
 
 // rsaPrimes checks the number of primes of an RSA key to generate. It
