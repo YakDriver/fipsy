@@ -64,7 +64,7 @@ Packages:
 
 ## Criteria
 
-fipsy applied 12 build checks, 77 rules, and 4 approved services for module `v1.26.0`. Each cites its primary source.
+fipsy applied 12 build checks, 79 rules, and 4 approved services for module `v1.26.0`. Each cites its primary source.
 
 ### Approved services
 
@@ -98,7 +98,7 @@ A use is approved only when its function is listed here for the target's module,
 </details>
 
 <details>
-<summary>77 rules</summary>
+<summary>79 rules</summary>
 
 | ID | Class | Reason | Source |
 |---|---|---|---|
@@ -178,7 +178,22 @@ A use is approved only when its function is listed here for the target's module,
 | `ed25519-unknown` | unknown | The options aren't known statically, so fipsy can't tell whether they select Ed25519ctx: a context without a hash. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `rand-custom` | not-allowed | Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides, and Go uses the caller's random source here. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `rand-unknown` | unknown | Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `hash-implementation` | unknown | A type outside the standard library implements hash.Hash. If it's a cryptographic hash or MAC, it runs outside the module. fipsy can't tell whether it is, because checksums such as CRC-32 and xxHash implement hash.Hash too. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
+| `cipher-implementation` | unknown | A type outside the standard library implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, so it may be a cipher or mode that runs outside the module. fipsy can't tell what it computes. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `unassessed` | unassessed | No rule flags this use, but fipsy has no basis to classify it as an approved service of the module, so it hasn't judged it. | [source](https://github.com/YakDriver/fipsy/blob/main/docs/design/initial.md#classification) |
+
+</details>
+
+<details>
+<summary>3 exempt types</summary>
+
+These types implement an interface that a rule covers, but they aren't cryptography, or they only wrap cryptography that a rule classifies where it's made.
+
+| Type | Rule | Reason | Source |
+|---|---|---|---|
+| `github.com/cespare/xxhash/v2.Digest` | `hash-implementation` | xxHash (XXH64), which its authors describe as a non-cryptographic hash. | [source](https://github.com/Cyan4973/xxHash) |
+| `golang.org/x/crypto/ssh.truncatingMAC` | `hash-implementation` | Truncates the output of an HMAC that ssh makes with crypto/hmac.New, a use fipsy classifies where it's made. | [source](https://github.com/golang/crypto/blob/v0.59.0/ssh/mac.go) |
+| `golang.org/x/crypto/ssh.noneCipher` | `cipher-implementation` | SSH's "none" cipher, which copies its input unchanged. | [source](https://github.com/golang/crypto/blob/v0.59.0/ssh/cipher.go) |
 
 </details>
 

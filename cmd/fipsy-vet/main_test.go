@@ -190,6 +190,32 @@ func TestVet(t *testing.T) {
 			errored: true,
 		},
 		{
+			// crypto/cipher's own modes implement cipher.Block and
+			// cipher.Stream, but they're the module's.
+			name:    "a standard library package",
+			args:    []string{"crypto/cipher"},
+			want:    []string{"crypto/sha1.Sum"},
+			notWant: []string{"outside the standard library"},
+			failed:  true,
+		},
+		{
+			// Only GOROOT's std module is the standard library.
+			name: "a module named std",
+			files: map[string]string{
+				"go.mod":       "module std\n\ngo 1.27.5\n",
+				"main.go":      "//go:build ignore\n\npackage main\n",
+				"main_test.go": "//go:build ignore\n\npackage main\n",
+				"sub/sub.go": "package sub\n\ntype digest struct{}\n\n" +
+					"func (digest) Write(p []byte) (int, error) { return len(p), nil }\n" +
+					"func (digest) Sum(b []byte) []byte         { return b }\n" +
+					"func (digest) Reset()                      {}\n" +
+					"func (digest) Size() int                   { return 0 }\n" +
+					"func (digest) BlockSize() int              { return 1 }\n",
+			},
+			want:   []string{"sub/sub.go:6:15: (std/sub.digest).Sum (unknown)"},
+			failed: true,
+		},
+		{
 			name:    "unused waiver block",
 			files:   map[string]string{"fipsy.hcl": "waiver \"nothing\" {\n  uses     = [\"crypto/des.NewCipher\"]\n  category = \"legacy\"\n  reason   = \"Old data.\"\n  owner    = \"@team\"\n}\n"},
 			want:    []string{"crypto/sha1.Sum"},

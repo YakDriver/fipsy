@@ -219,6 +219,8 @@ type Rule struct {
 	// Functions lists the functions an approved-service rule covers, by
 	// symbol name, such as "Sum256" or "(*SHA3).Write".
 	Functions []string `json:"functions,omitempty"`
+	// Exempt lists the types an interface rule doesn't apply to.
+	Exempt []Exemption `json:"exempt,omitempty"`
 
 	// fn, if set, limits the rule to functions whose name it accepts.
 	fn func(name string) bool
@@ -522,6 +524,87 @@ var useRules = []Rule{
 	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
 }
 
+// Exemption is a type that implements an interface an implementation rule
+// covers but isn't cryptography, or only wraps cryptography that a rule
+// classifies where it's made.
+type Exemption struct {
+	// Type is the type's package path and name, such as
+	// "github.com/cespare/xxhash/v2.Digest".
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+	Source string `json:"source"`
+}
+
+// interfaceRules classify types outside the standard library that implement
+// a cryptography interface: a hash or MAC, or a cipher or mode, of their own.
+// The analyzer finds them, and InterfaceRule looks them up. RuleFor never
+// matches them.
+var interfaceRules = []Rule{
+	{
+		ID: "hash-implementation", Class: ClassUnknown, Modules: allModules,
+		Reason: "A type outside the standard library implements hash.Hash. If it's a cryptographic hash or MAC, it runs outside the module. fipsy can't tell whether it is, because checksums such as CRC-32 and xxHash implement hash.Hash too.",
+		Source: cert5581,
+		Exempt: []Exemption{
+			{
+				Type:   "github.com/cespare/xxhash/v2.Digest",
+				Reason: "xxHash (XXH64), which its authors describe as a non-cryptographic hash.",
+				Source: "https://github.com/Cyan4973/xxHash",
+			},
+			{
+				Type:   "golang.org/x/crypto/ssh.truncatingMAC",
+				Reason: "Truncates the output of an HMAC that ssh makes with crypto/hmac.New, a use fipsy classifies where it's made.",
+				Source: "https://github.com/golang/crypto/blob/v0.59.0/ssh/mac.go",
+			},
+		},
+	},
+	{
+		ID: "cipher-implementation", Class: ClassUnknown, Modules: allModules,
+		Reason: "A type outside the standard library implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, so it may be a cipher or mode that runs outside the module. fipsy can't tell what it computes.",
+		Source: cert5581,
+		Exempt: []Exemption{
+			{
+				Type:   "golang.org/x/crypto/ssh.noneCipher",
+				Reason: "SSH's \"none\" cipher, which copies its input unchanged.",
+				Source: "https://github.com/golang/crypto/blob/v0.59.0/ssh/cipher.go",
+			},
+		},
+	},
+}
+
+// interfaceRuleIDs maps the interfaces the analyzer looks for to the ID of
+// the rule that classifies their implementations.
+var interfaceRuleIDs = map[string]string{
+	"hash.Hash":               "hash-implementation",
+	"crypto/cipher.Block":     "cipher-implementation",
+	"crypto/cipher.Stream":    "cipher-implementation",
+	"crypto/cipher.BlockMode": "cipher-implementation",
+	"crypto/cipher.AEAD":      "cipher-implementation",
+}
+
+// InterfaceRule returns the rule for a type outside the standard library
+// that implements iface, such as "hash.Hash" or "crypto/cipher.Block". ok is
+// false for another interface, or when the rule exempts typ, the type's
+// package path and name.
+func InterfaceRule(iface, typ string) (r Rule, ok bool) {
+	id, ok := interfaceRuleIDs[iface]
+	if !ok {
+		return Rule{}, false
+	}
+	r = ruleByID(id)
+	if slices.ContainsFunc(r.Exempt, func(e Exemption) bool { return e.Type == typ }) {
+		return Rule{}, false
+	}
+	return r, true
+}
+
+// Classified reports whether a rule that RuleFor checks covers package pkg,
+// such as golang.org/x/crypto/blake2b or golang.org/x/crypto/sha3. Its types
+// need no interface rule: calls to the functions that make them are uses
+// already.
+func Classified(pkg string) bool {
+	return slices.ContainsFunc(rules, func(r Rule) bool { return r.matches(pkg) })
+}
+
 // approvedRules are the approved services of each module, from its Security
 // Policy: the algorithm in Table 6 (Approved Algorithms) and the service in
 // Table 14 of 5581 or Table 12 of 5247 (Approved Services). A use gets one
@@ -623,10 +706,10 @@ func RuleByID(id string) (Rule, bool) {
 }
 
 // Rules returns every rule: those RuleFor checks, in order, the rule for C
-// symbols in a binary, the use rules, the approved services, and the rule
-// for unassessed uses.
+// symbols in a binary, the use rules, the interface rules, the approved
+// services, and the rule for unassessed uses.
 func Rules() []Rule {
-	return slices.Concat(rules, []Rule{cCrypto}, useRules, approvedRules, []Rule{unassessed})
+	return slices.Concat(rules, []Rule{cCrypto}, useRules, interfaceRules, approvedRules, []Rule{unassessed})
 }
 
 // SourceRules returns the rules that apply to source with module version

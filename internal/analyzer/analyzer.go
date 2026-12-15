@@ -52,6 +52,11 @@ type Config struct {
 	// waiver records the program owner's decision, and a dependency's
 	// author can't make it (docs/design/initial.md, Waivers).
 	IgnoreComments bool
+	// Standard reports whether the package at an import path is in the
+	// standard library, or is nil when none is analyzed. The standard
+	// library's hashes and ciphers are the module's, or have rules, so its
+	// types aren't implementations of their own.
+	Standard func(pkg string) bool
 }
 
 // Result is what the analyzer finds in a package, in source order.
@@ -123,8 +128,21 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 
 	in := inspector.New(files)
 	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
-	for c := range in.Root().Preorder((*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
+	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
+	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
 		switch n := c.Node().(type) {
+		case *ast.FuncDecl:
+			fn, r, ok := implementation(pass, n)
+			if std || !ok {
+				continue
+			}
+			before := len(uses)
+			add(n.Name.Pos(), fn, "", "", r)
+			// The method is the use's own code, which fipsy scan's
+			// reachability names as reach.FuncID does.
+			if len(uses) > before {
+				uses[before].Caller = fn.FullName()
+			}
 		case *ast.SelectorExpr:
 			// A method is always referred to through a selector, so
 			// (crypto.Hash).New is handled here, with its receiver.
@@ -394,4 +412,109 @@ func symbolName(fn *types.Func) string {
 		return "(*" + name + ")." + fn.Name()
 	}
 	return name + "." + fn.Name()
+}
+
+type cryptoInterface struct {
+	name string
+	// methods are the methods that compute, in order. The first that a
+	// type declares itself, rather than gets from an embedded field, is
+	// the use.
+	methods []string
+	iface   *types.Interface
+}
+
+// cryptoInterfaces are the interfaces that a hash, MAC, cipher, or mode
+// implements, by full name. No method that computes is in two of them.
+// They're built here, so a package needn't import hash or crypto/cipher for
+// its types to be checked.
+var cryptoInterfaces = func() []cryptoInterface {
+	bytes, integer := types.NewSlice(types.Typ[types.Byte]), types.Typ[types.Int]
+	errType := types.Universe.Lookup("error").Type()
+	m := func(name string, params []types.Type, results ...types.Type) *types.Func {
+		vars := func(ts []types.Type) *types.Tuple {
+			var vs []*types.Var
+			for _, t := range ts {
+				vs = append(vs, types.NewParam(token.NoPos, nil, "", t))
+			}
+			return types.NewTuple(vs...)
+		}
+		return types.NewFunc(token.NoPos, nil, name, types.NewSignatureType(nil, nil, nil, vars(params), vars(results), false))
+	}
+	iface := func(methods ...*types.Func) *types.Interface {
+		return types.NewInterfaceType(methods, nil).Complete()
+	}
+	blockSize := func() *types.Func { return m("BlockSize", nil, integer) }
+	dstSrc := []types.Type{bytes, bytes}
+	four := []types.Type{bytes, bytes, bytes, bytes}
+	return []cryptoInterface{
+		// A Write of its own only feeds data to a hash: an embedded hash's
+		// Sum still computes the digest.
+		{"hash.Hash", []string{"Sum"}, iface(
+			m("Write", []types.Type{bytes}, integer, errType), m("Sum", []types.Type{bytes}, bytes),
+			m("Reset", nil), m("Size", nil, integer), blockSize())},
+		{"crypto/cipher.Block", []string{"Encrypt", "Decrypt"}, iface(blockSize(), m("Encrypt", dstSrc), m("Decrypt", dstSrc))},
+		{"crypto/cipher.Stream", []string{"XORKeyStream"}, iface(m("XORKeyStream", dstSrc))},
+		{"crypto/cipher.BlockMode", []string{"CryptBlocks"}, iface(blockSize(), m("CryptBlocks", dstSrc))},
+		{"crypto/cipher.AEAD", []string{"Seal", "Open"}, iface(
+			m("NonceSize", nil, integer), m("Overhead", nil, integer),
+			m("Seal", four, bytes), m("Open", four, bytes, errType))},
+	}
+}()
+
+// implementation returns the method fd declares and its rule when fd is
+// the use of a type that implements one of cryptoInterfaces, through *T if
+// not T, in a package no RuleFor rule covers: the first method that
+// computes, such as Sum or Seal, that the type declares itself. A wrapper
+// whose methods that compute are all promoted from an embedded field gets
+// no use of its own. The caller skips the standard library.
+func implementation(pass *analysis.Pass, fd *ast.FuncDecl) (*types.Func, policy.Rule, bool) {
+	i := slices.IndexFunc(cryptoInterfaces, func(c cryptoInterface) bool { return slices.Contains(c.methods, fd.Name.Name) })
+	if fd.Recv == nil || i < 0 || policy.Classified(pass.Pkg.Path()) {
+		return nil, policy.Rule{}, false
+	}
+	c := cryptoInterfaces[i]
+	fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+	if !ok {
+		return nil, policy.Rule{}, false
+	}
+	recv := fn.Signature().Recv().Type()
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = p.Elem()
+	}
+	named, ok := types.Unalias(recv).(*types.Named)
+	if !ok || !implements(named, c.iface) || firstDeclared(named, c.methods) != fd.Name.Name {
+		return nil, policy.Rule{}, false
+	}
+	r, ok := policy.InterfaceRule(c.name, named.Obj().Pkg().Path()+"."+named.Obj().Name())
+	return fn, r, ok
+}
+
+// firstDeclared returns the first of methods that *named declares itself
+// rather than gets from an embedded field, or "".
+func firstDeclared(named *types.Named, methods []string) string {
+	ms := types.NewMethodSet(types.NewPointer(named))
+	for _, m := range methods {
+		if sel := ms.Lookup(nil, m); sel != nil && len(sel.Index()) == 1 {
+			return m
+		}
+	}
+	return ""
+}
+
+// implements reports whether *named implements iface. A generic type's
+// methods can match only once it's instantiated, as XORKeyStream(dst, src
+// B) does with B = []byte, so for one it's enough that *named has a method
+// of each name.
+func implements(named *types.Named, iface *types.Interface) bool {
+	ptr := types.NewPointer(named)
+	if named.TypeParams().Len() == 0 {
+		return types.Implements(ptr, iface)
+	}
+	ms := types.NewMethodSet(ptr)
+	for m := range iface.Methods() {
+		if ms.Lookup(nil, m.Name()) == nil {
+			return false
+		}
+	}
+	return true
 }

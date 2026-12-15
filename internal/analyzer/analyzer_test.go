@@ -34,6 +34,13 @@ var fixtures = []struct {
 	{name: "a //line directive naming a test file", pkg: "linedirective"},
 	{name: "approved services of v1.26.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes}},
 	{name: "approved services of v1.0.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
+	{name: "implementations of cryptography interfaces", pkg: "implementations"},
+	{name: "an exempt implementation", pkg: "github.com/cespare/xxhash/v2"},
+	{
+		name: "an implementation in the standard library", pkg: "stdimpl",
+		cfg: analyzer.Config{Standard: func(pkg string) bool { return pkg == "stdimpl" }},
+	},
+	{name: "an implementation in a package a rule covers", pkg: "golang.org/x/crypto/blake2b"},
 	{
 		name: "unassessed uses in fail_on", pkg: "unassessed",
 		cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, Module: "v1.26.0", FailOn: policy.Classes},
@@ -190,5 +197,25 @@ func TestAnalyzer_coversRules(t *testing.T) {
 		if !seen[r.ID] && !slices.Contains(linkedOnly, r.ID) {
 			t.Errorf("no fixture triggers rule %s", r.ID)
 		}
+	}
+}
+
+// TestAnalyzer_implementationCaller checks that an implementation's use
+// names its method as the caller, for reachability.
+func TestAnalyzer_implementationCaller(t *testing.T) {
+	t.Parallel()
+
+	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{}), "implementations")
+	uses := results[0].Result.(analyzer.Result).Uses
+	if len(uses) != 9 {
+		t.Fatalf("uses = %+v, want 9", uses)
+	}
+	for _, u := range uses {
+		if u.Caller != u.Function {
+			t.Errorf("use %s: caller %q, want the method", u.Function, u.Caller)
+		}
+	}
+	if u := uses[0]; u.Function != "(*implementations.digest).Sum" || u.Rule != "hash-implementation" || u.Line != 14 {
+		t.Errorf("uses[0] = %+v, want hash-implementation at (*implementations.digest).Sum, line 14", u)
 	}
 }

@@ -74,7 +74,10 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 			m := act.Package.Module
 			res := act.Result.(analyzer.Result)
 			for _, u := range res.Uses {
-				u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+				// An implementation's use is its own method, which the analyzer names.
+				if u.Caller == "" {
+					u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+				}
 				u.Module, u.File = moduleIDOrEmpty(m), moduleFile(m, u.File)
 				out.uses = append(out.uses, u)
 			}

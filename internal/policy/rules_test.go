@@ -384,3 +384,53 @@ func TestImplements(t *testing.T) {
 		})
 	}
 }
+
+func TestInterfaceRule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		iface, typ string
+		want       string
+	}{
+		{iface: "hash.Hash", typ: "example.com/p.digest", want: "hash-implementation"},
+		{iface: "crypto/cipher.Block", typ: "example.com/p.block", want: "cipher-implementation"},
+		{iface: "crypto/cipher.AEAD", typ: "example.com/p.aead", want: "cipher-implementation"},
+		{iface: "hash.Hash", typ: "github.com/cespare/xxhash/v2.Digest"},
+		{iface: "hash.Hash", typ: "golang.org/x/crypto/ssh.truncatingMAC"},
+		{iface: "crypto/cipher.Stream", typ: "golang.org/x/crypto/ssh.noneCipher"},
+		// An exemption is for its own rule's interfaces only.
+		{iface: "crypto/cipher.Stream", typ: "github.com/cespare/xxhash/v2.Digest", want: "cipher-implementation"},
+		{iface: "io.Writer", typ: "example.com/p.digest"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.iface+" "+tt.typ, func(t *testing.T) {
+			t.Parallel()
+
+			r, ok := policy.InterfaceRule(tt.iface, tt.typ)
+			if ok != (tt.want != "") || r.ID != tt.want {
+				t.Errorf("InterfaceRule(%q, %q) = %q, %t, want %q", tt.iface, tt.typ, r.ID, ok, tt.want)
+			}
+			if ok && r.Class != policy.ClassUnknown {
+				t.Errorf("class = %s, want unknown", r.Class)
+			}
+		})
+	}
+}
+
+func TestClassified(t *testing.T) {
+	t.Parallel()
+
+	for pkg, want := range map[string]bool{
+		"golang.org/x/crypto/blake2b":                       true,
+		"golang.org/x/crypto/sha3":                          true,
+		"github.com/cloudflare/circl/sign/ed448":            true,
+		"golang.org/x/crypto/ssh":                           false,
+		"github.com/cespare/xxhash/v2":                      false,
+		"example.com/app":                                   false,
+		"golang.org/x/crypto/ed25519/internal/edwards25519": true,
+	} {
+		if got := policy.Classified(pkg); got != want {
+			t.Errorf("Classified(%q) = %t, want %t", pkg, got, want)
+		}
+	}
+}
