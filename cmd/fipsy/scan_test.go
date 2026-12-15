@@ -1067,8 +1067,9 @@ func TestScan_moduleRules(t *testing.T) {
 		wantCode  int
 		want      []string
 	}{
-		// sha256.New, a function value here, is approved. pbkdf2.Key isn't
-		// in the approved table yet.
+		// sha256.New, a function value here, is approved. With v1.0.0,
+		// pbkdf2.Key's iteration count and key length break no rule, but
+		// they're below what an approval needs.
 		{gofips140: "v1.26.0", wantCode: 1, want: []string{"pbkdf2-iterations", "pbkdf2-key", "sha256-5581"}},
 		{gofips140: "v1.0.0-c2097c7c", wantCode: 0, want: []string{"sha256-5247", "unassessed"}},
 	}
@@ -1494,7 +1495,7 @@ func TestScan_postQuantum(t *testing.T) {
 		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantRules: []string{"unassessed", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
 		// GOFIPS140=latest names no module, so fipsy can't tell.
 		{name: "ML-DSA, latest", main: mldsaMain, gofips140: "latest", wantCode: 1, wantRules: []string{"mldsa-module-unknown", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
-		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantRules: []string{"unassessed"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantRules: []string{"mlkem-5247"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
 		// GenerateKey is a method of the interface hpke.KEM, so it isn't a use.
 		{name: "HPKE", main: hpkeMain, gofips140: "v1.26.0", wantRules: []string{"unassessed"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
 		{name: "neither", main: plainMain, gofips140: "v1.26.0"},
@@ -1651,7 +1652,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  83 source rules: des, dsa, md5, ",
+		", module-required\n  88 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

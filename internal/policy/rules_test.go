@@ -88,6 +88,19 @@ func TestApprovedRule_functions(t *testing.T) {
 		if len(r.Functions) == 0 {
 			t.Errorf("%s: no functions", r.ID)
 		}
+		// fipsy doesn't depend on golang.org/x/crypto. An approved function
+		// there has to forward to the standard library at a late version,
+		// and not at an early one.
+		if strings.HasPrefix(r.Package, "golang.org/x/crypto/") {
+			for _, fn := range r.Functions {
+				_, late := policy.RuleFor(r.Package, fn, map[string]string{"golang.org/x/crypto": "v9.9.9"})
+				_, early := policy.RuleFor(r.Package, fn, map[string]string{"golang.org/x/crypto": "v0.0.1"})
+				if late || !early {
+					t.Errorf("%s: %s.%s doesn't forward to the standard library", r.ID, r.Package, fn)
+				}
+			}
+			continue
+		}
 		pkg, err := imp.Import(r.Package)
 		if err != nil {
 			t.Fatalf("%s: %v", r.ID, err)

@@ -70,6 +70,8 @@ var cases = []struct {
 	{"hpkeNewAEADChaCha20Poly1305", hpkeNewAEADChaCha20Poly1305},
 	{"hpkeNewKEMX25519", hpkeNewKEMX25519},
 	{"mlkemEncapsulate", mlkemEncapsulate},
+	{"mlkem768", mlkem768},
+	{"mlkemFromSeed", mlkemFromSeed},
 	{"mldsaSign", mldsaSign},
 	{"mldsaVerify", mldsaVerify},
 	{"randPrime", randPrime},
@@ -77,6 +79,7 @@ var cases = []struct {
 	{"hmacShortKey", hmacShortKey},
 	{"hmacFNV", hmacFNV},
 	{"hkdfApproved", hkdfApproved},
+	{"hkdfExtractExpand", hkdfExtractExpand},
 	{"hkdfShortSecret", hkdfShortSecret},
 	{"hkdfFNV", hkdfFNV},
 	{"pbkdf2Approved", pbkdf2Approved},
@@ -387,6 +390,32 @@ func mlkemEncapsulate() error {
 	return nil
 }
 
+// mlkem768 generates a key, encapsulates to it, and decapsulates.
+func mlkem768() error {
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		return err
+	}
+	_, ct := dk.EncapsulationKey().Encapsulate()
+	_, err = dk.Decapsulate(ct)
+	return err
+}
+
+// mlkemFromSeed makes a key from a seed, which is unassessed, and
+// encapsulates to its parsed encapsulation key.
+func mlkemFromSeed() error {
+	dk, err := mlkem.NewDecapsulationKey1024(make([]byte, mlkem.SeedSize))
+	if err != nil {
+		return err
+	}
+	ek, err := mlkem.NewEncapsulationKey1024(dk.EncapsulationKey().Bytes())
+	if err != nil {
+		return err
+	}
+	ek.Encapsulate()
+	return nil
+}
+
 func mldsaSign() error {
 	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
@@ -447,6 +476,16 @@ func hmacFNV() error {
 
 func hkdfApproved() error {
 	_, err := hkdf.Key(sha256.New, make([]byte, 16), nil, "", 16)
+	return err
+}
+
+// hkdfExtractExpand runs the two steps apart. fipsy doesn't track
+// Extract's output length, so Expand gets a key of known length.
+func hkdfExtractExpand() error {
+	if _, err := hkdf.Extract(sha256.New, make([]byte, 16), nil); err != nil {
+		return err
+	}
+	_, err := hkdf.Expand(sha256.New, make([]byte, 32), "", 16)
 	return err
 }
 

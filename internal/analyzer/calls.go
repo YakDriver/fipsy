@@ -653,6 +653,28 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 			}
 		}
 	}
+	// An approval needs every minimum met, including those of rules that
+	// don't cover the module, such as PBKDF2's key length with v1.0.0:
+	// below one, the use isn't a finding, but it isn't approved either.
+	for _, p := range check.Params {
+		if slices.Contains(check.Covering(k.cfg.Module), p) || p.Kind == policy.ParamHash {
+			continue
+		}
+		if p.Index >= len(call.Args) {
+			passed = false
+			continue
+		}
+		var n int
+		var ok bool
+		if p.Kind == policy.ParamBytes {
+			n, ok = k.byteLen(call.Args[p.Index], 0)
+		} else {
+			n, ok = k.intValue(call.Args[p.Index], 0)
+		}
+		if !ok || n < p.Min {
+			passed = false
+		}
+	}
 	for i := range bad {
 		k.add(pos, fn, bad[i], "", k.rule(rules[i]))
 	}
