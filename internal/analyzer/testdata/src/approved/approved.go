@@ -169,7 +169,7 @@ func replaceReader() {
 	ed25519.GenerateKey(rand.Reader) // want `crypto/ed25519.GenerateKey \(unassessed\)`
 }
 
-func signatures(msg, digest, sig []byte, parsed *rsa.PrivateKey, c elliptic.Curve, pub ed25519.PublicKey, edk ed25519.PrivateKey) {
+func signatures(msg, digest, sig, seed []byte, parsed *rsa.PrivateKey, c elliptic.Curve, pub ed25519.PublicKey, edk ed25519.PrivateKey) {
 	priv, _ := rsa.GenerateKey(rand.Reader, 3072)                                  // want `crypto/rsa.GenerateKey \(approved\)`
 	rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest)                             // want `crypto/rsa.SignPKCS1v15 \(approved\): RSA signature generation and verification`
 	rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA512, digest, sig)                // want `crypto/rsa.VerifyPKCS1v15 \(approved\)`
@@ -196,8 +196,11 @@ func signatures(msg, digest, sig []byte, parsed *rsa.PrivateKey, c elliptic.Curv
 	h := sha3.New256()                                       // want `crypto/sha3.New256 \(approved\)`
 	h.Write(msg)                                             // want `\(\*crypto/sha3.SHA3\).Write \(approved\)`
 	d := h.Sum(nil)                                          // want `\(\*crypto/sha3.SHA3\).Sum \(approved\)`
-	ek.Sign(rand.Reader, d, crypto.SHA3_256)                 // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\)`
-	ecdsa.Sign(rand.Reader, ek, d)                           // want `crypto/ecdsa.Sign \(approved\)`
+	ek.Sign(bytes.NewReader(seed), d, crypto.SHA3_256)       // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\)`
+	// Any code can set crypto/rand.Reader to nil, which makes the
+	// signature deterministic.
+	ek.Sign(rand.Reader, d, crypto.SHA3_256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	ecdsa.Sign(rand.Reader, ek, d)           // want `crypto/ecdsa.Sign \(approved\)`
 	// A deterministic signature hashes with (crypto.Hash).New.
 	ek.Sign(nil, d, crypto.SHA256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
 	// A digest fipsy can't trace, part of one, one after a prefix, or one
@@ -225,4 +228,30 @@ func signatures(msg, digest, sig []byte, parsed *rsa.PrivateKey, c elliptic.Curv
 	// Ed25519ctx, and a hash Sign rejects.
 	edk.Sign(nil, msg, &ed25519.Options{Context: "ctx"}) // want `\(crypto/ed25519.PrivateKey\).Sign with context: "ctx" \(not-allowed\)`
 	edk.Sign(nil, msg, crypto.SHA256)                    // want `\(crypto/ed25519.PrivateKey\).Sign \(unassessed\)`
+	// Nil options panic.
+	edk.Sign(nil, msg, nil) // want `\(crypto/ed25519.PrivateKey\).Sign \(unassessed\)`
+	var none *ed25519.Options = nil
+	ed25519.VerifyWithOptions(pub, msg, sig, none) // want `crypto/ed25519.VerifyWithOptions \(unassessed\)`
+}
+
+// signed returns the public half of a key it signs with.
+func signed(msg []byte) crypto.PublicKey {
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(msg)                                // want `crypto/sha256.Sum256 \(approved\)`
+	ecdsa.SignASN1(rand.Reader, ek, sum[:])                  // want `crypto/ecdsa.SignASN1 \(approved\)`
+	return ek.Public()                                       // want `\(\*crypto/ecdsa.PrivateKey\).Public \(unassessed\)`
+}
+
+// verifier returns public keys with a function that verifies with them.
+// The caller can replace a key, such as with a parsed one, before calling
+// the function.
+func verifier(digest, sig []byte) (*rsa.PublicKey, *ecdsa.PublicKey, func()) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)            // want `crypto/rsa.GenerateKey \(approved\)`
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	pub, epub := &priv.PublicKey, &ek.PublicKey
+	sum := sha256.Sum256(digest) // want `crypto/sha256.Sum256 \(approved\)`
+	return pub, epub, func() {
+		rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: pub \(unknown\)`
+		ecdsa.VerifyASN1(epub, sum[:], sig)                 // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+	}
 }

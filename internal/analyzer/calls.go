@@ -1025,11 +1025,13 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "(*crypto/ecdsa.PrivateKey).Sign":
 		// A nil random source makes a deterministic signature, whose hash
 		// comes from (crypto.Hash).New: no basis for approval. Otherwise the
-		// options only check the digest's length.
-		deterministic := k.mayBeNil(arg(0))
+		// options only check the digest's length. crypto/rand.Reader is a
+		// variable any code can set to nil, so only a value of a concrete
+		// type is surely not nil.
 		k.reader(&a, arg(0), false, true)
-		k.ecdsaOpts(&a, arg(2), deterministic)
-		pass = !deterministic && k.approvedECDSAKey(recv) && k.digest(arg(1), 0) && k.moduleRandom(arg(0), false)
+		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
+		hedged := arg(0) != nil && k.readerKind(arg(0), 0) == readerOther
+		pass = hedged && k.approvedECDSAKey(recv) && k.digest(arg(1), 0) && k.moduleRandom(arg(0), false)
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
@@ -1380,16 +1382,16 @@ func (k *checker) keyKept(v *types.Var, depth int) bool {
 		return false
 	}
 	for _, c := range k.locals.uses[v] {
-		if !k.keyUseKept(c, depth) {
+		if !k.keyUseKept(c, v, depth) {
 			return false
 		}
 	}
 	return true
 }
 
-// keyUseKept reports whether the key expression at c is kept, as for
-// keyKept.
-func (k *checker) keyUseKept(c inspector.Cursor, depth int) bool {
+// keyUseKept reports whether the key expression at c, which holds variable
+// v's key, is kept, as for keyKept.
+func (k *checker) keyUseKept(c inspector.Cursor, v *types.Var, depth int) bool {
 	if depth > maxDepth {
 		return false
 	}
@@ -1423,7 +1425,7 @@ climb:
 			// Public returns the key's public half. Called, its result is
 			// followed. As a method value, it can't be.
 			if call, ok := p.Parent().Node().(*ast.CallExpr); ok && call.Fun == x {
-				return k.keyUseKept(p.Parent(), depth+1)
+				return k.keyUseKept(p.Parent(), v, depth+1)
 			}
 			return false
 		}
@@ -1434,7 +1436,7 @@ climb:
 			return false
 		}
 		if slices.Contains(publicMethods, fn.FullName()) {
-			return k.keyUseKept(p, depth+1)
+			return k.keyUseKept(p, v, depth+1)
 		}
 		return true
 	case *ast.AssignStmt:
@@ -1449,11 +1451,24 @@ climb:
 		}
 	case *ast.ReturnStmt:
 		// A return from the function that declares the variable ends its
-		// uses. A function literal's return hands the key back to code that
-		// can still change it.
-		v := localVar(k.pass, c.Node().(*ast.Ident))
+		// uses, unless code there can run later, in a function literal or
+		// a go statement, and use the key, or a copy of it, after the
+		// caller changes it. A function literal's return hands the key
+		// back to code that can still change it.
 		for f := range p.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
-			return v != nil && f.Node().Pos() <= v.Pos() && v.Pos() < f.Node().End()
+			return f.Node().Pos() <= v.Pos() && v.Pos() < f.Node().End() && !runsLater(f)
+		}
+	}
+	return false
+}
+
+// runsLater reports whether function f holds code that may run after it
+// returns: a function literal, or a go statement. A deferred call finishes
+// before f's caller resumes.
+func runsLater(f inspector.Cursor) bool {
+	for c := range f.Preorder((*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
+		if c.Node() != f.Node() {
+			return true
 		}
 	}
 	return false
@@ -1825,14 +1840,14 @@ func (k *checker) ecdsaOpts(a *argFindings, opts ast.Expr, deterministic bool) {
 // hash. A crypto.Hash has no context, and with crypto.SHA512 the context is
 // Ed25519ph's. It reports whether the options resolve to pure Ed25519 or
 // Ed25519ph, the variants CAVP tested. Sign returns an error for any other
-// hash.
+// hash, and nil options panic.
 func (k *checker) ed25519Opts(a *argFindings, opts ast.Expr) bool {
 	if opts == nil {
 		a.notKnown("ed25519-unknown", valueArg)
 		return false
 	}
 	if k.pass.TypesInfo.Types[opts].IsNil() {
-		return true
+		return false
 	}
 	if isNamed(k.pass.TypesInfo.TypeOf(opts), "crypto.Hash") {
 		return k.ed25519Hash(opts)
@@ -1841,6 +1856,9 @@ func (k *checker) ed25519Opts(a *argFindings, opts ast.Expr) bool {
 	if !ok {
 		a.notKnown("ed25519-unknown", "opts: "+types.ExprString(opts))
 		return false
+	}
+	if fields == nil {
+		return false // A nil *ed25519.Options.
 	}
 	h := fields["Hash"]
 	ctx := fields["Context"]
