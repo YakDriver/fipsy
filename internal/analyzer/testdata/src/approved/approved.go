@@ -24,6 +24,8 @@ import (
 	"crypto/sha512"
 	"hash"
 	"hash/fnv"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func digests(b []byte) {
@@ -253,5 +255,24 @@ func verifier(digest, sig []byte) (*rsa.PublicKey, *ecdsa.PublicKey, func()) {
 	return pub, epub, func() {
 		rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: pub \(unknown\)`
 		ecdsa.VerifyASN1(epub, sum[:], sig)                 // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+	}
+}
+
+// kept passes keys to functions that keep them, so code can change them
+// later, and returns keys from a function literal, whose caller can change
+// them and call it again.
+func kept(digest, sig []byte) func() (*rsa.PublicKey, *ecdsa.PublicKey) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)                   // want `crypto/rsa.GenerateKey \(approved\)`
+	ssh.NewPublicKey(&priv.PublicKey)                               // want `golang.org/x/crypto/ssh.NewPublicKey \(unassessed\)`
+	rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: &priv.PublicKey \(unknown\)`
+
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)             // want `crypto/rsa.GenerateKey \(approved\)`
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(digest)                             // want `crypto/sha256.Sum256 \(approved\)`
+	return func() (*rsa.PublicKey, *ecdsa.PublicKey) {
+		pub, epub := &key.PublicKey, &ek.PublicKey
+		rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: pub \(unknown\)`
+		ecdsa.VerifyASN1(epub, sum[:], sig)                 // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+		return pub, epub
 	}
 }

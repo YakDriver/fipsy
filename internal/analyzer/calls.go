@@ -1325,7 +1325,7 @@ func (k *checker) keyOrigin(e ast.Expr, depth int) (gen *ast.CallExpr, origin st
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
-		if v := localVar(k.pass, x); v != nil && k.keyKept(v, depth) {
+		if v := localVar(k.pass, x); v != nil && k.keyKept(v, v, depth) {
 			if rhs := k.locals.value(v); rhs != nil {
 				return k.keyOrigin(rhs, depth+1)
 			}
@@ -1371,27 +1371,28 @@ func (k *checker) keyOrigin(e ast.Expr, depth int) (gen *ast.CallExpr, origin st
 }
 
 // keyKept reports whether every use of v, a local variable holding an RSA
-// or ECDSA key, leaves the key as it was made. A kept use passes the key, &v.PublicKey,
-// v.PublicKey, or v.Public() to a cryptography function or method, returns
-// it from the function that declares v, or copies it to a local variable
-// whose uses are kept. Any other use,
-// such as a write to a field or a call of another function, could change
-// the key.
-func (k *checker) keyKept(v *types.Var, depth int) bool {
+// or ECDSA key, leaves the key as it was made. A kept use passes the key,
+// &v.PublicKey, v.PublicKey, or v.Public() to one of keyReaders or a method
+// of the key, returns it from the function that declares root, the
+// variable the key was first followed to, or copies it to a local variable
+// whose uses are kept. Any other use could change the key, such as a write
+// to a field, or a call of a function that keeps the key, as
+// ssh.NewPublicKey does, for code that changes it later.
+func (k *checker) keyKept(v, root *types.Var, depth int) bool {
 	if depth > maxDepth {
 		return false
 	}
 	for _, c := range k.locals.uses[v] {
-		if !k.keyUseKept(c, v, depth) {
+		if !k.keyUseKept(c, root, depth) {
 			return false
 		}
 	}
 	return true
 }
 
-// keyUseKept reports whether the key expression at c, which holds variable
-// v's key, is kept, as for keyKept.
-func (k *checker) keyUseKept(c inspector.Cursor, v *types.Var, depth int) bool {
+// keyUseKept reports whether the key expression at c is kept, as for
+// keyKept with root.
+func (k *checker) keyUseKept(c inspector.Cursor, root *types.Var, depth int) bool {
 	if depth > maxDepth {
 		return false
 	}
@@ -1418,45 +1419,50 @@ climb:
 	case *ast.SelectorExpr:
 		// A method of the key, such as priv.Sign.
 		s, ok := k.pass.TypesInfo.Selections[x]
-		if !ok || x.X != n || s.Kind() != types.MethodVal || !isCryptoPkg(s.Obj().Pkg()) {
+		if !ok || x.X != n || s.Kind() != types.MethodVal || !keyMethod(s.Obj().Pkg()) {
 			return false
 		}
 		if s.Obj().Name() == "Public" {
 			// Public returns the key's public half. Called, its result is
 			// followed. As a method value, it can't be.
 			if call, ok := p.Parent().Node().(*ast.CallExpr); ok && call.Fun == x {
-				return k.keyUseKept(p.Parent(), v, depth+1)
+				return k.keyUseKept(p.Parent(), root, depth+1)
 			}
 			return false
 		}
 		return true
 	case *ast.CallExpr:
 		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
-		if !ok || !slices.Contains(x.Args, n.(ast.Expr)) || !isCryptoPkg(fn.Pkg()) {
+		if !ok || !slices.Contains(x.Args, n.(ast.Expr)) {
 			return false
 		}
-		if slices.Contains(publicMethods, fn.FullName()) {
-			return k.keyUseKept(p, v, depth+1)
+		name := fn.FullName()
+		switch {
+		case slices.Contains(publicMethods, name):
+			return k.keyUseKept(p, root, depth+1)
+		case fn.Signature().Recv() != nil:
+			// A method expression, such as (*rsa.PrivateKey).Sign(priv, ...).
+			return keyMethod(fn.Pkg())
 		}
-		return true
+		return slices.Contains(keyReaders, name) || slices.Contains(digestReaders, name)
 	case *ast.AssignStmt:
 		if i := slices.Index(x.Rhs, n.(ast.Expr)); i >= 0 && len(x.Lhs) == len(x.Rhs) {
-			return k.keyCopyKept(x.Lhs[i], depth)
+			return k.keyCopyKept(x.Lhs[i], root, depth)
 		}
 		// An assignment to the variable itself, which locals counts.
 		return n == c.Node() && slices.Contains(x.Lhs, n.(ast.Expr))
 	case *ast.ValueSpec:
 		if i := slices.Index(x.Values, n.(ast.Expr)); i >= 0 && len(x.Names) == len(x.Values) {
-			return k.keyCopyKept(x.Names[i], depth)
+			return k.keyCopyKept(x.Names[i], root, depth)
 		}
 	case *ast.ReturnStmt:
-		// A return from the function that declares the variable ends its
+		// A return from the function that declares root ends the key's
 		// uses, unless code there can run later, in a function literal or
 		// a go statement, and use the key, or a copy of it, after the
 		// caller changes it. A function literal's return hands the key
 		// back to code that can still change it.
 		for f := range p.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
-			return f.Node().Pos() <= v.Pos() && v.Pos() < f.Node().End() && !runsLater(f)
+			return f.Node().Pos() <= root.Pos() && root.Pos() < f.Node().End() && !runsLater(f)
 		}
 	}
 	return false
@@ -1475,8 +1481,8 @@ func runsLater(f inspector.Cursor) bool {
 }
 
 // keyCopyKept reports whether a key assigned to lhs is kept: lhs is _ or
-// a local variable whose uses are kept.
-func (k *checker) keyCopyKept(lhs ast.Expr, depth int) bool {
+// a local variable whose uses are kept, as for keyKept with root.
+func (k *checker) keyCopyKept(lhs ast.Expr, root *types.Var, depth int) bool {
 	id, ok := lhs.(*ast.Ident)
 	if !ok {
 		return false
@@ -1485,17 +1491,26 @@ func (k *checker) keyCopyKept(lhs ast.Expr, depth int) bool {
 		return true
 	}
 	v := localVar(k.pass, id)
-	return v != nil && k.keyKept(v, depth+1)
+	return v != nil && k.keyKept(v, root, depth+1)
 }
 
-// isCryptoPkg reports whether pkg is the standard library's or
-// golang.org/x/crypto's cryptography, which doesn't change a key it's given.
-func isCryptoPkg(pkg *types.Package) bool {
-	if pkg == nil {
-		return false
-	}
-	p := pkg.Path()
-	return p == "crypto" || strings.HasPrefix(p, "crypto/") || strings.HasPrefix(p, "golang.org/x/crypto/")
+// keyMethod reports whether a method of package pkg, called on a key,
+// leaves it as it was: pkg declares the key's types, or the elliptic.Curve
+// an ECDSA key embeds. None of their methods return the key itself but
+// Public, which keyUseKept follows.
+func keyMethod(pkg *types.Package) bool {
+	return pkg != nil && slices.Contains([]string{"crypto/rsa", "crypto/ecdsa", "crypto/elliptic"}, pkg.Path())
+}
+
+// keyReaders are the functions, besides digestReaders, that only read a
+// key they're given: RSA encryption, and crypto/x509's encodings and
+// certificates, which return bytes.
+var keyReaders = []string{
+	"crypto/rsa.EncryptOAEP", "crypto/rsa.EncryptOAEPWithOptions", "crypto/rsa.DecryptOAEP",
+	"crypto/rsa.EncryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15SessionKey",
+	"crypto/x509.MarshalPKCS1PrivateKey", "crypto/x509.MarshalPKCS1PublicKey", "crypto/x509.MarshalPKCS8PrivateKey",
+	"crypto/x509.MarshalPKIXPublicKey", "crypto/x509.MarshalECPrivateKey",
+	"crypto/x509.CreateCertificate", "crypto/x509.CreateCertificateRequest",
 }
 
 // cryptoHash checks a crypto.Hash argument, reporting a value other than

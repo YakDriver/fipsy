@@ -183,7 +183,8 @@ func changedKeys(loaded *rsa.PrivateKey, digest []byte) {
 	change(passed)
 	rsa.SignPKCS1v15(nil, passed, crypto.SHA256, digest) // want `with key: passed \(unknown\)`
 
-	// Cryptography functions, methods, copies, and returns keep the key.
+	// Functions that only read the key, its methods, copies, and returns
+	// keep it.
 	kept, _ := rsa.GenerateKey(rand.Reader, 2048)
 	kept.Precompute()
 	copied := kept
