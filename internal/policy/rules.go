@@ -649,6 +649,8 @@ var approvedRules = []Rule{
 	approved("x-pbkdf2-5581", v126, "golang.org/x/crypto/pbkdf2", pbkdf2v126+forwards, "Key"),
 	approved("x-hkdf-5247", v10, "golang.org/x/crypto/hkdf", hkdfv10+forwards, "Extract"),
 	approved("x-pbkdf2-5247", v10, "golang.org/x/crypto/pbkdf2", pbkdf2v10+forwards, "Key"),
+	approved("aes-5581", v126, "crypto/cipher", aesv126, aesFuncs...),
+	approved("aes-5247", v10, "crypto/cipher", aesv10, aesFuncs...),
 	approved("mlkem-5581", v126, "crypto/mlkem", mlkemv126, mlkemFuncs...),
 	approved("mlkem-5247", v10, "crypto/mlkem", mlkemv10, mlkemFuncs...),
 }
@@ -664,6 +666,10 @@ var (
 		"(*SHA3).Write", "(*SHA3).Sum", "(*SHA3).Reset", "(*SHA3).Size", "(*SHA3).BlockSize",
 	}
 	hkdfFuncs = []string{"Key", "Extract", "Expand"}
+	// Modes over a block from crypto/aes.NewCipher, and NewGCM only when
+	// the AEAD only decrypts. The block's own Encrypt and Decrypt are ECB,
+	// and aes.NewCipher makes a key schedule, not the service.
+	aesFuncs = []string{"NewCBCEncrypter", "NewCBCDecrypter", "NewCTR", "NewGCMWithRandomNonce", "NewGCM"}
 	// Key generation from the module's DRBG, the encapsulation key's check
 	// when it's parsed, encapsulation, and decapsulation. Table 14's ML-KEM
 	// Key Generation service has no inputs, so a key from the caller's
@@ -694,6 +700,9 @@ const (
 	pbkdf2v10  = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key."
 	mlkemv10   = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): ML-KEM key generation, encapsulation, and decapsulation in modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and §2.10). 5247's approved services have no ML-KEM row of their own. Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	forwards   = " golang.org/x/crypto forwards to the standard library at this version."
+
+	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
+	aesv10  = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
 )
 
 // approved returns an approved-service rule. With the target's module

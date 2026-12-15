@@ -48,6 +48,7 @@ var cases = []struct {
 }{
 	{"sha256Sum", sha256Sum},
 	{"aesCBC", aesCBC},
+	{"aesCBCDecrypt", aesCBCDecrypt},
 	{"aesCTR", aesCTR},
 	{"gcmRandomNonce", gcmRandomNonce},
 	{"gcmCallerNonce", gcmCallerNonce},
@@ -178,7 +179,18 @@ func aesCBC() error {
 	if err != nil {
 		return err
 	}
-	cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize))
+	buf := make([]byte, aes.BlockSize)
+	cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize)).CryptBlocks(buf, buf)
+	return nil
+}
+
+func aesCBCDecrypt() error {
+	block, err := aes.NewCipher(make([]byte, 32))
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, aes.BlockSize)
+	cipher.NewCBCDecrypter(block, make([]byte, aes.BlockSize)).CryptBlocks(buf, buf)
 	return nil
 }
 
@@ -187,7 +199,8 @@ func aesCTR() error {
 	if err != nil {
 		return err
 	}
-	cipher.NewCTR(block, make([]byte, aes.BlockSize))
+	buf := make([]byte, 20)
+	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(buf, buf)
 	return nil
 }
 
@@ -196,8 +209,12 @@ func gcmRandomNonce() error {
 	if err != nil {
 		return err
 	}
-	_, err = cipher.NewGCMWithRandomNonce(block)
-	return err
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return err
+	}
+	aead.Seal(nil, nil, []byte("message"), nil)
+	return nil
 }
 
 func gcmCallerNonce() error {
