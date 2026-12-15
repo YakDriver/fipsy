@@ -123,8 +123,20 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 
 	in := inspector.New(files)
 	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
-	for c := range in.Root().Preorder((*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
+	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
 		switch n := c.Node().(type) {
+		case *ast.FuncDecl:
+			fn, r, ok := implementation(pass, n)
+			if !ok {
+				continue
+			}
+			before := len(uses)
+			add(n.Name.Pos(), fn, "", "", r)
+			// The method is the use's own code, which fipsy scan's
+			// reachability names as reach.FuncID does.
+			if len(uses) > before {
+				uses[before].Caller = fn.FullName()
+			}
 		case *ast.SelectorExpr:
 			// A method is always referred to through a selector, so
 			// (crypto.Hash).New is handled here, with its receiver.
@@ -394,4 +406,74 @@ func symbolName(fn *types.Func) string {
 		return "(*" + name + ")." + fn.Name()
 	}
 	return name + "." + fn.Name()
+}
+
+type cryptoInterface struct {
+	name, method string
+	iface        *types.Interface
+}
+
+// cryptoInterfaces are the interfaces that a hash, MAC, cipher, or mode
+// implements, by full name, each with the method that computes, whose
+// declaration is the use. No two have the same method. They're built here,
+// so a package needn't import hash or crypto/cipher for its types to be
+// checked.
+var cryptoInterfaces = func() []cryptoInterface {
+	bytes, integer := types.NewSlice(types.Typ[types.Byte]), types.Typ[types.Int]
+	errType := types.Universe.Lookup("error").Type()
+	m := func(name string, params []types.Type, results ...types.Type) *types.Func {
+		vars := func(ts []types.Type) *types.Tuple {
+			var vs []*types.Var
+			for _, t := range ts {
+				vs = append(vs, types.NewParam(token.NoPos, nil, "", t))
+			}
+			return types.NewTuple(vs...)
+		}
+		return types.NewFunc(token.NoPos, nil, name, types.NewSignatureType(nil, nil, nil, vars(params), vars(results), false))
+	}
+	iface := func(methods ...*types.Func) *types.Interface {
+		return types.NewInterfaceType(methods, nil).Complete()
+	}
+	blockSize := func() *types.Func { return m("BlockSize", nil, integer) }
+	dstSrc := []types.Type{bytes, bytes}
+	four := []types.Type{bytes, bytes, bytes, bytes}
+	return []cryptoInterface{
+		{"hash.Hash", "Sum", iface(
+			m("Write", []types.Type{bytes}, integer, errType), m("Sum", []types.Type{bytes}, bytes),
+			m("Reset", nil), m("Size", nil, integer), blockSize())},
+		{"crypto/cipher.Block", "Encrypt", iface(blockSize(), m("Encrypt", dstSrc), m("Decrypt", dstSrc))},
+		{"crypto/cipher.Stream", "XORKeyStream", iface(m("XORKeyStream", dstSrc))},
+		{"crypto/cipher.BlockMode", "CryptBlocks", iface(blockSize(), m("CryptBlocks", dstSrc))},
+		{"crypto/cipher.AEAD", "Seal", iface(
+			m("NonceSize", nil, integer), m("Overhead", nil, integer),
+			m("Seal", four, bytes), m("Open", four, bytes, errType))},
+	}
+}()
+
+// implementation returns the method fd declares and its rule when fd is
+// the method that computes, such as Sum, of a type that implements one of
+// cryptoInterfaces, through *T if not T, in a package no RuleFor rule
+// covers. A method promoted from an embedded field isn't declared here, so
+// a wrapper gets no use of its own. fipsy scan analyzes no standard library
+// package, whose implementations are the module's or have rules.
+func implementation(pass *analysis.Pass, fd *ast.FuncDecl) (*types.Func, policy.Rule, bool) {
+	i := slices.IndexFunc(cryptoInterfaces, func(c cryptoInterface) bool { return c.method == fd.Name.Name })
+	if fd.Recv == nil || i < 0 || policy.Classified(pass.Pkg.Path()) {
+		return nil, policy.Rule{}, false
+	}
+	c := cryptoInterfaces[i]
+	fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+	if !ok {
+		return nil, policy.Rule{}, false
+	}
+	recv := fn.Signature().Recv().Type()
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = p.Elem()
+	}
+	named, ok := types.Unalias(recv).(*types.Named)
+	if !ok || !types.Implements(types.NewPointer(named), c.iface) {
+		return nil, policy.Rule{}, false
+	}
+	r, ok := policy.InterfaceRule(c.name, named.Obj().Pkg().Path()+"."+named.Obj().Name())
+	return fn, r, ok
 }

@@ -1644,7 +1644,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  81 source rules: des, dsa, md5, ",
+		", module-required\n  83 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

@@ -238,6 +238,18 @@ func mdCriteria(b *strings.Builder, c criteria, module string) {
 		}
 		mdTable(b, []string{"ID", "Class", "Reason", "Source"}, rows)
 	})
+	var exempt [][]string
+	for _, r := range other {
+		for _, e := range r.Exempt {
+			exempt = append(exempt, []string{mdCode(e.Type), mdCode(r.ID), md(e.Reason), mdSource(e.Source)})
+		}
+	}
+	if len(exempt) > 0 {
+		mdDetails(b, count(len(exempt), "exempt type"), func() {
+			b.WriteString("These types implement an interface that a rule covers, but they aren't cryptography, or they only wrap cryptography that a rule classifies where it's made.\n\n")
+			mdTable(b, []string{"Type", "Rule", "Reason", "Source"}, exempt)
+		})
+	}
 }
 
 func mdBuildFindings(b *strings.Builder, findings []policy.Finding) {

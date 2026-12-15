@@ -145,10 +145,11 @@ func ownInterfaces(key, dst, src []byte, unknownEnc encrypter, enc encoder) {
 
 type sealer struct{ aead cipher.AEAD }
 
-// wrapper forwards to an embedded block, which may be AES.
+// wrapper forwards to an embedded block, which may be AES. Its own Encrypt
+// makes it an implementation that fipsy can't judge.
 type wrapper struct{ cipher.Block }
 
-func (w *wrapper) Encrypt(dst, src []byte) {
+func (w *wrapper) Encrypt(dst, src []byte) { // want `\(\*modes.wrapper\).Encrypt \(unknown\): A type outside the standard library implements cipher.Block`
 	w.Block.Encrypt(dst, src) // want `\(crypto/cipher.Block\).Encrypt with block: w.Block \(unknown\)`
 }
 

@@ -550,3 +550,47 @@ func TestScan_implementationGuarded(t *testing.T) {
 		t.Errorf("exit code %d, implementation uses = %q, want %q\n%s", code, got, want, stderr)
 	}
 }
+
+// TestScan_dependencyInterface checks a dependency's type that implements
+// hash.Hash, which main reaches through the type, and one that implements
+// cipher.Stream, which nothing reaches. Each use is the method that
+// computes, and its reachability is that method's.
+func TestScan_dependencyInterface(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(new(dep.Digest)) }\n",
+		"dep/dep.go": "package dep\n\ntype Digest struct{ n int }\n\n" +
+			"func (d *Digest) Write(p []byte) (int, error) { d.n += len(p); return len(p), nil }\n" +
+			"func (d *Digest) Sum(b []byte) []byte        { return append(b, byte(d.n)) }\n" +
+			"func (d *Digest) Reset()                     { d.n = 0 }\n" +
+			"func (d *Digest) Size() int                  { return 1 }\n" +
+			"func (d *Digest) BlockSize() int             { return 1 }\n\n" +
+			"type xor struct{}\n\nfunc (xor) XORKeyStream(dst, src []byte) { copy(dst, src) }\n",
+		"main_test.go": "package main\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	type got struct{ Rule, Function, Caller, Reach, File string }
+	var uses []got
+	for _, u := range r.Uses {
+		uses = append(uses, got{u.Rule, u.Function, u.Caller, u.Reach, u.File + ":" + strconv.Itoa(u.Line)})
+	}
+	want := []got{
+		{"hash-implementation", "(*example.com/dep.Digest).Sum", "(*example.com/dep.Digest).Sum", policy.ReachYes, "example.com/dep@v0.1.0/dep.go:6"},
+		{"cipher-implementation", "(example.com/dep.xor).XORKeyStream", "(example.com/dep.xor).XORKeyStream", policy.ReachNo, "example.com/dep@v0.1.0/dep.go:13"},
+	}
+	if !slices.Equal(uses, want) {
+		t.Fatalf("uses = %+v\nwant %+v", uses, want)
+	}
+	wantPath := []policy.Step{
+		{Name: "app.main", Kind: "function", Edge: "entry point"},
+		{Name: "example.com/dep.Digest", Kind: "type", Edge: "uses type"},
+		{Name: "(*example.com/dep.Digest).Sum", Kind: "function", Edge: "has method"},
+	}
+	if !slices.Equal(r.Uses[0].Path, wantPath) {
+		t.Errorf("path = %+v\nwant %+v", r.Uses[0].Path, wantPath)
+	}
+}

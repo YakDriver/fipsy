@@ -1143,7 +1143,10 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 			if m := act.Package.Module; m != nil {
 				u.Module = moduleID(m)
 			}
-			u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+			// An implementation's use is its own method, which the analyzer names.
+			if u.Caller == "" {
+				u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+			}
 		}
 		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
 		for _, name := range res.Matched {
