@@ -106,3 +106,17 @@ type apiMade interface{ Made() apiMadeT }
 type apiMadeT struct{}
 
 func (apiMadeT) MadeT() {}
+
+// Types an importer gets through a type parameter's constraint.
+
+func APIGeneric[T interface{ Next() apiConstrained }]() (v T) { return }
+
+type apiConstrained struct{}
+
+func (apiConstrained) Constrained() {}
+
+type APIBox[T interface{ apiBoxed | int }] struct{ v T }
+
+type apiBoxed struct{}
+
+func (apiBoxed) Boxed() {}

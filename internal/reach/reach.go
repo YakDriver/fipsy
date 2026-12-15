@@ -703,6 +703,15 @@ func (g *Graph) Exported(p *packages.Package) []string {
 	var out []string
 	seen := map[types.Type]bool{}
 	var root func(n *types.Named)
+	use := func(t types.Type) { g.named(t, seen, root) }
+	// An importer chooses a type argument, but a constraint names what
+	// it can get from one: New[V]().Next().M() when New's T is
+	// interface{ Next() dep.T }.
+	constraints := func(tps *types.TypeParamList) {
+		for tp := range tps.TypeParams() {
+			use(tp.Constraint())
+		}
+	}
 	root = func(n *types.Named) {
 		// An interface has no code, but its methods' signatures give an
 		// importer values, as p.Next().M() does. Through a type's fields
@@ -710,6 +719,7 @@ func (g *Graph) Exported(p *packages.Package) []string {
 		// p.X.Next().M() does. In the program, a call through an
 		// interface is an expression of the result's type, so only an
 		// importer needs this.
+		constraints(n.TypeParams())
 		if !types.IsInterface(n) {
 			out = append(out, g.names[g.typeNode(p.Fset, n)])
 			for _, t := range []types.Type{n, types.NewPointer(n)} {
@@ -720,7 +730,6 @@ func (g *Graph) Exported(p *packages.Package) []string {
 		}
 		g.named(n.Underlying(), seen, root)
 	}
-	use := func(t types.Type) { g.named(t, seen, root) }
 	scope := p.Types.Scope()
 	for _, name := range scope.Names() {
 		obj := scope.Lookup(name)
@@ -730,6 +739,7 @@ func (g *Graph) Exported(p *packages.Package) []string {
 		switch obj := obj.(type) {
 		case *types.Func:
 			out = append(out, FuncID(obj))
+			constraints(obj.Signature().TypeParams())
 			use(obj.Signature())
 		case *types.Var:
 			out = append(out, varID(obj))
@@ -927,9 +937,17 @@ func (g *Graph) named(t types.Type, seen map[types.Type]bool, f func(*types.Name
 		}
 	case *types.Interface:
 		// A named interface's methods are abstract, but their signatures,
-		// like an anonymous interface's, give values of other types.
+		// like an anonymous interface's, give values of other types, and
+		// so do a constraint's type terms.
 		for m := range t.Methods() {
 			g.named(m.Type(), seen, f)
+		}
+		for e := range t.EmbeddedTypes() {
+			g.named(e, seen, f)
+		}
+	case *types.Union:
+		for term := range t.Terms() {
+			g.named(term.Type(), seen, f)
 		}
 	}
 }
