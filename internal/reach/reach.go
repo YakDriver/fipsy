@@ -690,28 +690,39 @@ func (g *Graph) TestRoots() []string {
 
 // Exported returns the roots of p's exported API, for a package other
 // modules can import: its exported functions and package-level variables,
-// and its exported types other than interfaces. A type's root reaches its
-// methods and the types it contains, as its node does once code uses the
-// type, because an importer can use the type, by reflection too. p needs
-// types, and it should be added already.
+// and the named types an importer can use through them, other than
+// interfaces. Those are the types an exported type or alias is or is made
+// of, such as T in type Public = *dep.T, and those in an exported
+// function's signature or a variable's type: lib.New().M() reaches
+// (dep.T).M when New returns a dep.T. A type's root reaches its methods
+// and the types it contains, as its node does once code uses it, because
+// an importer can use the type, by reflection too. p needs types, and it
+// should be added already.
 func (g *Graph) Exported(p *packages.Package) []string {
 	var out []string
-	scope := p.Types.Scope()
-	for _, name := range scope.Names() {
-		switch obj := scope.Lookup(name).(type) {
-		case *types.Func:
-			if obj.Exported() {
-				out = append(out, FuncID(obj))
-			}
-		case *types.Var:
-			if obj.Exported() {
-				out = append(out, varID(obj))
-			}
-		case *types.TypeName:
-			n, ok := types.Unalias(obj.Type()).(*types.Named)
-			if obj.Exported() && ok && !types.IsInterface(n) {
+	seen := map[types.Type]bool{}
+	use := func(t types.Type) {
+		g.named(t, seen, func(n *types.Named) {
+			if !types.IsInterface(n) {
 				out = append(out, g.names[g.typeNode(p.Fset, n)])
 			}
+		})
+	}
+	scope := p.Types.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		if !obj.Exported() {
+			continue
+		}
+		switch obj := obj.(type) {
+		case *types.Func:
+			out = append(out, FuncID(obj))
+			use(obj.Signature())
+		case *types.Var:
+			out = append(out, varID(obj))
+			use(obj.Type())
+		case *types.TypeName:
+			use(obj.Type())
 		}
 	}
 	return out

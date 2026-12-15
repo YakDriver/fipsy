@@ -829,3 +829,30 @@ func TestScan_noEntryPoints(t *testing.T) {
 		t.Errorf("exit code = %d, stderr = %q; want 2 and no entry points", code, stderr.String())
 	}
 }
+
+// TestScan_entryCustomRand checks that the exported API's importer can set
+// cryptocustomrand=1: what the API links has an unknown random source, even
+// when main links it and doesn't set it.
+func TestScan_entryCustomRand(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"main.go": "package main\n\nimport \"app/lib\"\n\nfunc main() { lib.Exported() }\n",
+		"lib/lib.go": "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rsa\"\n)\n\n" +
+			"func Exported() { _, _ = rsa.GenerateKey(bytes.NewReader(nil), 2048) }\n",
+	}
+	for _, tt := range []struct {
+		args []string
+		want bool
+	}{
+		{want: true},
+		{args: []string{"--entry-points", "main"}, want: false},
+	} {
+		dir := entryModule(t, files)
+		r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
+		got := slices.ContainsFunc(r.Uses, func(u policy.Use) bool { return u.Package == "app/lib" && u.Rule == "rand-unknown" })
+		if got != tt.want {
+			t.Errorf("%q: rand-unknown in app/lib = %t, want %t\n%+v\n%s", tt.args, got, tt.want, r.Uses, stderr)
+		}
+	}
+}

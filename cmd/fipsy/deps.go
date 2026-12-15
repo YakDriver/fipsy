@@ -315,10 +315,19 @@ func entrySets(listing, mains []listedPackage, api map[string][]string, kinds []
 	return out
 }
 
-// linkedInits returns the initialization of the packages at from, by ID in
-// byID, and of every package they import, directly or not, sorted.
+// linkedInits returns the initialization of each package linked returns.
 func linkedInits(byID map[string]listedPackage, from []string) []string {
-	inits := map[string]bool{}
+	var out []string
+	for _, path := range linked(byID, from) {
+		out = append(out, reach.InitID(path))
+	}
+	return out
+}
+
+// linked returns the import paths of the packages at from, by ID in byID,
+// and of every package they import, directly or not, sorted.
+func linked(byID map[string]listedPackage, from []string) []string {
+	paths := map[string]bool{}
 	queue := slices.Clone(from)
 	for seen := map[string]bool{}; len(queue) > 0; {
 		id := queue[0]
@@ -328,10 +337,10 @@ func linkedInits(byID map[string]listedPackage, from []string) []string {
 		}
 		seen[id] = true
 		path, _, _ := strings.Cut(id, " ")
-		inits[reach.InitID(path)] = true
+		paths[path] = true
 		queue = append(queue, byID[id].Imports...)
 	}
-	return slices.Sorted(maps.Keys(inits))
+	return slices.Sorted(maps.Keys(paths))
 }
 
 // reachEntries returns what each of sets reaches, in order, and those

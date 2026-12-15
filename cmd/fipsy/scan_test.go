@@ -1128,7 +1128,12 @@ func TestScan_customRand(t *testing.T) {
 			t.Parallel()
 
 			dir := writeTree(t, files(tt.godebug))
-			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
+			// lib and other are importable. With their exported API as an
+			// entry point too, an importer could set cryptocustomrand=1, so
+			// their random sources would be unknown
+			// (TestScan_entryCustomRand).
+			args := slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget, tt.args)
+			r, code, stderr := scanJSON(t, args...)
 			got := map[string]string{}
 			for _, u := range r.Uses {
 				// Where Go ignores the random source, the use is unassessed.

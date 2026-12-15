@@ -466,6 +466,17 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		for _, p := range libs {
 			api[p.ImportPath] = true
 		}
+		// An importer of the exported API can set cryptocustomrand=1, so
+		// for what the API links, only a program that sets it is known.
+		byID := map[string]listedPackage{}
+		for _, p := range listing {
+			byID[p.ImportPath] = p
+		}
+		for _, path := range linked(byID, slices.Collect(maps.Keys(api))) {
+			if !cfg.CustomRand[path] {
+				delete(cfg.CustomRand, path)
+			}
+		}
 	}
 	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g, api)
 	if err != nil {

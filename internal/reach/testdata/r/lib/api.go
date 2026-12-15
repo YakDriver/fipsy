@@ -45,3 +45,24 @@ func APIGuarded() {
 }
 
 func apiSkipped() {}
+
+// Types an importer gets only through a signature, a variable's declared
+// type, or an alias.
+
+func APINew() (v apiReturned) { return }
+
+type apiReturned struct{}
+
+func (apiReturned) Returned() {}
+
+var APIDefault apiDeclared
+
+type apiDeclared struct{}
+
+func (apiDeclared) Declared() {}
+
+type APIPtrAlias = *apiPointed
+
+type apiPointed struct{}
+
+func (*apiPointed) Pointed() {}

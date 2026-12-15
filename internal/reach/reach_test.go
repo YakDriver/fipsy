@@ -299,13 +299,16 @@ func TestExported(t *testing.T) {
 
 	open, folded := g.ReachOpen(roots), g.Reach(roots)
 	for fn, want := range map[string]string{
-		"r/lib.apiHelper":            policy.ReachYes,
-		"(r/lib.APIType).method":     policy.ReachYes,
-		"(r/lib.apiField).String":    policy.ReachYes,
-		"r/lib.apiStored":            policy.ReachYes,
-		"(r/lib.apiAliased).Aliased": policy.ReachYes,
-		"r/lib.apiSkipped":           policy.ReachYes,
-		"r/lib.notAPI":               policy.ReachNo,
+		"r/lib.apiHelper":              policy.ReachYes,
+		"(r/lib.APIType).method":       policy.ReachYes,
+		"(r/lib.apiField).String":      policy.ReachYes,
+		"r/lib.apiStored":              policy.ReachYes,
+		"(r/lib.apiAliased).Aliased":   policy.ReachYes,
+		"r/lib.apiSkipped":             policy.ReachYes,
+		"(r/lib.apiReturned).Returned": policy.ReachYes,
+		"(r/lib.apiDeclared).Declared": policy.ReachYes,
+		"(*r/lib.apiPointed).Pointed":  policy.ReachYes,
+		"r/lib.notAPI":                 policy.ReachNo,
 	} {
 		if got := open.State(fn); got != want {
 			t.Errorf("ReachOpen: %s = %s, want %s", fn, got, want)
