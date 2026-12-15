@@ -195,9 +195,9 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests, f
 	}
 	s.Out = append(s.Out, scopeItem{Item: "//go:debug directives in test files", Reason: "They affect only test binaries."})
 	if foldFIPS {
-		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every main package runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those."})
+		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those."})
 	} else {
-		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Not every main package runs in FIPS 140-3 mode by default, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
+		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Not every program, main package or test binary, runs in FIPS 140-3 mode by default, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -368,9 +368,12 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	cfg.Module = moduleVersion(base.Module)
 	cfg.Waivers, cfg.Date = conf.Waivers, date
 	// In FIPS 140-3 mode, fips140.Enabled() is true, so the code its
-	// guards skip doesn't run. A main package not in FIPS 140-3 mode by
-	// default fails a build check, and its code can take either branch.
-	g := reach.Graph{FoldFIPS: !slices.ContainsFunc(pkgs, func(p listedPackage) bool { return !policy.FIPSMode(p.DefaultGODEBUG) })}
+	// guards skip doesn't run. A program not in FIPS 140-3 mode by default
+	// can take either branch: a main package then fails a build check,
+	// and with tests, a test binary can have its own //go:debug.
+	g := reach.Graph{FoldFIPS: !slices.ContainsFunc(listing, func(p listedPackage) bool {
+		return p.Name == "main" && !policy.FIPSMode(p.DefaultGODEBUG)
+	})}
 	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g)
 	if err != nil {
 		return err

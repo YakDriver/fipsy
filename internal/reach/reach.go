@@ -12,6 +12,7 @@
 package reach
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/doc"
@@ -201,9 +202,9 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 					}
 					continue
 				}
-				w.guards = w.findGuards(d.Body)
+				w.guards, w.gotos = w.findGuards(d.Body), findGotos(d.Body)
 				w.walk(from, d.Body)
-				w.guards = nil
+				w.guards, w.gotos = nil, nil
 			case *ast.GenDecl:
 				for _, s := range d.Specs {
 					if v, ok := s.(*ast.ValueSpec); ok {
@@ -306,6 +307,12 @@ type summarizer struct {
 	// guards are the function's local variables that hold
 	// fips140.Enabled() and that nothing else sets.
 	guards map[*types.Var]bool
+	// gotos are the labels the function's goto statements name.
+	gotos map[string]bool
+	// skipped is set inside code that a guard skips in FIPS 140-3 mode,
+	// where a store doesn't move to a variable's node: in FIPS 140-3 mode
+	// it never happens.
+	skipped bool
 }
 
 const fipsEnabled = "crypto/fips140.Enabled"
@@ -422,10 +429,22 @@ func (w summarizer) guard(e ast.Expr) (known, value bool) {
 	return false, false
 }
 
+// findGotos returns the labels that goto statements in body name.
+func findGotos(body *ast.BlockStmt) map[string]bool {
+	gotos := map[string]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if b, ok := n.(*ast.BranchStmt); ok && b.Tok == token.GOTO && b.Label != nil {
+			gotos[b.Label.Name] = true
+		}
+		return true
+	})
+	return gotos
+}
+
 // terminates reports whether s, a branch's body, ends by returning or
-// panicking, so the statements after its if statement don't run when it's
-// taken.
-func terminates(s ast.Stmt) bool {
+// calling the predeclared panic, so the statements after its if statement
+// don't run when it's taken.
+func (w summarizer) terminates(s ast.Stmt) bool {
 	b, ok := s.(*ast.BlockStmt)
 	if !ok || len(b.List) == 0 {
 		return false
@@ -439,16 +458,19 @@ func terminates(s ast.Stmt) bool {
 			return false
 		}
 		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
-		return ok && id.Name == "panic" && len(call.Args) == 1
+		if !ok {
+			return false
+		}
+		_, builtin := w.info.Uses[id].(*types.Builtin)
+		return builtin && id.Name == "panic"
 	}
 	return false
 }
 
 // stmts walks a statement list from the node from. With FoldFIPS, an if
-// statement whose condition is known in FIPS 140-3 mode walks its taken
-// branch from from, and its other branch from a branch node that a guarded
-// edge reaches. When the taken branch returns or panics, the statements
-// after the if statement go to the branch node too.
+// statement walks as ifStmt says. When it has a guard and its taken branch
+// returns or panics, the statements after it go to the guard's branch node
+// too, up to a label a goto names, which code before it can jump to.
 func (w summarizer) stmts(from int, list []ast.Stmt) {
 	for i, st := range list {
 		ifs, ok := st.(*ast.IfStmt)
@@ -456,36 +478,99 @@ func (w summarizer) stmts(from int, list []ast.Stmt) {
 			w.walk(from, st)
 			continue
 		}
-		known, value := w.guard(ifs.Cond)
-		if !known {
-			w.walk(from, st)
+		branch, ends := w.ifStmt(from, ifs)
+		if !ends {
 			continue
 		}
-		if ifs.Init != nil {
-			w.walk(from, ifs.Init)
-		}
-		w.walk(from, ifs.Cond)
-		var taken, skipped ast.Stmt = ifs.Body, ifs.Else
-		if !value {
-			taken, skipped = ifs.Else, ifs.Body
-		}
-		branch := w.g.node(w.pkg+"."+fipsEnabledName+"@"+posName(w.fset, ifs.Cond.Pos()), KindBranch)
-		w.g.body[branch] = true
-		w.g.link(from, branch, guarded)
-		if skipped != nil {
-			w.walk(branch, skipped)
-		}
-		if taken == nil {
-			continue
-		}
-		w.walk(from, taken)
-		if terminates(taken) {
-			for _, rest := range list[i+1:] {
-				w.walk(branch, rest)
+		rest := list[i+1:]
+		for j, st := range rest {
+			if l, ok := st.(*ast.LabeledStmt); ok && w.gotos[l.Label.Name] {
+				w.stmts(from, rest[j:])
+				return
 			}
+			w.skippedWalk(branch, st)
+		}
+		return
+	}
+}
+
+// ifStmt walks an if statement from from, with FoldFIPS. Operands of its
+// condition that && or || skips in FIPS 140-3 mode, and the branch its
+// condition rules out, go to a branch node, named for the condition's
+// position, that a guarded edge from from reaches. branch is that node, or
+// -1 when there's none, and ends reports whether the taken branch is known
+// and returns or panics.
+func (w summarizer) ifStmt(from int, ifs *ast.IfStmt) (branch int, ends bool) {
+	branch = -1
+	node := func() int {
+		if branch < 0 {
+			branch = w.g.node(w.pkg+"."+fipsEnabledName+"@"+posName(w.fset, ifs.Cond.Pos()), KindBranch)
+			w.g.body[branch] = true
+			w.g.link(from, branch, guarded)
+		}
+		return branch
+	}
+	if ifs.Init != nil {
+		w.walk(from, ifs.Init)
+	}
+	w.cond(from, ifs.Cond, node)
+	known, value := w.guard(ifs.Cond)
+	if !known {
+		w.walk(from, ifs.Body)
+		if ifs.Else != nil {
+			w.walk(from, ifs.Else)
+		}
+		return branch, false
+	}
+	var taken, skipped ast.Stmt = ifs.Body, ifs.Else
+	if !value {
+		taken, skipped = ifs.Else, ifs.Body
+	}
+	if skipped != nil {
+		w.skippedWalk(node(), skipped)
+	}
+	if taken == nil {
+		return branch, false
+	}
+	w.walk(from, taken)
+	if w.terminates(taken) {
+		return node(), true
+	}
+	return branch, false
+}
+
+// cond walks a condition from from, in evaluation order: the right operand
+// of an && whose left is false in FIPS 140-3 mode, or of an || whose left
+// is true, doesn't run, so it goes to node().
+func (w summarizer) cond(from int, e ast.Expr, node func() int) {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.NOT {
+			w.cond(from, x.X, node)
+			return
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.LAND || x.Op == token.LOR {
+			w.cond(from, x.X, node)
+			known, value := w.guard(x.X)
+			if known && value == (x.Op == token.LOR) {
+				w.skippedWalk(node(), x.Y)
+				return
+			}
+			w.cond(from, x.Y, node)
+			// The operator's own type is the condition's.
+			w.mention(from, w.info.Types[x].Type, map[types.Type]bool{})
 			return
 		}
 	}
+	w.walk(from, e)
+}
+
+// skippedWalk walks n, code a guard skips in FIPS 140-3 mode, from its
+// branch node.
+func (w summarizer) skippedWalk(branch int, n ast.Node) {
+	w.skipped = true
+	w.walk(branch, n)
 }
 
 // fipsEnabledName names a branch node: the guard's call, at its position.
@@ -647,6 +732,12 @@ func (w summarizer) walk(from int, n ast.Node) {
 			}
 			w.stmts(from, n.Body)
 			return false
+		case *ast.IfStmt:
+			if !g.FoldFIPS {
+				break
+			}
+			w.ifStmt(from, n)
+			return false
 		case *ast.FuncLit:
 			lit := g.node(LitID(w.fset, w.pkg, n.Pos()), KindFunction)
 			g.body[lit] = true
@@ -656,7 +747,13 @@ func (w summarizer) walk(from int, n ast.Node) {
 			}
 			g.link(from, lit, kind)
 			w.mention(from, info.Types[n].Type, seen)
-			w.walk(lit, n.Body)
+			// A literal outside a function declaration, in a package
+			// variable's initializer, has guards of its own.
+			lw := w
+			if lw.guards == nil && lw.gotos == nil {
+				lw.guards, lw.gotos = w.findGuards(n.Body), findGotos(n.Body)
+			}
+			lw.walk(lit, n.Body)
 			return false
 		case *ast.AssignStmt:
 			if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) {
@@ -664,7 +761,7 @@ func (w summarizer) walk(from int, n ast.Node) {
 			}
 			for i, lhs := range n.Lhs {
 				v := w.storedVar(lhs)
-				if v == nil || w.hasCall(n.Rhs[i]) {
+				if v == nil || w.skipped || w.hasCall(n.Rhs[i]) {
 					w.walk(from, lhs)
 					w.walk(from, n.Rhs[i])
 					continue
@@ -933,19 +1030,40 @@ func (g *Graph) Reach(roots []string) Result {
 	start(g.unproven, stateUnproven)
 	// What runs only outside FIPS 140-3 mode: guarded edges from what
 	// the program reaches, and everything past them that nothing else
-	// reaches.
+	// reaches. The seeds start at different depths, so they join the
+	// search in depth order, and each node keeps a shortest path.
+	type seed struct{ to, from, depth int }
+	var seeds []seed
 	for id := range n {
-		if r.state[id] == stateNone || r.state[id] == stateGuarded {
+		if r.state[id] == stateNone {
 			continue
 		}
 		for _, e := range g.out[id] {
 			if e.kind == guarded && r.state[e.to] == stateNone {
+				seeds = append(seeds, seed{e.to, id, r.depth[id] + 1})
+			}
+		}
+	}
+	slices.SortStableFunc(seeds, func(a, b seed) int { return cmp.Compare(a.depth, b.depth) })
+	for len(seeds) > 0 || len(queue) > 0 {
+		if len(seeds) > 0 && (len(queue) == 0 || seeds[0].depth <= r.depth[queue[0]]+1) {
+			sd := seeds[0]
+			seeds = seeds[1:]
+			if r.state[sd.to] == stateNone {
+				r.state[sd.to], r.parent[sd.to], r.via[sd.to], r.depth[sd.to] = stateGuarded, sd.from, guarded, sd.depth
+				queue = append(queue, sd.to)
+			}
+			continue
+		}
+		id := queue[0]
+		queue = queue[1:]
+		for _, e := range g.out[id] {
+			if r.state[e.to] == stateNone {
 				r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = stateGuarded, id, e.kind, r.depth[id]+1
 				queue = append(queue, e.to)
 			}
 		}
 	}
-	visit(stateGuarded, func(edgeKind) bool { return true })
 	return r
 }
 

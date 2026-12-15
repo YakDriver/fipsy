@@ -478,21 +478,34 @@ func TestScan_dependencyGuard(t *testing.T) {
 		"main_test.go": "package main\n",
 	}
 	tests := []struct {
+		name      string
 		gofips140 string
+		testFile  string
+		args      []string
 		wantCode  int
 		want      string
 		wantFold  bool
 	}{
-		{gofips140: "v1.26.0", wantCode: 0, want: policy.ReachGuarded, wantFold: true},
+		{name: "on", gofips140: "v1.26.0", wantCode: 0, want: policy.ReachGuarded, wantFold: true},
 		// Off fails a build check too.
-		{gofips140: "off", wantCode: 1, want: policy.ReachYes},
+		{name: "off", gofips140: "off", wantCode: 1, want: policy.ReachYes},
+		// A test binary with FIPS 140-3 mode off can take either branch.
+		{
+			name: "test binary off", gofips140: "v1.26.0", args: []string{"--include-tests"},
+			testFile: "//go:debug fips140=off\n\npackage main\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { main() }\n",
+			wantCode: 1, want: policy.ReachYes,
+		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.gofips140, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := depModule(t, files)
-			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			f := maps.Clone(files)
+			if tt.testFile != "" {
+				f["main_test.go"] = tt.testFile
+			}
+			dir := depModule(t, f)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget, tt.args)...)
 			i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
 			if code != tt.wantCode || i < 0 || r.Uses[i].Reach != tt.want {
 				t.Fatalf("exit code = %d, uses = %+v; want %d and MD5 %s\n%s", code, r.Uses, tt.wantCode, tt.want, stderr)
@@ -510,5 +523,30 @@ func TestScan_dependencyGuard(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestScan_implementationGuarded checks that a guarded implementation use
+// wins over an unreachable one, so the guard is reported.
+func TestScan_implementationGuarded(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n\nreplace github.com/cloudflare/circl => ./circl\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/fips140\"\n\n\t_ \"github.com/cloudflare/circl/a\"\n\t\"github.com/cloudflare/circl/z\"\n)\n\n" +
+			"func main() {\n\tif !fips140.Enabled() {\n\t\tz.Legacy()\n\t}\n}\n",
+		"circl/go.mod": "module github.com/cloudflare/circl\n\ngo 1.27.5\n",
+		"circl/a/a.go": "package a\n\nfunc Unused() {}\n",
+		"circl/z/z.go": "package z\n\nfunc Legacy() {}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	var got []string
+	for _, u := range r.Uses {
+		if u.Rule == "circl" && u.Reach != "" {
+			got = append(got, u.Function+" "+u.Reach)
+		}
+	}
+	if want := []string{"github.com/cloudflare/circl/z.Legacy guarded"}; !slices.Equal(got, want) {
+		t.Errorf("exit code %d, implementation uses = %q, want %q\n%s", code, got, want, stderr)
 	}
 }

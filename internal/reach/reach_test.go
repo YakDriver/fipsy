@@ -191,6 +191,23 @@ func TestReach_fold(t *testing.T) {
 		// A variable set once from fips140.Enabled().
 		{fn: "r/lib.inNotOn", fold: policy.ReachGuarded, keep: policy.ReachYes},
 		{fn: "r/lib.inReset", fold: policy.ReachYes, keep: policy.ReachYes},
+		// A shadowed panic returns.
+		{fn: "r/lib.inAfterShadow", fold: policy.ReachYes, keep: policy.ReachYes},
+		// A goto can reach a label after the guard's return.
+		{fn: "r/lib.inBeforeLabel", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inAfterLabel", fold: policy.ReachYes, keep: policy.ReachYes},
+		// && and || skip their right operand.
+		{fn: "r/lib.legacyCheck", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inShort", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.legacyCheck2", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inShortTaken", fold: policy.ReachYes, keep: policy.ReachYes},
+		// else if.
+		{fn: "r/lib.inIfTaken", fold: policy.ReachYes, keep: policy.ReachYes},
+		{fn: "r/lib.inElseIf", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		// A package-level literal's guard variable.
+		{fn: "r/lib.inLitGuard", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		// A store that a guard skips.
+		{fn: "r/lib.inStoredGuarded", fold: policy.ReachGuarded, keep: policy.ReachYes},
 	}
 	folded, _ := loadFold(t, true)
 	kept, _ := loadFold(t, false)

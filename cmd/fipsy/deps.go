@@ -177,8 +177,10 @@ func implementationUses(candidates []policy.Use, res reach.Result, blocks []poli
 			return 0, res.Depth(u.Caller)
 		case policy.ReachUnproven:
 			return 2, max(res.Depth(u.Caller), 0)
+		case policy.ReachGuarded:
+			return 3, res.Depth(u.Caller)
 		}
-		return 3, 0
+		return 4, 0
 	}
 	best := map[[3]string]policy.Use{}
 	for _, u := range candidates {
