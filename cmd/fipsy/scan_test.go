@@ -204,7 +204,9 @@ func TestScan_errors(t *testing.T) {
 		args       []string
 		wantStderr string
 	}{
-		{name: "no main packages", args: []string{"scan", "-C", scanFixture, "./lib"}, wantStderr: "no main packages"},
+		{name: "no main packages", args: []string{"scan", "-C", scanFixture, "--entry-points", "main", "./lib"}, wantStderr: "no main packages match ./lib, so main can't be an entry point"},
+		{name: "no importable packages", args: []string{"scan", "-C", scanFixture, "--entry-points", "both", "./plain"}, wantStderr: "no package that other modules can import matches ./plain"},
+		{name: "unknown entry points", args: []string{"scan", "-C", scanFixture, "--entry-points", "init", "./plain"}, wantStderr: `--entry-points: "init" isn't a choice of entry points`},
 		{name: "unknown GOFIPS140", args: []string{"scan", "-C", scanFixture, "--gofips140", "v9.9.9", "./plain"}, wantStderr: "GOFIPS140"},
 		{name: "no such package", args: []string{"scan", "-C", scanFixture, "./nope"}, wantStderr: "go list"},
 		{name: "pattern is not a flag", args: []string{"scan", "-C", scanFixture, "--", "-toolexec=x"}, wantStderr: "go list"},
@@ -1126,7 +1128,12 @@ func TestScan_customRand(t *testing.T) {
 			t.Parallel()
 
 			dir := writeTree(t, files(tt.godebug))
-			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
+			// lib and other are importable. With their exported API as an
+			// entry point too, an importer could set cryptocustomrand=1, so
+			// their random sources would be unknown
+			// (TestScan_entryCustomRand).
+			args := slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget, tt.args)
+			r, code, stderr := scanJSON(t, args...)
 			got := map[string]string{}
 			for _, u := range r.Uses {
 				// Where Go ignores the random source, the use is unassessed.
@@ -1562,7 +1569,7 @@ func TestScan_report(t *testing.T) {
 			wantInputs: scanInputs{
 				Patterns: []string{"./cmd/..."}, Config: "fipsy.hcl",
 				Sources: []config.Source{{Path: "fipsy.hcl", SHA256: hex.EncodeToString(sum[:])}},
-				FailOn:  policy.DefaultFailOn, IncludeTests: true, Module: "v1.26.0", GOWORK: "off",
+				FailOn:  policy.DefaultFailOn, IncludeTests: true, EntryPoints: config.EntryAuto, Module: "v1.26.0", GOWORK: "off",
 			},
 			wantBuild:   append(buildIDs(policy.BuildRules(&m)), "module-required"),
 			wantUses:    ruleIDs(policy.SourceRules("v1.26.0")),
@@ -1571,7 +1578,7 @@ func TestScan_report(t *testing.T) {
 		{
 			// latest names no module, so rules that depend on it are unknown.
 			name: "defaults", gofips140: "latest",
-			wantInputs: scanInputs{Patterns: []string{"./..."}, Sources: []config.Source{}, FailOn: policy.DefaultFailOn, GOWORK: "off"},
+			wantInputs: scanInputs{Patterns: []string{"./..."}, Sources: []config.Source{}, FailOn: policy.DefaultFailOn, EntryPoints: config.EntryAuto, GOWORK: "off"},
 			wantBuild:  buildIDs(policy.BuildRules(nil)),
 			wantUses:   ruleIDs(policy.SourceRules("")),
 		},
@@ -1639,7 +1646,7 @@ func TestScan_reportText(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Inputs: ./..., config fipsy.hcl, fipsy.hcl sha256:" + hex.EncodeToString(sum[:]) + ", date 2026-12-14\n",
-		"Policy: fail on not-allowed, outside-module, unknown, module v1.26.0 required\n",
+		"Policy: fail on not-allowed, outside-module, unknown, module v1.26.0 required, entry points auto (main)\n",
 		"Scope: 2 packages in cfg\n",
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",

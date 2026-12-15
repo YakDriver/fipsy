@@ -38,6 +38,7 @@ policy {
   module        = "v1.26.0"
   fail_on       = ["not-allowed", "outside-module"]
   include_tests = true
+  entry_points  = "both"
 }
 
 waiver_files = ["fipsy-waivers.hcl"]
@@ -83,13 +84,13 @@ func TestLoad(t *testing.T) {
 			Packages: []string{".", "./cmd/...", "example.com/x/..."},
 			GOOS:     "linux", GOARCH: "amd64", Tags: []string{"netgo", "osusergo"}, TagsSet: true, GOFIPS140: "v1.26.0",
 		},
-		Policy: config.Policy{Module: "v1.26.0", FailOn: []string{"not-allowed", "outside-module"}, IncludeTests: true},
+		Policy: config.Policy{Module: "v1.26.0", FailOn: []string{"not-allowed", "outside-module"}, IncludeTests: true, EntryPoints: config.EntryBoth},
 		Waivers: []config.Waiver{
 			{
 				Name: "aws-checksums", Package: "github.com/aws/aws-sdk-go-v2/service/internal/checksum",
 				Uses: []string{"crypto/md5.New", "crypto/sha1.New"}, Category: "non-security",
 				Reason: "Integrity checksums that the S3 API requires. No security is claimed.",
-				Owner:  "@YakDriver", Expires: "2027-06-30", File: path, Line: 17,
+				Owner:  "@YakDriver", Expires: "2027-06-30", File: path, Line: 18,
 			},
 			{
 				Name: "websocket", Uses: []string{"crypto/sha1.Sum"}, Category: "protocol",
@@ -179,6 +180,7 @@ func TestLoad_errors(t *testing.T) {
 		{name: "null element", files: map[string]string{config.FileName: "policy {\n  fail_on = [null]\n}\n"}, want: "fipsy.hcl:2,"},
 		{name: "unknown class", files: map[string]string{config.FileName: "policy {\n  fail_on = [\"approved\"]\n}\n"}, want: "fipsy.hcl:2,13-25: Invalid fail_on"},
 		{name: "repeated class", files: map[string]string{config.FileName: "policy {\n  fail_on = [\"unknown\", \"unknown\"]\n}\n"}, want: "fipsy.hcl:2,13-35: Invalid fail_on"},
+		{name: "unknown entry points", files: map[string]string{config.FileName: "policy {\n  entry_points = \"init\"\n}\n"}, want: "fipsy.hcl:2,18-24: Invalid entry_points"},
 		{name: "unknown module", files: map[string]string{config.FileName: "policy {\n  module = \"v9.9.9\"\n}\n"}, want: "fipsy.hcl:2,12-20: Invalid module"},
 		{name: "bad tag", files: map[string]string{config.FileName: "target {\n  tags = [\"a,b\"]\n}\n"}, want: "fipsy.hcl:2,10-17: Invalid tags"},
 		{name: "empty package", files: map[string]string{config.FileName: "target {\n  packages = [\"\"]\n}\n"}, want: "fipsy.hcl:2,14-18: Invalid packages"},

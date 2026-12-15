@@ -105,6 +105,10 @@ type scanInputs struct {
 	// FailOn lists the classes of use that fail the scan.
 	FailOn       []string `json:"fail_on"`
 	IncludeTests bool     `json:"include_tests"`
+	// EntryPoints is the choice of entry points, from --entry-points or
+	// the config: auto, main, exported, or both. The scope says which
+	// kinds it gave.
+	EntryPoints string `json:"entry_points"`
 	// Module is the module version the policy requires, or empty.
 	Module string `json:"module"`
 	// GOFLAGS are the go environment's flags, as go env reports them, which
@@ -132,6 +136,11 @@ type scanScope struct {
 	// that provide them.
 	Dependencies      []string `json:"dependencies"`
 	DependencyModules []string `json:"dependency_modules"`
+	// EntryPoints are the kinds of entry point reachability starts from:
+	// main, exported, and tests. Exported are the packages whose exported
+	// API is one.
+	EntryPoints []string `json:"entry_points"`
+	Exported    []string `json:"exported,omitempty"`
 }
 
 // scanPackage is one main package's declared settings and findings.
@@ -165,20 +174,66 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// entryKinds returns the kinds of entry point that choice, from
+// --entry-points or the config, gives for a scan of patterns that match
+// mains main packages and libs packages other modules can import. A kind
+// the choice names needs a package to start from.
+func entryKinds(choice string, mains, libs int, patterns []string) ([]string, error) {
+	want := map[string]bool{
+		policy.EntryMain:     choice == config.EntryMain || choice == config.EntryBoth || choice == config.EntryAuto && mains > 0,
+		policy.EntryExported: choice == config.EntryExported || choice == config.EntryBoth || choice == config.EntryAuto && libs > 0,
+	}
+	pats := strings.Join(patterns, " ")
+	switch {
+	case !want[policy.EntryMain] && !want[policy.EntryExported]:
+		return nil, fmt.Errorf("no main package, or package other modules can import, matches %s", pats)
+	case want[policy.EntryMain] && mains == 0:
+		return nil, fmt.Errorf("no main packages match %s, so main can't be an entry point", pats)
+	case want[policy.EntryExported] && libs == 0:
+		return nil, fmt.Errorf("no package that other modules can import matches %s, so no exported API can be an entry point", pats)
+	}
+	var kinds []string
+	for _, k := range []string{policy.EntryMain, policy.EntryExported} {
+		if want[k] {
+			kinds = append(kinds, k)
+		}
+	}
+	return kinds, nil
+}
+
+// entryText describes the entry points of kinds, the exported API of
+// exported packages among them.
+func entryText(kinds []string, exported int) string {
+	var parts []string
+	for _, k := range kinds {
+		switch k {
+		case policy.EntryMain:
+			parts = append(parts, "main and the initialization of every package a main package links")
+		case policy.EntryExported:
+			parts = append(parts, "the exported functions, variables, and types of "+count(exported, "package")+" that other modules can import, and the initialization of every package they link")
+		case policy.EntryTests:
+			parts = append(parts, "each test binary's test functions and the packages it links")
+		}
+	}
+	switch len(parts) {
+	case 1:
+		return parts[0]
+	case 2:
+		return parts[0] + "; and " + parts[1]
+	}
+	return strings.Join(parts[:len(parts)-1], "; ") + "; and " + parts[len(parts)-1]
+}
+
 // scanScopeFor returns what a scan of pkgs, with mains among them, and of
 // their dependencies, deps, covers and doesn't. mods and depMods are the
-// modules that provide them. foldFIPS says whether fips140.Enabled() guards
-// were folded.
-func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests, foldFIPS bool) scanScope {
-	entry := "main and the initialization of every package a main package links"
-	if includeTests {
-		entry += ", and each test binary's test functions and the packages it links"
-	}
+// modules that provide them. kinds are the kinds of entry point, and
+// exported the packages whose exported API is one. foldFIPS says whether
+// fips140.Enabled() guards were folded.
+func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported []string, includeTests, foldFIPS bool) scanScope {
 	s := scanScope{
 		In: []scopeItem{
 			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it."},
-			{Item: "Source of " + count(len(deps), "dependency package"), Reason: "The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: " + entry + ". A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts."},
-			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
+			{Item: "Source of " + count(len(deps), "dependency package"), Reason: "The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: " + entryText(kinds, len(exported)) + ". A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts."},
 		},
 		Out: []scopeItem{
 			{Item: "Whether a use runs", Reason: "Reachable means a path exists in the source, not that the program takes it. The path can depend on input or configuration. A fips140.Enabled() guard is folded only as FIPS 140-3 mode guards says."},
@@ -187,6 +242,13 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests, f
 		Modules:           mods,
 		Dependencies:      deps,
 		DependencyModules: depMods,
+		EntryPoints:       kinds,
+		Exported:          exported,
+	}
+	if mains > 0 {
+		s.In = append(s.In, scopeItem{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."})
+	} else {
+		s.Out = append(s.Out, scopeItem{Item: "Build settings", Reason: "No main package matches the patterns. A library's importer builds the program, so its build settings, such as DefaultGODEBUG, are the importer's to check."})
 	}
 	if includeTests {
 		s.In = append(s.In, scopeItem{Item: "Test files", Reason: "include_tests or --include-tests is set, so their uses are reported."})
@@ -194,10 +256,19 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests, f
 		s.Out = append(s.Out, scopeItem{Item: "Test files", Reason: "Tests don't ship, so their uses aren't reported by default. --include-tests adds them."})
 	}
 	s.Out = append(s.Out, scopeItem{Item: "//go:debug directives in test files", Reason: "They affect only test binaries."})
-	if foldFIPS {
-		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those."})
-	} else {
+	// An importer of the exported API chooses whether it runs in FIPS 140-3
+	// mode.
+	fromAPI := ""
+	if slices.Contains(kinds, policy.EntryExported) {
+		fromAPI = " From the exported API, fipsy follows both branches, because the importer chooses the mode."
+	}
+	switch {
+	case foldFIPS:
+		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those." + fromAPI})
+	case slices.Contains(kinds, policy.EntryMain) || slices.Contains(kinds, policy.EntryTests):
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Not every program, main package or test binary, runs in FIPS 140-3 mode by default, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
+	default:
+		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -212,6 +283,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	goarch := fs.String("goarch", "", "GOARCH of the target build (default: go env GOARCH)")
 	tagsFlag := fs.String("tags", "", "comma-separated build `tags` of the target build")
 	includeTests := fs.Bool("include-tests", false, "report uses in test files too")
+	entryFlag := fs.String("entry-points", "", "where reachability starts: "+strings.Join(config.EntryChoices, ", ")+" (default auto: main for main packages, exported for packages other modules can import)")
 	failOnFlag := fs.String("fail-on", "", "comma-separated `classes` of use that fail the scan (default "+strings.Join(policy.DefaultFailOn, ",")+")")
 	dateFlag := fs.String("date", "", "the `day`, YYYY-MM-DD, that waiver expiry is checked against (default today)")
 	if help, err := parse(fs, args, stderr); help || err != nil {
@@ -253,6 +325,13 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if !set["include-tests"] {
 		*includeTests = conf.Policy.IncludeTests
 	}
+	entryChoice := conf.Policy.EntryPoints
+	if set["entry-points"] {
+		if err := config.CheckEntryPoints(*entryFlag); err != nil {
+			return fmt.Errorf("%w: --entry-points: %w", errUsage, err)
+		}
+		entryChoice = *entryFlag
+	}
 	failOn := conf.Policy.FailOn
 	if set["fail-on"] {
 		// Only an empty value means no class. Every listed class has to be
@@ -286,12 +365,16 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if tagsSet {
 		target.Tags = strings.Join(tags, ",")
 	}
-	pkgs, listing, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
+	pkgs, libs, listing, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
 	if err != nil {
 		return err
 	}
-	if len(pkgs) == 0 {
-		return fmt.Errorf("no main packages match %s: build settings apply to programs", strings.Join(patterns, " "))
+	kinds, err := entryKinds(entryChoice, len(pkgs), len(libs), patterns)
+	if err != nil {
+		return err
+	}
+	if *includeTests {
+		kinds = append(kinds, policy.EntryTests)
 	}
 	slices.SortFunc(pkgs, func(a, b listedPackage) int { return strings.Compare(a.ImportPath, b.ImportPath) })
 	// The go command reports paths with symlinks resolved, such as
@@ -316,7 +399,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	base := policy.CheckBuild(target)
 	inputs := scanInputs{
 		Patterns: patterns, Config: rootPath(root, conf.File), Sources: []config.Source{},
-		FailOn: failOn, IncludeTests: *includeTests, Module: conf.Policy.Module, GOWORK: "off", Date: date,
+		FailOn: failOn, IncludeTests: *includeTests, EntryPoints: entryChoice, Module: conf.Policy.Module, GOWORK: "off", Date: date,
 	}
 	if workspace != "" {
 		inputs.GOWORK = rootPath(root, workspace)
@@ -370,11 +453,32 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// In FIPS 140-3 mode, fips140.Enabled() is true, so the code its
 	// guards skip doesn't run. A program not in FIPS 140-3 mode by default
 	// can take either branch: a main package then fails a build check,
-	// and with tests, a test binary can have its own //go:debug.
-	g := reach.Graph{FoldFIPS: !slices.ContainsFunc(listing, func(p listedPackage) bool {
-		return p.Name == "main" && !policy.FIPSMode(p.DefaultGODEBUG)
-	})}
-	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g)
+	// and with tests, a test binary can have its own //go:debug. The
+	// exported API's importer chooses, so reachEntries doesn't fold
+	// guards from it.
+	g := reach.Graph{FoldFIPS: (slices.Contains(kinds, policy.EntryMain) || slices.Contains(kinds, policy.EntryTests)) &&
+		!slices.ContainsFunc(listing, func(p listedPackage) bool {
+			return p.Name == "main" && !policy.FIPSMode(p.DefaultGODEBUG)
+		})}
+	var api map[string]bool
+	if slices.Contains(kinds, policy.EntryExported) {
+		api = map[string]bool{}
+		for _, p := range libs {
+			api[p.ImportPath] = true
+		}
+		// An importer of the exported API can set cryptocustomrand=1, so
+		// for what the API links, only a program that sets it is known.
+		byID := map[string]listedPackage{}
+		for _, p := range listing {
+			byID[p.ImportPath] = p
+		}
+		for _, path := range linked(byID, slices.Collect(maps.Keys(api))) {
+			if !cfg.CustomRand[path] {
+				delete(cfg.CustomRand, path)
+			}
+		}
+	}
+	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g, api)
 	if err != nil {
 		return err
 	}
@@ -382,11 +486,12 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res := g.Reach(entryPoints(listing, pkgs, *includeTests, &g))
+	sets := entrySets(listing, pkgs, src.api, kinds, &g)
+	res, parts := reachEntries(sets, &g)
 	impls := implementationUses(deps.impls, res, conf.Waivers)
 	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
-	reachDependencies(deps.uses, res, failOn)
+	reachDependencies(deps.uses, res, sets, parts, failOn)
 	for name := range deps.matched {
 		src.matched[name] = true
 	}
@@ -395,7 +500,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
-	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), *includeTests, g.FoldFIPS)
+	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *includeTests, g.FoldFIPS)
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
@@ -506,6 +611,7 @@ func (r scanReport) text(w io.Writer) error {
 	if in.Module != "" {
 		fmt.Fprintf(&b, ", module %s required", in.Module)
 	}
+	fmt.Fprintf(&b, ", entry points %s (%s)", in.EntryPoints, strings.Join(r.Scope.EntryPoints, ", "))
 	b.WriteString("\n")
 	if m := r.Module; m != nil {
 		fmt.Fprintf(&b, "  Module %s: CMVP %s (%s, sunset %s), CAVP %s\n",
@@ -514,6 +620,9 @@ func (r scanReport) text(w io.Writer) error {
 	fmt.Fprintf(&b, "Scope: %s in %s\n", count(len(r.Scope.Packages), "package"), cmp.Or(strings.Join(r.Scope.Modules, ", "), "no module"))
 	writeScope(&b, r.Scope.In, r.Scope.Out)
 	r.Criteria.text(&b, moduleVersion(r.Module))
+	if len(r.Packages) == 0 {
+		b.WriteString("No main package, so no build settings: a library's importer chooses them.\n")
+	}
 	for _, p := range r.Packages {
 		fmt.Fprintf(&b, "%s: DefaultGODEBUG=%s\n", p.Package, orUnset(p.DefaultGODEBUG))
 		for _, l := range p.GoDebug {
@@ -577,6 +686,9 @@ func (r scanReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "    Path: %s\n", pathText(u.Path))
 		case u.Reach == policy.ReachNo:
 			b.WriteString("    Reach: unreachable: no entry point reaches it, so it doesn't fail.\n")
+		}
+		if len(r.Scope.EntryPoints) > 1 && len(u.EntryPoints) > 0 {
+			fmt.Fprintf(&b, "    From entry points: %s\n", strings.Join(u.EntryPoints, ", "))
 		}
 		if w := u.Waived; w != nil {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
@@ -900,21 +1012,25 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 // replacement with the same path, or "=> path version" for any other
 // replacement. With includeTests, the view includes test binaries and their
 // dependencies. listing is the go list output the view comes from.
-func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool) (mains, listing []listedPackage, cfg analyzer.Config, err error) {
+func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool) (mains, libs, listing []listedPackage, cfg analyzer.Config, err error) {
 	pkgs, err := goList(dir, env, patterns, buildFlags, false)
 	if err != nil {
-		return nil, nil, cfg, err
+		return nil, nil, nil, cfg, err
 	}
 	// Mains come from this listing: with -test, generated test mains are
 	// named main too, and only their import paths tell them apart.
 	for _, p := range pkgs {
-		if p.Name == "main" && !p.DepOnly {
+		switch {
+		case p.DepOnly:
+		case p.Name == "main":
 			mains = append(mains, p)
+		case importable(p):
+			libs = append(libs, p)
 		}
 	}
 	if includeTests {
 		if pkgs, err = goList(dir, env, patterns, buildFlags, true); err != nil {
-			return nil, nil, cfg, err
+			return nil, nil, nil, cfg, err
 		}
 	}
 	deps, paths, std := map[string]string{}, map[string]bool{}, map[string]bool{}
@@ -943,7 +1059,14 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 		Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs),
 		Standard: func(pkg string) bool { return std[pkg] },
 	}
-	return mains, pkgs, cfg, nil
+	return mains, libs, pkgs, cfg, nil
+}
+
+// importable reports whether other modules can import p, a package that
+// isn't main: it's outside the standard library, and no element of its
+// path is internal.
+func importable(p listedPackage) bool {
+	return !p.Standard && !slices.Contains(strings.Split(p.ImportPath, "/"), "internal")
 }
 
 // customRand maps each package that a program in pkgs links to whether one
@@ -1040,6 +1163,9 @@ type sourceResult struct {
 	goflags []string
 	// matched names the waiver blocks that match a use.
 	matched map[string]bool
+	// api maps the import path of each package whose exported API is an
+	// entry point to its Graph.Exported roots.
+	api map[string][]string
 }
 
 // packagesConfig returns the go/packages configuration that loads the
@@ -1131,8 +1257,9 @@ func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *r
 }
 
 // sourceUses runs the analyzer, with acfg, on the packages matching
-// patterns, and adds them to g.
-func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config, g *reach.Graph) (sourceResult, error) {
+// patterns, and adds them to g. It finds the exported API of the packages
+// at the import paths in api.
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config, g *reach.Graph, api map[string]bool) (sourceResult, error) {
 	cfg, flags, err := packagesConfig(dir, env, buildFlags, acfg.IncludeTests)
 	if err != nil {
 		return sourceResult{}, err
@@ -1142,8 +1269,12 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		return sourceResult{}, err
 	}
 	uses, waivers, imports, matched := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}, map[string]bool{}
-	pkgPaths, mods := map[string]bool{}, map[string]bool{}
+	pkgPaths, mods, apiRoots := map[string]bool{}, map[string]bool{}, map[string][]string{}
 	for _, act := range roots {
+		// A test variant's _test.go files aren't importable.
+		if p := act.Package; api[p.PkgPath] && p.ID == p.PkgPath {
+			apiRoots[p.PkgPath] = g.Exported(p)
+		}
 		res := act.Result.(analyzer.Result)
 		for i := range res.Uses {
 			u := &res.Uses[i]
@@ -1177,7 +1308,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	slices.SortFunc(waivers, compareWaivers)
 	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
 	return sourceResult{
-		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags, matched: matched,
+		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags, matched: matched, api: apiRoots,
 		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
 	}, nil
 }

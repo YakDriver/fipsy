@@ -308,11 +308,11 @@ Notes:
 - **Go toolchain:** `go1.27.5`
 - **Workspace:** `off`
 - **Config:** `fipsy.hcl`, `fipsy.hcl` sha256:`cd3de6e07a20f18fb7e943e6930e778e41ff6a4a1f9d25264605153ac037ea82`
-- **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`
+- **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`; entry points `auto` (main)
 
 Run it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.
 
 ```sh
-GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --fail-on not-allowed,outside-module,unknown --date 2026-12-14 -- ./...
+GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --entry-points auto --fail-on not-allowed,outside-module,unknown --date 2026-12-14 -- ./...
 ```
 

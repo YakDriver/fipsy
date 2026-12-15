@@ -72,6 +72,30 @@ type Policy struct {
 	// FailOn lists the classes of use that fail a scan.
 	FailOn       []string
 	IncludeTests bool
+	// EntryPoints chooses where reachability starts: EntryAuto, EntryMain,
+	// EntryExported, or EntryBoth.
+	EntryPoints string
+}
+
+// Choices of entry points. EntryAuto takes main from the main packages
+// that match the patterns and the exported API from the other packages that
+// match and that other modules can import, or both when there are both.
+const (
+	EntryAuto     = "auto"
+	EntryMain     = policy.EntryMain
+	EntryExported = policy.EntryExported
+	EntryBoth     = "both"
+)
+
+// EntryChoices are the values entry_points can have.
+var EntryChoices = []string{EntryAuto, EntryMain, EntryExported, EntryBoth}
+
+// CheckEntryPoints returns an error unless v is one of EntryChoices.
+func CheckEntryPoints(v string) error {
+	if !slices.Contains(EntryChoices, v) {
+		return fmt.Errorf("%q isn't a choice of entry points: use %s", v, strings.Join(EntryChoices, ", "))
+	}
+	return nil
 }
 
 // Waiver records a decision about uses. The analyzer applies it.
@@ -79,7 +103,7 @@ type Waiver = policy.WaiverBlock
 
 // Default returns the settings that apply without a config file.
 func Default() Config {
-	return Config{Policy: Policy{FailOn: slices.Clone(policy.DefaultFailOn)}}
+	return Config{Policy: Policy{FailOn: slices.Clone(policy.DefaultFailOn), EntryPoints: EntryAuto}}
 }
 
 var (
@@ -95,7 +119,7 @@ var (
 		{Name: "packages"}, {Name: "goos"}, {Name: "goarch"}, {Name: "tags"}, {Name: "gofips140"},
 	}}
 	policySchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{
-		{Name: "module"}, {Name: "fail_on"}, {Name: "include_tests"},
+		{Name: "module"}, {Name: "fail_on"}, {Name: "include_tests"}, {Name: "entry_points"},
 	}}
 	waiverFileSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 		{Type: "waiver", LabelNames: []string{"name"}},
@@ -287,6 +311,18 @@ func (p *Policy) decode(body hcl.Body) hcl.Diagnostics {
 			p.FailOn = classes
 		case "include_tests":
 			diags = append(diags, decode(a, &p.IncludeTests)...)
+		case "entry_points":
+			var v string
+			d := decode(a, &v)
+			diags = append(diags, d...)
+			if d.HasErrors() {
+				continue
+			}
+			if err := CheckEntryPoints(v); err != nil {
+				diags = append(diags, invalid(a, "%s.", err)...)
+				continue
+			}
+			p.EntryPoints = v
 		}
 	}
 	return diags

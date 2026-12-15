@@ -403,6 +403,9 @@ func (r scanReport) markdown(w io.Writer) error {
 	// Results.
 	b.WriteString("## Results\n\n")
 	b.WriteString("### Build settings\n\n")
+	if len(r.Packages) == 0 {
+		b.WriteString("No main package matches the patterns. A library's importer chooses its build settings.\n\n")
+	}
 	for _, p := range r.Packages {
 		fmt.Fprintf(&b, "#### %s\n\n", mdCode(p.Package))
 		fmt.Fprintf(&b, "DefaultGODEBUG: %s\n\n", mdCode(orUnset(p.DefaultGODEBUG)))
@@ -442,7 +445,11 @@ func (r scanReport) markdown(w io.Writer) error {
 		if u.Waived != nil {
 			waived = md(u.Waived.Category)
 		}
-		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), md(u.Message) + " " + mdSource(u.Source), md(u.Reach), waived})
+		reached := md(u.Reach)
+		if len(r.Scope.EntryPoints) > 1 && len(u.EntryPoints) > 0 {
+			reached += " from " + md(strings.Join(u.EntryPoints, ", "))
+		}
+		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), md(u.Message) + " " + mdSource(u.Source), reached, waived})
 		if len(u.Path) > 0 || u.Reach == policy.ReachUnproven {
 			paths = append(paths, u)
 		}
@@ -563,7 +570,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	if in.IncludeTests {
 		tests = "included"
 	}
-	fmt.Fprintf(&b, "- **Policy:** fail on %s; test files %s; required module %s\n", md(failOn), tests, mdCode(cmp.Or(in.Module, "none")))
+	fmt.Fprintf(&b, "- **Policy:** fail on %s; test files %s; required module %s; entry points %s (%s)\n", md(failOn), tests, mdCode(cmp.Or(in.Module, "none")), mdCode(in.EntryPoints), md(strings.Join(r.Scope.EntryPoints, ", ")))
 	b.WriteString("\nRun it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
 	command, err := r.command()
 	if err != nil {
@@ -600,6 +607,7 @@ func (r scanReport) command() (string, error) {
 		"--goos", shellQuote(t.GOOS), "--goarch", shellQuote(t.GOARCH),
 		"--tags", shellQuote(t.Tags),
 		"--include-tests="+strconv.FormatBool(in.IncludeTests),
+		"--entry-points", shellQuote(in.EntryPoints),
 		"--fail-on", shellQuote(strings.Join(in.FailOn, ",")),
 		"--date", shellQuote(in.Date),
 		"--",

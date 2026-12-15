@@ -272,24 +272,63 @@ func moduleFile(m *packages.Module, file string) string {
 	return strings.TrimSuffix(m.Path+"@"+m.Version, "@") + "/" + filepath.ToSlash(rel)
 }
 
-// entryPoints returns the functions a program starts from: main in each of
-// mains, and the initialization of every package a main links. With tests,
-// it's also each test binary's test functions and the packages it links.
-func entryPoints(listing, mains []listedPackage, includeTests bool, g *reach.Graph) []string {
+// entrySet is a kind of entry point, policy.EntryMain, EntryExported, or
+// EntryTests, and its roots.
+type entrySet struct {
+	kind  string
+	roots []string
+}
+
+// entrySets returns the entry points of each of kinds: main in each of
+// mains; the exported API of each package in api, which maps import paths
+// to Graph.Exported roots; and each test binary's test functions. Each set
+// has the initialization of every package its packages link, from listing.
+func entrySets(listing, mains []listedPackage, api map[string][]string, kinds []string, g *reach.Graph) []entrySet {
 	byID := map[string]listedPackage{}
-	var queue []string
 	for _, p := range listing {
 		byID[p.ImportPath] = p
-		if includeTests && p.Name == "main" && strings.HasSuffix(p.ImportPath, ".test") {
-			queue = append(queue, p.ImportPath)
+	}
+	var out []entrySet
+	for _, kind := range kinds {
+		var roots, from []string
+		switch kind {
+		case policy.EntryMain:
+			for _, m := range mains {
+				roots = append(roots, m.ImportPath+".main")
+				from = append(from, m.ImportPath)
+			}
+		case policy.EntryExported:
+			for _, path := range slices.Sorted(maps.Keys(api)) {
+				roots = append(roots, api[path]...)
+				from = append(from, path)
+			}
+		case policy.EntryTests:
+			for _, p := range listing {
+				if p.Name == "main" && strings.HasSuffix(p.ImportPath, ".test") {
+					from = append(from, p.ImportPath)
+				}
+			}
+			roots = g.TestRoots()
 		}
+		out = append(out, entrySet{kind: kind, roots: slices.Concat(roots, linkedInits(byID, from))})
 	}
-	var roots []string
-	for _, m := range mains {
-		roots = append(roots, m.ImportPath+".main")
-		queue = append(queue, m.ImportPath)
+	return out
+}
+
+// linkedInits returns the initialization of each package linked returns.
+func linkedInits(byID map[string]listedPackage, from []string) []string {
+	var out []string
+	for _, path := range linked(byID, from) {
+		out = append(out, reach.InitID(path))
 	}
-	inits := map[string]bool{}
+	return out
+}
+
+// linked returns the import paths of the packages at from, by ID in byID,
+// and of every package they import, directly or not, sorted.
+func linked(byID map[string]listedPackage, from []string) []string {
+	paths := map[string]bool{}
+	queue := slices.Clone(from)
 	for seen := map[string]bool{}; len(queue) > 0; {
 		id := queue[0]
 		queue = queue[1:]
@@ -298,25 +337,49 @@ func entryPoints(listing, mains []listedPackage, includeTests bool, g *reach.Gra
 		}
 		seen[id] = true
 		path, _, _ := strings.Cut(id, " ")
-		inits[reach.InitID(path)] = true
+		paths[path] = true
 		queue = append(queue, byID[id].Imports...)
 	}
-	roots = append(roots, slices.Sorted(maps.Keys(inits))...)
-	if includeTests {
-		roots = append(roots, g.TestRoots()...)
+	return slices.Sorted(maps.Keys(paths))
+}
+
+// reachEntries returns what each of sets reaches, in order, and those
+// results merged. The exported API's importer chooses whether it runs in
+// FIPS 140-3 mode, so from it a fips140.Enabled() guard's skipped code is
+// reachable.
+func reachEntries(sets []entrySet, g *reach.Graph) (reach.Result, []reach.Result) {
+	parts := make([]reach.Result, len(sets))
+	for i, s := range sets {
+		if s.kind == policy.EntryExported {
+			parts[i] = g.ReachOpen(s.roots)
+		} else {
+			parts[i] = g.Reach(s.roots)
+		}
 	}
-	return roots
+	if len(parts) == 0 {
+		return g.Reach(nil), nil
+	}
+	return reach.Merge(parts...), parts
 }
 
 // reachDependencies records whether the entry points reach each of a
 // dependency's uses, and a path to each that reports list by position: a
-// finding, or a use whose class is in fail_on.
-func reachDependencies(uses []policy.Use, res reach.Result, failOn []string) {
+// finding, or a use whose class is in fail_on. res is parts merged, and
+// parts are what each of sets reaches. A reachable or guarded use records
+// the kinds of entry point that reach it so.
+func reachDependencies(uses []policy.Use, res reach.Result, sets []entrySet, parts []reach.Result, failOn []string) {
 	for i := range uses {
 		u := &uses[i]
 		u.Reach = res.State(u.Caller)
 		if u.Reach == policy.ReachYes {
 			u.Evidence = append(u.Evidence, policy.EvidenceReachable)
+		}
+		if u.Reach == policy.ReachYes || u.Reach == policy.ReachGuarded {
+			for j, s := range sets {
+				if parts[j].State(u.Caller) == u.Reach {
+					u.EntryPoints = append(u.EntryPoints, s.kind)
+				}
+			}
 		}
 		// A guarded use's path names its guard.
 		if u.Reach == policy.ReachGuarded || u.Reach != policy.ReachNo && (isFinding(u.Class) || slices.Contains(failOn, u.Class)) {

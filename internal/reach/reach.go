@@ -688,6 +688,76 @@ func (g *Graph) TestRoots() []string {
 	return slices.Clone(g.tests)
 }
 
+// Exported returns the roots of p's exported API, for a package other
+// modules can import: its exported functions and package-level variables,
+// and the named types an importer can use through them, other than
+// interfaces. Those are the types an exported type or alias is or is made
+// of, such as T in type Public = *dep.T, and those in an exported
+// function's signature, a variable's or constant's type, or an interface
+// method's signature among them: lib.New().M() reaches
+// (dep.T).M when New returns a dep.T. A type's root reaches its methods
+// and the types it contains, as its node does once code uses it, because
+// an importer can use the type, by reflection too. p needs types, and it
+// should be added already.
+func (g *Graph) Exported(p *packages.Package) []string {
+	var out []string
+	seen := map[types.Type]bool{}
+	var root func(n *types.Named)
+	use := func(t types.Type) { g.named(t, seen, root) }
+	// An importer chooses a type argument, but a constraint names what
+	// it can get from one: New[V]().Next().M() when New's T is
+	// interface{ Next() dep.T }.
+	constraints := func(tps *types.TypeParamList) {
+		for tp := range tps.TypeParams() {
+			use(tp.Constraint())
+		}
+	}
+	root = func(n *types.Named) {
+		// An interface has no code, but its methods' signatures give an
+		// importer values, as p.Next().M() does. Through a type's fields
+		// and methods, an importer can get to an interface too, as
+		// p.X.Next().M() does. In the program, a call through an
+		// interface is an expression of the result's type, so only an
+		// importer needs this.
+		constraints(n.TypeParams())
+		if !types.IsInterface(n) {
+			out = append(out, g.names[g.typeNode(p.Fset, n)])
+			for _, t := range []types.Type{n, types.NewPointer(n)} {
+				for sel := range types.NewMethodSet(t).Methods() {
+					g.named(sel.Obj().Type(), seen, root)
+				}
+			}
+		}
+		g.named(n.Underlying(), seen, root)
+	}
+	scope := p.Types.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		if !obj.Exported() {
+			continue
+		}
+		switch obj := obj.(type) {
+		case *types.Func:
+			out = append(out, FuncID(obj))
+			constraints(obj.Signature().TypeParams())
+			use(obj.Signature())
+		case *types.Var:
+			out = append(out, varID(obj))
+			use(obj.Type())
+		case *types.Const:
+			// const Public dep.T = 0 lets an importer call Public.M().
+			use(obj.Type())
+		case *types.TypeName:
+			// A generic alias's type parameters don't survive Unalias.
+			if a, ok := obj.Type().(*types.Alias); ok {
+				constraints(a.TypeParams())
+			}
+			use(obj.Type())
+		}
+	}
+	return out
+}
+
 // walk records what the code in n refers to, from the node from. A function
 // literal is a node of its own, which from refers to, or calls when the
 // literal is called where it's written. An assignment of a value with no
@@ -869,6 +939,23 @@ func (g *Graph) named(t types.Type, seen map[types.Type]bool, f func(*types.Name
 		for v := range t.Variables() {
 			g.named(v.Type(), seen, f)
 		}
+	case *types.Interface:
+		// A named interface's methods are abstract, but their signatures,
+		// like an anonymous interface's, give values of other types, and
+		// so do a constraint's type terms.
+		for m := range t.Methods() {
+			g.named(m.Type(), seen, f)
+		}
+		for e := range t.EmbeddedTypes() {
+			g.named(e, seen, f)
+		}
+	case *types.Union:
+		for term := range t.Terms() {
+			g.named(term.Type(), seen, f)
+		}
+	case *types.TypeParam:
+		// What a value of type T can give is what its constraint names.
+		g.named(t.Constraint(), seen, f)
 	}
 }
 
@@ -981,6 +1068,32 @@ type Result struct {
 	parent []int
 	via    []edgeKind
 	depth  []int
+	// parts are the results Merge combined, and pick, for each node, the
+	// one whose path Path follows.
+	parts []Result
+	pick  []int
+}
+
+// Merge combines results from one graph. For each node, it takes the state
+// of the result that reaches it best: reachable, then unproven, then
+// guarded, and among those, by a shortest path, then in order.
+func Merge(results ...Result) Result {
+	g := results[0].g
+	n := len(g.names)
+	m := Result{g: g, state: make([]uint8, n), depth: make([]int, n), parts: results, pick: make([]int, n)}
+	rank := [...]int{stateReachable: 0, stateUnproven: 1, stateGuarded: 2, stateNone: 3}
+	for id := range n {
+		for i, r := range results {
+			s := r.state[id]
+			if s == stateNone {
+				continue
+			}
+			if m.state[id] == stateNone || cmp.Or(cmp.Compare(rank[s], rank[m.state[id]]), cmp.Compare(r.depth[id], m.depth[id])) < 0 {
+				m.state[id], m.depth[id], m.pick[id] = s, r.depth[id], i
+			}
+		}
+	}
+	return m
 }
 
 const (
@@ -990,11 +1103,23 @@ const (
 	stateGuarded
 )
 
-// Reach finds what roots reach, by FuncID or InitID. A root with no summary,
-// such as the init of a package with no initialization, is skipped. Then
-// it marks what the functions that only code fipsy can't follow can call
-// reach, unless the roots reach them already.
+// Reach finds what roots reach, by FuncID, InitID, or a name from Exported.
+// A root with no summary, such as the init of a package with no
+// initialization, is skipped. Then it marks what the functions that only
+// code fipsy can't follow can call reach, unless the roots reach them
+// already. With FoldFIPS, what only a guarded edge reaches is guarded.
 func (g *Graph) Reach(roots []string) Result {
+	return g.reach(roots, true)
+}
+
+// ReachOpen is Reach for roots whose program may not run in FIPS 140-3
+// mode, such as a library's exported API, whose importer chooses the mode.
+// A guarded edge counts like any other, so nothing is guarded.
+func (g *Graph) ReachOpen(roots []string) Result {
+	return g.reach(roots, false)
+}
+
+func (g *Graph) reach(roots []string, fold bool) Result {
 	n := len(g.names)
 	r := Result{g: g, state: make([]uint8, n), parent: make([]int, n), via: make([]edgeKind, n), depth: make([]int, n)}
 	var queue []int
@@ -1010,7 +1135,7 @@ func (g *Graph) Reach(roots []string) Result {
 			}
 		}
 	}
-	unguarded := func(k edgeKind) bool { return k != guarded }
+	follow := func(k edgeKind) bool { return !fold || k != guarded }
 	start := func(ids []int, state uint8) {
 		for _, id := range ids {
 			if r.state[id] == stateNone {
@@ -1018,16 +1143,25 @@ func (g *Graph) Reach(roots []string) Result {
 				queue = append(queue, id)
 			}
 		}
-		visit(state, unguarded)
+		visit(state, follow)
 	}
 	var ids []int
 	for _, name := range roots {
-		if id, ok := g.ids[name]; ok {
+		id, ok := g.ids[name]
+		if !ok {
+			// A package-level type's name can't be a function's or a
+			// variable's too.
+			id, ok = g.ids["type "+name]
+		}
+		if ok {
 			ids = append(ids, id)
 		}
 	}
 	start(ids, stateReachable)
 	start(g.unproven, stateUnproven)
+	if !fold {
+		return r
+	}
 	// What runs only outside FIPS 140-3 mode: guarded edges from what
 	// the program reaches, and everything past them that nothing else
 	// reaches. The seeds start at different depths, so they join the
@@ -1113,6 +1247,9 @@ func (r Result) Path(fn string) []policy.Step {
 	id, ok := r.g.ids[fn]
 	if !ok || r.state[id] == stateNone {
 		return nil
+	}
+	if r.parts != nil {
+		return r.parts[r.pick[id]].Path(fn)
 	}
 	var steps []policy.Step
 	for {
