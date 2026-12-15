@@ -1,0 +1,47 @@
+package lib
+
+import "crypto/fips140"
+
+// The exported API, for TestExported. main reaches none of it.
+
+func APIFunc() { apiHelper() }
+
+func apiHelper() {}
+
+// APIType's unexported method and its field's type are reachable through
+// the type, as an importer could reach them by reflection.
+type APIType struct{ f apiField }
+
+func (APIType) Method() {}
+
+func (APIType) method() {}
+
+type apiField struct{}
+
+func (apiField) String() string { return "" }
+
+var APIVar = apiStored
+
+func apiStored() {}
+
+// APIIface has no code.
+type APIIface interface{ M() }
+
+type APIAlias = apiAliased
+
+type apiAliased struct{}
+
+func (apiAliased) Aliased() {}
+
+func notAPI() {}
+
+// APIGuarded's skipped statements are reachable from the exported API:
+// the importer chooses the mode.
+func APIGuarded() {
+	if fips140.Enabled() {
+		return
+	}
+	apiSkipped()
+}
+
+func apiSkipped() {}

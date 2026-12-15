@@ -93,9 +93,26 @@ type Use struct {
 	// function that code fipsy can't follow calls, for a dependency's use
 	// whose class is in fail_on.
 	Path []Step `json:"path,omitempty"`
+	// EntryPoints are the kinds of entry point that reach Caller, for a
+	// dependency's use that's reachable or guarded: EntryMain,
+	// EntryExported, or EntryTests.
+	EntryPoints []string `json:"entry_points,omitempty"`
 	// Waived is the waiver that matched the use, or nil.
 	Waived *Waived `json:"waived,omitempty"`
 }
+
+// Kinds of entry point (docs/design/initial.md, Reachability).
+const (
+	// EntryMain is main in each main package, and the initialization of
+	// every package one links.
+	EntryMain = "main"
+	// EntryExported is the exported API of each package other modules can
+	// import, and the initialization of every package one links.
+	EntryExported = "exported"
+	// EntryTests is each test binary's test functions, and the
+	// initialization of every package one links.
+	EntryTests = "tests"
+)
 
 // Reach states of a use (docs/design/initial.md, Reachability).
 const (

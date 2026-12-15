@@ -611,3 +611,221 @@ func TestScan_standardImplementation(t *testing.T) {
 		}
 	}
 }
+
+// entryModule is a module app with a main package that calls dep.A, which
+// uses SHA-1, and a package app/lib that other modules can import, whose
+// exported API calls dep.B, which uses MD5. Both call dep.C, which uses
+// SHA-256 behind a fips140.Enabled() guard and MD5 outside it. files adds
+// or replaces files.
+func entryModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	tree := map[string]string{
+		"go.mod":          "module app\n\ngo 1.27.5\n\ngodebug fips140=on\n\nrequire example.com/dep v0.1.0\n\nreplace example.com/dep => ./dep\n",
+		"main.go":         "package main\n\nimport \"example.com/dep\"\n\nfunc main() { dep.A(); dep.C() }\n",
+		"lib/lib.go":      "package lib\n\nimport \"example.com/dep\"\n\nfunc Exported() { dep.B(); dep.C() }\n\nfunc unexported() { dep.D() }\n",
+		"internal/x/x.go": "package x\n\nimport \"example.com/dep\"\n\nfunc Internal() { dep.D() }\n",
+		"dep/go.mod":      "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/dep.go": "package dep\n\nimport (\n\t\"crypto/fips140\"\n\t\"crypto/md5\"\n\t\"crypto/sha1\"\n\t\"crypto/sha256\"\n)\n\n" +
+			"func A() { sha1.Sum(nil) }\n\n" +
+			"func B() { md5.Sum(nil) }\n\n" +
+			"func C() {\n\tif fips140.Enabled() {\n\t\tsha256.Sum256(nil)\n\t\treturn\n\t}\n\tmd5.New()\n}\n\n" +
+			"func D() { sha1.New() }\n",
+	}
+	maps.Copy(tree, files)
+	return writeTree(t, tree)
+}
+
+// TestScan_entryPoints checks the entry points that a module's structure
+// gives, and the override: a dependency's use records which kinds of entry
+// point reach it.
+func TestScan_entryPoints(t *testing.T) {
+	t.Parallel()
+
+	type got struct {
+		Function, Reach, Entry string
+	}
+	library := map[string]string{"main.go": "//go:build ignore\n\npackage main\n"}
+	tests := []struct {
+		name      string
+		files     map[string]string
+		args      []string
+		wantCode  int
+		wantKinds []string
+		want      []got
+	}{
+		{
+			// main reaches C only past its guard. From the exported API,
+			// the importer chooses the mode, so C's MD5 is reachable.
+			name: "both, by structure", wantCode: 1,
+			wantKinds: []string{policy.EntryMain, policy.EntryExported},
+			want: []got{
+				{"crypto/sha1.Sum", policy.ReachYes, "main"},
+				{"crypto/md5.Sum", policy.ReachYes, "exported"},
+				{"crypto/md5.New", policy.ReachYes, "exported"},
+				{"crypto/sha1.New", policy.ReachNo, ""},
+			},
+		},
+		{
+			name: "main only", args: []string{"--entry-points", "main"}, wantCode: 1,
+			wantKinds: []string{policy.EntryMain},
+			want: []got{
+				{"crypto/sha1.Sum", policy.ReachYes, "main"},
+				{"crypto/md5.Sum", policy.ReachNo, ""},
+				{"crypto/md5.New", policy.ReachGuarded, "main"},
+				{"crypto/sha1.New", policy.ReachNo, ""},
+			},
+		},
+		{
+			name: "main from the config", files: map[string]string{"fipsy.hcl": "policy {\n  entry_points = \"main\"\n}\n"}, wantCode: 1,
+			wantKinds: []string{policy.EntryMain},
+			want: []got{
+				{"crypto/sha1.Sum", policy.ReachYes, "main"},
+				{"crypto/md5.Sum", policy.ReachNo, ""},
+				{"crypto/md5.New", policy.ReachGuarded, "main"},
+				{"crypto/sha1.New", policy.ReachNo, ""},
+			},
+		},
+		{
+			name: "exported only", args: []string{"--entry-points", "exported"}, wantCode: 1,
+			wantKinds: []string{policy.EntryExported},
+			want: []got{
+				{"crypto/sha1.Sum", policy.ReachNo, ""},
+				{"crypto/md5.Sum", policy.ReachYes, "exported"},
+				{"crypto/md5.New", policy.ReachYes, "exported"},
+				{"crypto/sha1.New", policy.ReachNo, ""},
+			},
+		},
+		{
+			// No main package: the exported API is the entry point, and
+			// there are no build settings to check.
+			name: "library", files: library, wantCode: 1,
+			wantKinds: []string{policy.EntryExported},
+			want: []got{
+				{"crypto/sha1.Sum", policy.ReachNo, ""},
+				{"crypto/md5.Sum", policy.ReachYes, "exported"},
+				{"crypto/md5.New", policy.ReachYes, "exported"},
+				{"crypto/sha1.New", policy.ReachNo, ""},
+			},
+		},
+		{
+			// Only the internal package and main: nothing other modules
+			// can import.
+			name: "application", files: map[string]string{"lib/lib.go": "//go:build ignore\n\npackage lib\n"}, wantCode: 1,
+			wantKinds: []string{policy.EntryMain},
+			want: []got{
+				{"crypto/sha1.Sum", policy.ReachYes, "main"},
+				{"crypto/md5.Sum", policy.ReachNo, ""},
+				{"crypto/md5.New", policy.ReachGuarded, "main"},
+				{"crypto/sha1.New", policy.ReachNo, ""},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := entryModule(t, tt.files)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
+			if code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d\n%s", code, tt.wantCode, stderr)
+			}
+			if !slices.Equal(r.Scope.EntryPoints, tt.wantKinds) {
+				t.Errorf("scope entry points = %q, want %q", r.Scope.EntryPoints, tt.wantKinds)
+			}
+			wantExported := []string(nil)
+			if slices.Contains(tt.wantKinds, policy.EntryExported) {
+				wantExported = []string{"app/lib"}
+			}
+			if !slices.Equal(r.Scope.Exported, wantExported) {
+				t.Errorf("scope exported = %q, want %q", r.Scope.Exported, wantExported)
+			}
+			var uses []got
+			for _, u := range r.Uses {
+				if strings.HasPrefix(u.Module, "example.com/dep@") && u.Class == policy.ClassOutsideModule {
+					uses = append(uses, got{u.Function, u.Reach, strings.Join(u.EntryPoints, " ")})
+				}
+			}
+			if !slices.Equal(uses, tt.want) {
+				t.Errorf("dependency uses = %+v\nwant %+v", uses, tt.want)
+			}
+			if mains := len(r.Packages); (mains > 0) != slices.Contains(tt.wantKinds, policy.EntryMain) && tt.name != "exported only" {
+				t.Errorf("%d main packages' build settings", mains)
+			}
+		})
+	}
+}
+
+// TestScan_entryPath checks the path from the exported API, and the text
+// report's entry points for a module with both kinds.
+func TestScan_entryPath(t *testing.T) {
+	t.Parallel()
+
+	dir := entryModule(t, nil)
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+	if i < 0 {
+		t.Fatalf("no MD5 use\n%s", stderr)
+	}
+	want := []policy.Step{
+		{Name: "app/lib.Exported", Kind: "function", Edge: "entry point"},
+		{Name: "example.com/dep.B", Kind: "function", Edge: "calls"},
+	}
+	if got := r.Uses[i].Path; !slices.Equal(got, want) {
+		t.Errorf("path = %+v\nwant %+v", got, want)
+	}
+
+	var stdout, stderrText bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget)
+	if code := exitCode(run(args, &stdout, &stderrText), &stderrText); code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderrText.String())
+	}
+	for _, w := range []string{
+		", entry points auto (main, exported)\n",
+		"    Path: app/lib.Exported → example.com/dep.B\n    From entry points: exported\n",
+		"the exported functions, variables, and types of 1 package that other modules can import",
+		"From the exported API, fipsy follows both branches, because the importer chooses the mode.",
+	} {
+		if !strings.Contains(stdout.String(), w) {
+			t.Errorf("text output lacks %q:\n%s", w, stdout.String())
+		}
+	}
+}
+
+// TestScan_libraryText checks a library's text report: no main package, so
+// no build settings, and guards aren't folded.
+func TestScan_libraryText(t *testing.T) {
+	t.Parallel()
+
+	dir := entryModule(t, map[string]string{"main.go": "//go:build ignore\n\npackage main\n"})
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget)
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, stderr.String())
+	}
+	for _, w := range []string{
+		"No main package, so no build settings: a library's importer chooses them.\n",
+		"  Out: Build settings. No main package matches the patterns.",
+		"  Out: FIPS 140-3 mode guards. A library's importer chooses whether it runs in FIPS 140-3 mode",
+	} {
+		if !strings.Contains(stdout.String(), w) {
+			t.Errorf("text output lacks %q:\n%s", w, stdout.String())
+		}
+	}
+}
+
+// TestScan_noEntryPoints checks that a scan with nothing to start from, only
+// an internal package, is an error rather than a clean result.
+func TestScan_noEntryPoints(t *testing.T) {
+	t.Parallel()
+
+	dir := entryModule(t, map[string]string{
+		"main.go":    "//go:build ignore\n\npackage main\n",
+		"lib/lib.go": "//go:build ignore\n\npackage lib\n",
+	})
+	var stdout, stderr bytes.Buffer
+	args := slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 2 || !strings.Contains(stderr.String(), "no main package, or package other modules can import, matches ./...") {
+		t.Errorf("exit code = %d, stderr = %q; want 2 and no entry points", code, stderr.String())
+	}
+}

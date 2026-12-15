@@ -24,6 +24,14 @@ func load(t *testing.T) (*reach.Graph, reach.Owners) {
 func loadFold(t *testing.T, fold bool) (*reach.Graph, reach.Owners) {
 	t.Helper()
 
+	g, owners, _ := loadPackages(t, fold)
+	return g, owners
+}
+
+// loadPackages is loadFold, and returns the packages too.
+func loadPackages(t *testing.T, fold bool) (*reach.Graph, reach.Owners, []*packages.Package) {
+	t.Helper()
+
 	cfg := &packages.Config{
 		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
 		Dir:   filepath.Join("testdata", "r"),
@@ -45,7 +53,7 @@ func loadFold(t *testing.T, fold bool) (*reach.Graph, reach.Owners) {
 		}
 		maps.Copy(owners, o)
 	}
-	return &g, owners
+	return &g, owners, pkgs
 }
 
 func TestReach(t *testing.T) {
@@ -264,5 +272,84 @@ func TestFuncID(t *testing.T) {
 	}
 	if got := reach.InitID("example.com/p"); got != "example.com/p.init" {
 		t.Errorf("InitID = %q", got)
+	}
+}
+
+// TestExported checks a package's exported API as roots, which follow a
+// fips140.Enabled() guard's skipped code even when the graph folds guards.
+func TestExported(t *testing.T) {
+	t.Parallel()
+
+	g, _, pkgs := loadPackages(t, true)
+	i := slices.IndexFunc(pkgs, func(p *packages.Package) bool { return p.ID == "r/lib" })
+	if i < 0 {
+		t.Fatal("no r/lib")
+	}
+	roots := g.Exported(pkgs[i])
+	for _, want := range []string{"r/lib.APIFunc", "r/lib.APIType", "r/lib.APIVar", "r/lib.apiAliased", "r/lib.APIGuarded"} {
+		if !slices.Contains(roots, want) {
+			t.Errorf("Exported lacks %s: %q", want, roots)
+		}
+	}
+	for _, notWant := range []string{"r/lib.APIIface", "r/lib.notAPI", "r/lib.apiHelper", "(r/lib.APIType).Method"} {
+		if slices.Contains(roots, notWant) {
+			t.Errorf("Exported has %s", notWant)
+		}
+	}
+
+	open, folded := g.ReachOpen(roots), g.Reach(roots)
+	for fn, want := range map[string]string{
+		"r/lib.apiHelper":            policy.ReachYes,
+		"(r/lib.APIType).method":     policy.ReachYes,
+		"(r/lib.apiField).String":    policy.ReachYes,
+		"r/lib.apiStored":            policy.ReachYes,
+		"(r/lib.apiAliased).Aliased": policy.ReachYes,
+		"r/lib.apiSkipped":           policy.ReachYes,
+		"r/lib.notAPI":               policy.ReachNo,
+	} {
+		if got := open.State(fn); got != want {
+			t.Errorf("ReachOpen: %s = %s, want %s", fn, got, want)
+		}
+	}
+	if got := folded.State("r/lib.apiSkipped"); got != policy.ReachGuarded {
+		t.Errorf("Reach: r/lib.apiSkipped = %s, want guarded", got)
+	}
+	want := []policy.Step{
+		{Name: "r/lib.APIType", Kind: reach.KindType, Edge: reach.EdgeRoot},
+		{Name: "(r/lib.APIType).method", Kind: reach.KindFunction, Edge: reach.EdgeMethod},
+	}
+	if got := open.Path("(r/lib.APIType).method"); !slices.Equal(got, want) {
+		t.Errorf("path = %+v, want %+v", got, want)
+	}
+}
+
+// TestMerge checks that a merged result takes, for each function, the
+// best state, and the path of the result it came from.
+func TestMerge(t *testing.T) {
+	t.Parallel()
+
+	g, _ := loadFold(t, true)
+	folded := g.Reach([]string{"r/lib.APIGuarded"})
+	open := g.ReachOpen([]string{"r/lib.APIGuarded"})
+	other := g.Reach([]string{"r/lib.APIFunc"})
+	m := reach.Merge(folded, other, open)
+	for fn, want := range map[string]string{
+		"r/lib.apiSkipped": policy.ReachYes,
+		"r/lib.apiHelper":  policy.ReachYes,
+		"r/lib.notAPI":     policy.ReachNo,
+	} {
+		if got := m.State(fn); got != want {
+			t.Errorf("%s = %s, want %s", fn, got, want)
+		}
+	}
+	if got, want := m.Path("r/lib.apiSkipped"), open.Path("r/lib.apiSkipped"); !slices.Equal(got, want) {
+		t.Errorf("path = %+v, want ReachOpen's %+v", got, want)
+	}
+	if got, want := m.Path("r/lib.apiHelper"), other.Path("r/lib.apiHelper"); !slices.Equal(got, want) || m.Depth("r/lib.apiHelper") != 1 {
+		t.Errorf("path = %+v, depth %d, want %+v", got, m.Depth("r/lib.apiHelper"), want)
+	}
+	// Guarded only where the folded result reaches it.
+	if got := reach.Merge(folded).State("r/lib.apiSkipped"); got != policy.ReachGuarded {
+		t.Errorf("merged folded = %s, want guarded", got)
 	}
 }
