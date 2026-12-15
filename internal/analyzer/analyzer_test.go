@@ -36,6 +36,10 @@ var fixtures = []struct {
 	{name: "approved services of v1.0.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
 	{name: "implementations of cryptography interfaces", pkg: "implementations"},
 	{name: "an exempt implementation", pkg: "github.com/cespare/xxhash/v2"},
+	{
+		name: "an implementation in the standard library", pkg: "stdimpl",
+		cfg: analyzer.Config{Standard: func(pkg string) bool { return pkg == "stdimpl" }},
+	},
 	{name: "an implementation in a package a rule covers", pkg: "golang.org/x/crypto/blake2b"},
 	{
 		name: "unassessed uses in fail_on", pkg: "unassessed",
@@ -203,8 +207,8 @@ func TestAnalyzer_implementationCaller(t *testing.T) {
 
 	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{}), "implementations")
 	uses := results[0].Result.(analyzer.Result).Uses
-	if len(uses) != 6 {
-		t.Fatalf("uses = %+v, want 6", uses)
+	if len(uses) != 7 {
+		t.Fatalf("uses = %+v, want 7", uses)
 	}
 	for _, u := range uses {
 		if u.Caller != u.Function {

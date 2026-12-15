@@ -73,3 +73,13 @@ func (partial) Write(p []byte) (int, error) { return len(p), nil }
 func (partial) Sum(b []byte) []byte         { return b }
 func (partial) Size() int                   { return 0 }
 func (partial) BlockSize() int              { return 1 }
+
+// byteStream implements cipher.Stream once B is []byte.
+type byteStream[B ~[]byte] struct{}
+
+func (byteStream[B]) XORKeyStream(dst, src B) { copy(dst, src) } // want `\(implementations.byteStream\[B\]\).XORKeyStream \(unknown\)`
+
+// sums has a Sum but none of hash.Hash's other methods.
+type sums[T any] struct{ v T }
+
+func (s sums[T]) Sum(b []byte) []byte { return b }

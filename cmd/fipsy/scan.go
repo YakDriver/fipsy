@@ -917,11 +917,14 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 			return nil, nil, cfg, err
 		}
 	}
-	deps, paths := map[string]string{}, map[string]bool{}
+	deps, paths, std := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for _, p := range pkgs {
 		// A test variant is "path [path.test]".
 		path, _, _ := strings.Cut(p.ImportPath, " ")
 		paths[path] = true
+		if p.Standard {
+			std[path] = true
+		}
 		m := p.Module
 		if m == nil {
 			continue
@@ -935,7 +938,11 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 			deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
 		}
 	}
-	cfg = analyzer.Config{Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs)}
+	// The patterns can name standard library packages, such as crypto/cipher.
+	cfg = analyzer.Config{
+		Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs),
+		Standard: func(pkg string) bool { return std[pkg] },
+	}
 	return mains, pkgs, cfg, nil
 }
 

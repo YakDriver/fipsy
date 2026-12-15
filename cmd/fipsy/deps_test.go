@@ -594,3 +594,20 @@ func TestScan_dependencyInterface(t *testing.T) {
 		t.Errorf("path = %+v\nwant %+v", r.Uses[0].Path, wantPath)
 	}
 }
+
+// TestScan_standardImplementation checks that a standard library package
+// the patterns name, whose modes implement crypto/cipher's interfaces, has
+// no implementation uses: its hashes and ciphers are the module's.
+func TestScan_standardImplementation(t *testing.T) {
+	t.Parallel()
+
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", depModule(t, nil), "--gofips140", "v1.26.0"}, validatedTarget, []string{"./...", "crypto/cipher"})...)
+	if !slices.Contains(r.Scope.Packages, "crypto/cipher") {
+		t.Fatalf("scope packages = %q, want crypto/cipher\n%s", r.Scope.Packages, stderr)
+	}
+	for _, u := range r.Uses {
+		if u.Rule == "hash-implementation" || u.Rule == "cipher-implementation" {
+			t.Errorf("use %+v, want no implementation in the standard library", u)
+		}
+	}
+}

@@ -52,6 +52,11 @@ type Config struct {
 	// waiver records the program owner's decision, and a dependency's
 	// author can't make it (docs/design/initial.md, Waivers).
 	IgnoreComments bool
+	// Standard reports whether the package at an import path is in the
+	// standard library, or is nil when none is analyzed. The standard
+	// library's hashes and ciphers are the module's, or have rules, so its
+	// types aren't implementations of their own.
+	Standard func(pkg string) bool
 }
 
 // Result is what the analyzer finds in a package, in source order.
@@ -123,11 +128,12 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 
 	in := inspector.New(files)
 	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
+	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
 	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl:
 			fn, r, ok := implementation(pass, n)
-			if !ok {
+			if std || !ok {
 				continue
 			}
 			before := len(uses)
@@ -454,8 +460,7 @@ var cryptoInterfaces = func() []cryptoInterface {
 // the method that computes, such as Sum, of a type that implements one of
 // cryptoInterfaces, through *T if not T, in a package no RuleFor rule
 // covers. A method promoted from an embedded field isn't declared here, so
-// a wrapper gets no use of its own. fipsy scan analyzes no standard library
-// package, whose implementations are the module's or have rules.
+// a wrapper gets no use of its own. The caller skips the standard library.
 func implementation(pass *analysis.Pass, fd *ast.FuncDecl) (*types.Func, policy.Rule, bool) {
 	i := slices.IndexFunc(cryptoInterfaces, func(c cryptoInterface) bool { return c.method == fd.Name.Name })
 	if fd.Recv == nil || i < 0 || policy.Classified(pass.Pkg.Path()) {
@@ -471,9 +476,27 @@ func implementation(pass *analysis.Pass, fd *ast.FuncDecl) (*types.Func, policy.
 		recv = p.Elem()
 	}
 	named, ok := types.Unalias(recv).(*types.Named)
-	if !ok || !types.Implements(types.NewPointer(named), c.iface) {
+	if !ok || !implements(named, c.iface) {
 		return nil, policy.Rule{}, false
 	}
 	r, ok := policy.InterfaceRule(c.name, named.Obj().Pkg().Path()+"."+named.Obj().Name())
 	return fn, r, ok
+}
+
+// implements reports whether *named implements iface. A generic type's
+// methods can match only once it's instantiated, as XORKeyStream(dst, src
+// B) does with B = []byte, so for one it's enough that *named has a method
+// of each name.
+func implements(named *types.Named, iface *types.Interface) bool {
+	ptr := types.NewPointer(named)
+	if named.TypeParams().Len() == 0 {
+		return types.Implements(ptr, iface)
+	}
+	ms := types.NewMethodSet(ptr)
+	for m := range iface.Methods() {
+		if ms.Lookup(nil, m.Name()) == nil {
+			return false
+		}
+	}
+	return true
 }

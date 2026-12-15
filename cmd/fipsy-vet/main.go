@@ -211,6 +211,15 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		if cfg.Deps, err = buildDeps(mod, work); err != nil {
 			return analyzer.Config{}, err
 		}
+		// The standard library's packages are in GOROOT's modules std and
+		// cmd, which go vet ./... reaches only when the patterns name them.
+		data, err := os.ReadFile(filepath.Join(mod, "go.mod")) //nolint:gosec // G304: the go.mod above the analyzed package.
+		if err != nil {
+			return analyzer.Config{}, err
+		}
+		if p := modfile.ModulePath(data); p == "std" || p == "cmd" {
+			cfg.Standard = func(string) bool { return true }
+		}
 	}
 	return cfg, nil
 }

@@ -190,6 +190,15 @@ func TestVet(t *testing.T) {
 			errored: true,
 		},
 		{
+			// crypto/cipher's own modes implement cipher.Block and
+			// cipher.Stream, but they're the module's.
+			name:    "a standard library package",
+			args:    []string{"crypto/cipher"},
+			want:    []string{"crypto/sha1.Sum"},
+			notWant: []string{"outside the standard library"},
+			failed:  true,
+		},
+		{
 			name:    "unused waiver block",
 			files:   map[string]string{"fipsy.hcl": "waiver \"nothing\" {\n  uses     = [\"crypto/des.NewCipher\"]\n  category = \"legacy\"\n  reason   = \"Old data.\"\n  owner    = \"@team\"\n}\n"},
 			want:    []string{"crypto/sha1.Sum"},
