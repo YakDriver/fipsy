@@ -17,6 +17,13 @@ import (
 func load(t *testing.T) (*reach.Graph, reach.Owners) {
 	t.Helper()
 
+	return loadFold(t, false)
+}
+
+// loadFold is load, with FoldFIPS set to fold.
+func loadFold(t *testing.T, fold bool) (*reach.Graph, reach.Owners) {
+	t.Helper()
+
 	cfg := &packages.Config{
 		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
 		Dir:   filepath.Join("testdata", "r"),
@@ -26,7 +33,7 @@ func load(t *testing.T) (*reach.Graph, reach.Owners) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var g reach.Graph
+	g := reach.Graph{FoldFIPS: fold}
 	owners := reach.Owners{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
@@ -161,6 +168,69 @@ func TestReach_ownersLine(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("%d positions at x.go:1, want 1", n)
+	}
+}
+
+// TestReach_fold checks fips140.Enabled() guards, folded in FIPS 140-3 mode
+// and followed both ways otherwise.
+func TestReach_fold(t *testing.T) {
+	t.Parallel()
+
+	roots := []string{"r.main", reach.InitID("r"), reach.InitID("r/lib")}
+	tests := []struct {
+		fn         string
+		fold, keep string
+	}{
+		{fn: "r/lib.approvedMode", fold: policy.ReachYes, keep: policy.ReachYes},
+		// After a taken branch that returns.
+		{fn: "r/lib.legacyMode", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inNotFIPS", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inFIPS", fold: policy.ReachYes, keep: policy.ReachYes},
+		// on && cond() depends on cond().
+		{fn: "r/lib.inOnAnd", fold: policy.ReachYes, keep: policy.ReachYes},
+		// A variable set once from fips140.Enabled().
+		{fn: "r/lib.inNotOn", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inReset", fold: policy.ReachYes, keep: policy.ReachYes},
+		// A shadowed panic returns.
+		{fn: "r/lib.inAfterShadow", fold: policy.ReachYes, keep: policy.ReachYes},
+		// A goto can reach a label after the guard's return.
+		{fn: "r/lib.inBeforeLabel", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inAfterLabel", fold: policy.ReachYes, keep: policy.ReachYes},
+		// && and || skip their right operand.
+		{fn: "r/lib.legacyCheck", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inShort", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.legacyCheck2", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		{fn: "r/lib.inShortTaken", fold: policy.ReachYes, keep: policy.ReachYes},
+		// else if.
+		{fn: "r/lib.inIfTaken", fold: policy.ReachYes, keep: policy.ReachYes},
+		{fn: "r/lib.inElseIf", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		// A package-level literal's guard variable.
+		{fn: "r/lib.inLitGuard", fold: policy.ReachGuarded, keep: policy.ReachYes},
+		// A store that a guard skips.
+		{fn: "r/lib.inStoredGuarded", fold: policy.ReachGuarded, keep: policy.ReachYes},
+	}
+	folded, _ := loadFold(t, true)
+	kept, _ := loadFold(t, false)
+	fres, kres := folded.Reach(roots), kept.Reach(roots)
+	for _, tt := range tests {
+		t.Run(tt.fn, func(t *testing.T) {
+			t.Parallel()
+
+			if got := fres.State(tt.fn); got != tt.fold {
+				t.Errorf("folded State(%q) = %q, want %q", tt.fn, got, tt.fold)
+			}
+			if got := kres.State(tt.fn); got != tt.keep {
+				t.Errorf("unfolded State(%q) = %q, want %q", tt.fn, got, tt.keep)
+			}
+		})
+	}
+	want := []policy.Step{
+		{Name: "r/lib.init", Kind: reach.KindFunction, Edge: reach.EdgeRoot},
+		{Name: "r/lib.fips140.Enabled@guard.go:11:5", Kind: reach.KindBranch, Edge: reach.EdgeGuarded},
+		{Name: "r/lib.legacyMode", Kind: reach.KindFunction, Edge: reach.EdgeRefers},
+	}
+	if got := fres.Path("r/lib.legacyMode"); !slices.Equal(got, want) {
+		t.Errorf("Path(legacyMode) = %+v\nwant %+v", got, want)
 	}
 }
 

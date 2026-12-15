@@ -288,6 +288,14 @@ func (b *Build) RequireModule(v, source string) {
 	})
 }
 
+// FIPSMode reports whether a DefaultGODEBUG has fips140=on or only, so the
+// program runs in FIPS 140-3 mode unless a GODEBUG at run time says
+// otherwise.
+func FIPSMode(defaultGODEBUG string) bool {
+	v, ok := godebug(defaultGODEBUG, "fips140")
+	return ok && (v == "on" || v == "only")
+}
+
 // CustomRand reports whether a DefaultGODEBUG has cryptocustomrand=1, so
 // crypto APIs use a caller's random io.Reader instead of ignoring it.
 func CustomRand(defaultGODEBUG string) bool {

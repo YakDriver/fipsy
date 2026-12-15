@@ -86,7 +86,7 @@ type Use struct {
 	Source   string   `json:"source"`
 	Evidence []string `json:"evidence"`
 	// Reach is whether the program's entry points reach Caller: ReachYes,
-	// ReachNo, or ReachUnproven. It's empty when fipsy didn't check, as for
+	// ReachNo, ReachUnproven, or ReachGuarded. It's empty when fipsy didn't check, as for
 	// a use in the scanned packages, which counts whether or not it runs.
 	Reach string `json:"reach,omitempty"`
 	// Path is a shortest path to Caller from an entry point, or from a
@@ -108,6 +108,10 @@ const (
 	// code it can't follow, such as a //go:linkname or cgo //export
 	// function, reaches it. It fails a scan as a reachable use does.
 	ReachUnproven = "unproven"
+	// ReachGuarded is a use that only code a crypto/fips140.Enabled()
+	// guard skips reaches, when the target runs in FIPS 140-3 mode. It
+	// doesn't fail a scan.
+	ReachGuarded = "guarded"
 )
 
 // EvidenceReachable is the evidence kind for a use that the program's
@@ -120,11 +124,13 @@ type Step struct {
 	// Name is a function's full name, a package's path and ".init", or a
 	// type's or package-level variable's package path and name.
 	Name string `json:"name"`
-	// Kind is "function", "type", or "variable".
+	// Kind is "function", "type", "variable", or "branch": code that a
+	// fips140.Enabled() guard skips, named for the guard's position.
 	Kind string `json:"kind"`
 	// Edge is how the step before reaches this one: "calls", "refers to",
-	// "uses type", "has method", or "contains", or "entry point" for the
-	// first step.
+	// "uses type", "has method", "contains", "may call from assembly", or
+	// "runs only outside FIPS 140-3 mode", or "entry point" for the first
+	// step.
 	Edge string `json:"edge"`
 }
 

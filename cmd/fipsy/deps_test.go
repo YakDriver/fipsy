@@ -464,3 +464,89 @@ func TestScan_dependencyLineCollision(t *testing.T) {
 		t.Errorf("exit code = %d, uses = %q; want 1 and %q\n%s", code, got, want, stderr)
 	}
 }
+
+// TestScan_dependencyGuard checks that a dependency's use behind a
+// fips140.Enabled() guard is guarded, and doesn't fail, when every main
+// package runs in FIPS 140-3 mode, and that both branches count otherwise.
+func TestScan_dependencyGuard(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"main.go": "package main\n\nimport \"example.com/dep\"\n\nfunc main() { dep.Hash() }\n",
+		"dep/dep.go": "package dep\n\nimport (\n\t\"crypto/fips140\"\n\t\"crypto/md5\"\n\t\"crypto/sha256\"\n)\n\n" +
+			"func Hash() {\n\tif fips140.Enabled() {\n\t\tsha256.Sum256(nil)\n\t\treturn\n\t}\n\tmd5.Sum(nil)\n}\n",
+		"main_test.go": "package main\n",
+	}
+	tests := []struct {
+		name      string
+		gofips140 string
+		testFile  string
+		args      []string
+		wantCode  int
+		want      string
+		wantFold  bool
+	}{
+		{name: "on", gofips140: "v1.26.0", wantCode: 0, want: policy.ReachGuarded, wantFold: true},
+		// Off fails a build check too.
+		{name: "off", gofips140: "off", wantCode: 1, want: policy.ReachYes},
+		// A test binary with FIPS 140-3 mode off can take either branch.
+		{
+			name: "test binary off", gofips140: "v1.26.0", args: []string{"--include-tests"},
+			testFile: "//go:debug fips140=off\n\npackage main\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { main() }\n",
+			wantCode: 1, want: policy.ReachYes,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := maps.Clone(files)
+			if tt.testFile != "" {
+				f["main_test.go"] = tt.testFile
+			}
+			dir := depModule(t, f)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget, tt.args)...)
+			i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+			if code != tt.wantCode || i < 0 || r.Uses[i].Reach != tt.want {
+				t.Fatalf("exit code = %d, uses = %+v; want %d and MD5 %s\n%s", code, r.Uses, tt.wantCode, tt.want, stderr)
+			}
+			folded := slices.ContainsFunc(r.Scope.In, func(s scopeItem) bool { return s.Item == "FIPS 140-3 mode guards" })
+			if got := folded; got != tt.wantFold {
+				t.Errorf("guards folded in scope: %t, want %t", got, tt.wantFold)
+			}
+			if tt.wantFold {
+				if site := guardSite(r.Uses[i]); site != "example.com/dep.fips140.Enabled@dep.go:10:5" {
+					t.Errorf("guard = %q", site)
+				}
+				if c := r.Summary[slices.IndexFunc(r.Summary, func(c classCount) bool { return c.Class == policy.ClassOutsideModule })]; c.Guarded != 1 {
+					t.Errorf("summary = %+v, want 1 guarded", c)
+				}
+			}
+		})
+	}
+}
+
+// TestScan_implementationGuarded checks that a guarded implementation use
+// wins over an unreachable one, so the guard is reported.
+func TestScan_implementationGuarded(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n\nreplace github.com/cloudflare/circl => ./circl\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/fips140\"\n\n\t_ \"github.com/cloudflare/circl/a\"\n\t\"github.com/cloudflare/circl/z\"\n)\n\n" +
+			"func main() {\n\tif !fips140.Enabled() {\n\t\tz.Legacy()\n\t}\n}\n",
+		"circl/go.mod": "module github.com/cloudflare/circl\n\ngo 1.27.5\n",
+		"circl/a/a.go": "package a\n\nfunc Unused() {}\n",
+		"circl/z/z.go": "package z\n\nfunc Legacy() {}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	var got []string
+	for _, u := range r.Uses {
+		if u.Rule == "circl" && u.Reach != "" {
+			got = append(got, u.Function+" "+u.Reach)
+		}
+	}
+	if want := []string{"github.com/cloudflare/circl/z.Legacy guarded"}; !slices.Equal(got, want) {
+		t.Errorf("exit code %d, implementation uses = %q, want %q\n%s", code, got, want, stderr)
+	}
+}

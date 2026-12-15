@@ -42,7 +42,7 @@ var classMeanings = map[string]string{
 var evidenceLimits = map[string]string{
 	"declared":                "Build settings the go command records or computes: GOFIPS140, DefaultGODEBUG, the platform, cgo, tags, and GOEXPERIMENT. They don't show a GODEBUG set when the program runs.",
 	policy.EvidenceReferenced: "A reference to a cryptography function in the source of a scanned package or a dependency. By itself, it doesn't show whether the program reaches or calls it.",
-	policy.EvidenceReachable:  "A path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. It overapproximates: the program may never take the path, for example because of its input, its configuration, or a branch on fips140.Enabled().",
+	policy.EvidenceReachable:  "A path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. It overapproximates: the program may never take the path, for example because of its input or its configuration. A `crypto/fips140.Enabled()` guard is folded only as Scope says.",
 	policy.EvidenceLinked:     "Functions linked into the binary. Being linked doesn't mean a function runs, and a binary doesn't show how a function is called.",
 }
 
@@ -355,10 +355,10 @@ func (r scanReport) markdown(w io.Writer) error {
 		case slices.Contains(in.FailOn, c.Class):
 			fails = "yes"
 		}
-		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Unreachable), fails})
+		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Unreachable), strconv.Itoa(c.Guarded), fails})
 	}
-	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Unreachable", "Fails unwaived"}, rows)
-	b.WriteString("Unreachable uses are a dependency's uses that no entry point reaches. They don't fail.\n\n")
+	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Unreachable", "Guarded", "Fails unwaived"}, rows)
+	b.WriteString("Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.\n\n")
 
 	// Scope.
 	b.WriteString("## Scope\n\n")
@@ -407,12 +407,16 @@ func (r scanReport) markdown(w io.Writer) error {
 	fmt.Fprintf(&b, "Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: %s, and for a dependency's use, %s or unproven.\n\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	rows = nil
 	byFunc := map[string]map[[3]string]int{}
-	unreachable := map[[3]string]int{}
+	unreachable, guarded := map[[3]string]int{}, map[[4]string]int{}
 	var paths []policy.Use
 	for _, u := range r.Uses {
-		if u.Reach == policy.ReachNo {
-			// A waived one is under Exceptions too.
+		// A waived one is under Exceptions too.
+		switch u.Reach {
+		case policy.ReachNo:
 			unreachable[[3]string{u.Module, u.Class, u.Function}]++
+			continue
+		case policy.ReachGuarded:
+			guarded[[4]string{u.Module, u.Class, u.Function, guardSite(u)}]++
 			continue
 		}
 		if counted(u, in.FailOn) {
@@ -460,6 +464,20 @@ func (r scanReport) markdown(w io.Writer) error {
 			rows = append(rows, []string{mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), strconv.Itoa(unreachable[k])})
 		}
 		mdTable(&b, []string{"Module", "Class", "Function", "Uses"}, rows)
+	}
+
+	b.WriteString("### Guarded dependency uses\n\n")
+	if len(guarded) == 0 {
+		b.WriteString("None.\n\n")
+	} else {
+		b.WriteString("A dependency's uses that run only outside FIPS 140-3 mode, by module and the `crypto/fips140.Enabled()` guard that skips them. They don't fail. The JSON report gives each use's position and path.\n\n")
+		rows = nil
+		for _, k := range slices.SortedFunc(maps.Keys(guarded), func(a, b [4]string) int {
+			return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]), strings.Compare(a[2], b[2]), strings.Compare(a[3], b[3]))
+		}) {
+			rows = append(rows, []string{mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), mdCode(k[3]), strconv.Itoa(guarded[k])})
+		}
+		mdTable(&b, []string{"Module", "Class", "Function", "Guard", "Uses"}, rows)
 	}
 
 	b.WriteString("### Waiver problems\n\n")

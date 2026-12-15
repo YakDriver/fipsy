@@ -101,7 +101,7 @@ func TestScan_markdownComplete(t *testing.T) {
 			t.Errorf("%s: no row containing %q", what, row)
 		}
 	}
-	groups, unreachable := map[[3]string]int{}, map[[3]string]int{}
+	groups, unreachable, guarded := map[[3]string]int{}, map[[3]string]int{}, map[[4]string]int{}
 	waived, reachable := 0, 0
 	for _, u := range r.Uses {
 		if u.Waived != nil {
@@ -112,7 +112,11 @@ func TestScan_markdownComplete(t *testing.T) {
 			unreachable[[3]string{u.Module, u.Class, u.Function}]++
 			continue
 		}
-		if u.Reach != "" {
+		if u.Reach == policy.ReachGuarded {
+			guarded[[4]string{u.Module, u.Class, u.Function, guardSite(u)}]++
+			continue
+		}
+		if u.Reach != "" && !counted(u, r.Inputs.FailOn) {
 			reachable++
 			if !strings.Contains(doc, "- "+useLocation(u)+", "+useFunction(u)+": "+mdPath(u.Path)+"\n") {
 				t.Errorf("no path for %s:%d", u.File, u.Line)
@@ -130,8 +134,11 @@ func TestScan_markdownComplete(t *testing.T) {
 	for k, n := range unreachable {
 		has("unreachable use", mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), fmt.Sprint(n))
 	}
-	if len(unreachable) == 0 || reachable == 0 {
-		t.Errorf("fixture has %d unreachable and %d reachable dependency uses, want some of each", len(unreachable), reachable)
+	for k, n := range guarded {
+		has("guarded use", mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), mdCode(k[3]), fmt.Sprint(n))
+	}
+	if len(unreachable) == 0 || len(guarded) == 0 || reachable == 0 {
+		t.Errorf("fixture has %d unreachable, %d guarded, and %d reachable dependency findings, want some of each", len(unreachable), len(guarded), reachable)
 	}
 	for _, w := range r.Waivers {
 		has("waiver problem", mdCode(fmt.Sprintf("%s:%d:%d", w.File, w.Line, w.Column)), mdCode(w.Rule), md(w.Message))
@@ -142,7 +149,7 @@ func TestScan_markdownComplete(t *testing.T) {
 		}
 	}
 	for _, c := range r.Summary {
-		has("summary", mdCode(c.Class), md(classMeanings[c.Class]), fmt.Sprint(c.Uses), fmt.Sprint(c.Waived), fmt.Sprint(c.Unreachable))
+		has("summary", mdCode(c.Class), md(classMeanings[c.Class]), fmt.Sprint(c.Uses), fmt.Sprint(c.Waived), fmt.Sprint(c.Unreachable), fmt.Sprint(c.Guarded))
 	}
 	if waived == 0 {
 		t.Error("fixture has no waived use")

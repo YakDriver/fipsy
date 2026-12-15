@@ -28,3 +28,32 @@ func TestLinknameID(t *testing.T) {
 		})
 	}
 }
+
+// TestReach_guardedShortest checks that guarded seeds at different depths
+// give shortest paths, whatever their order in the graph.
+func TestReach_guardedShortest(t *testing.T) {
+	t.Parallel()
+
+	var g Graph
+	ids := map[string]int{}
+	for _, name := range []string{"x2", "g", "t", "r", "x1", "h", "m"} {
+		ids[name] = g.node(name, KindFunction)
+		g.body[ids[name]] = true
+	}
+	for _, e := range []struct {
+		from, to string
+		kind     edgeKind
+	}{
+		{"r", "x1", calls}, {"x1", "x2", calls}, {"x2", "g", guarded}, {"g", "t", calls},
+		{"r", "h", guarded}, {"h", "m", calls}, {"m", "t", calls},
+	} {
+		g.link(ids[e.from], ids[e.to], e.kind)
+	}
+	res := g.Reach([]string{"r"})
+	if d := res.Depth("t"); d != 3 {
+		t.Errorf("Depth(t) = %d, want 3, through h", d)
+	}
+	if p := res.Path("t"); len(p) != 4 || p[1].Name != "h" {
+		t.Errorf("Path(t) = %+v, want r, h, m, t", p)
+	}
+}
