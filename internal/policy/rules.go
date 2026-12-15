@@ -710,11 +710,11 @@ const (
 	mlkemv10   = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): ML-KEM key generation, encapsulation, and decapsulation in modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and §2.10). 5247's approved services have no ML-KEM row of their own. Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	forwards   = " golang.org/x/crypto forwards to the standard library at this version."
 
-	rsaKeygen     = "RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, two primes, and a random source the module's DRBG backs"
-	ecdsaKeygen   = "ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, with a random source the module's DRBG backs"
-	ed25519Keygen = "EdDSA key generation (FIPS 186-5) on Ed25519, with crypto/rand.Reader"
-	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A random source the module's DRBG backs is crypto/rand.Reader, or any source when cryptocustomrand isn't 1, because Go ignores it then."
-	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). A random source the module's DRBG backs is crypto/rand.Reader, or any source when cryptocustomrand isn't 1, because Go ignores it then."
+	rsaKeygen     = "RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, and two primes, in a program with cryptocustomrand off, where Go ignores the caller's random source and uses the module's DRBG"
+	ecdsaKeygen   = "ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, in a program with cryptocustomrand off, where Go ignores the caller's random source and uses the module's DRBG"
+	ed25519Keygen = "EdDSA key generation (FIPS 186-5) on Ed25519 with a nil random source, in a program with cryptocustomrand off, where Go then uses the module's DRBG"
+	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
+	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
 	mldsaKeygen   = "ML-DSA key generation (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87: the ML-DSA Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 
 	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."

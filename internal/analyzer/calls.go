@@ -958,7 +958,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "crypto/rsa.GenerateKey":
 		k.reader(&a, arg(0), false, false)
 		bits, ok := k.rsaBits(&a, arg(1))
-		pass = ok && slices.Contains(approvedRSABits, bits)
+		pass = ok && slices.Contains(approvedRSABits, bits) && k.moduleRandom(arg(0), false)
 	case "crypto/rsa.GenerateMultiPrimeKey":
 		k.reader(&a, arg(0), false, false)
 		if k.rsaPrimes(&a, arg(1)) {
@@ -967,7 +967,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 			if arg(1) != nil {
 				primes, known = k.intValue(arg(1), 0)
 			}
-			pass = ok && known && primes == 2 && slices.Contains(approvedRSABits, bits)
+			pass = ok && known && primes == 2 && slices.Contains(approvedRSABits, bits) && k.moduleRandom(arg(0), false)
 		}
 	case "crypto/rsa.SignPKCS1v15":
 		// The random source is ignored.
@@ -1005,7 +1005,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		k.rsaDecrypterOpts(&a, arg(2))
 	case "crypto/ecdsa.GenerateKey":
 		k.reader(&a, arg(1), false, false)
-		pass = k.madeBy(arg(0), approvedCurves, 0) != ""
+		pass = k.madeBy(arg(0), approvedCurves, 0) != "" && k.moduleRandom(arg(1), false)
 	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
 		k.reader(&a, arg(0), false, false)
 	case "(*crypto/ecdsa.PrivateKey).Sign":
@@ -1016,13 +1016,13 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
 		k.reader(&a, arg(0), true, true)
-		pass = true
+		pass = k.moduleRandom(arg(0), true)
 	case "golang.org/x/crypto/ed25519.GenerateKey":
 		if _, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); ok {
 			return argsNotPassed // Not forwarding at this version, so it's reported already.
 		}
 		k.reader(&a, arg(0), true, true)
-		pass = true
+		pass = k.moduleRandom(arg(0), true)
 	case "(crypto/ed25519.PrivateKey).Sign":
 		k.ed25519Opts(&a, arg(2))
 	case "crypto/ed25519.VerifyWithOptions":
@@ -1071,6 +1071,19 @@ func (k *checker) madeBy(e ast.Expr, fns []string, depth int) string {
 		}
 	}
 	return ""
+}
+
+// moduleRandom reports whether Go takes randomness from the module's DRBG
+// whatever crypto/rand.Reader holds, a package-level variable any code can
+// replace. With cryptocustomrand off, Go ignores the caller's source, and an
+// Ed25519 key generation with a nil source uses the DRBG. Otherwise Go reads
+// the source, crypto/rand.Reader included, and approving that needs
+// evidence about the whole program. always is as for reader.
+func (k *checker) moduleRandom(e ast.Expr, always bool) bool {
+	if custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]; !known || custom {
+		return false
+	}
+	return !always || e != nil && k.readerKind(e, 0) == readerNil
 }
 
 // mayBeNil reports whether the random source e may be nil at run time: nil,

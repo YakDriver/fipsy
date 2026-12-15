@@ -19,5 +19,6 @@ func forwarding(password []byte) {
 }
 
 func keys() {
-	ed25519.GenerateKey(rand.Reader) // want `golang.org/x/crypto/ed25519.GenerateKey \(approved\): EdDSA key generation .* golang.org/x/crypto forwards`
+	ed25519.GenerateKey(nil)         // want `golang.org/x/crypto/ed25519.GenerateKey \(approved\): EdDSA key generation .* golang.org/x/crypto forwards`
+	ed25519.GenerateKey(rand.Reader) // want `golang.org/x/crypto/ed25519.GenerateKey \(unassessed\)`
 }
