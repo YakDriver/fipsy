@@ -4,8 +4,10 @@
 package approvedforwards
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 
+	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
 )
@@ -14,4 +16,9 @@ func forwarding(password []byte) {
 	hkdf.Extract(sha256.New, make([]byte, 32), nil)              // want `golang.org/x/crypto/hkdf.Extract \(approved\): HKDF .* golang.org/x/crypto forwards` `crypto/sha256.New \(approved\)`
 	pbkdf2.Key(password, make([]byte, 16), 4096, 32, sha256.New) // want `golang.org/x/crypto/pbkdf2.Key \(approved\): PBKDF2 .* golang.org/x/crypto forwards` `crypto/sha256.New \(approved\)`
 	hkdf.Expand(sha256.New, make([]byte, 32), nil)               // want `golang.org/x/crypto/hkdf.Expand \(outside-module\)` `crypto/sha256.New \(approved\)`
+}
+
+func keys() {
+	ed25519.GenerateKey(nil)         // want `golang.org/x/crypto/ed25519.GenerateKey \(approved\): EdDSA key generation .* golang.org/x/crypto forwards`
+	ed25519.GenerateKey(rand.Reader) // want `golang.org/x/crypto/ed25519.GenerateKey \(unassessed\)`
 }

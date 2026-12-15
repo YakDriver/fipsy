@@ -24,8 +24,9 @@ func uses(b []byte, aead cipher.AEAD) {
 	hmac.Equal(b, b)         // want `crypto/hmac.Equal \(unassessed\)`
 	// x/crypto/sha3 forwards to crypto/sha3 at this version.
 	xsha3.New256() // want `x/crypto/sha3.New256 \(unassessed\)`
-	// mldsa-unavailable covers only v1.0.0 and v1.0.1.
-	mldsa.GenerateKey(mldsa.MLDSA65()) // want `crypto/mldsa.GenerateKey \(unassessed\)` `crypto/mldsa.MLDSA65 \(unassessed\)`
+	// mldsa-unavailable covers only v1.0.0 and v1.0.1, and a zero parameter
+	// set isn't one ML-DSA key generation covers.
+	mldsa.GenerateKey(mldsa.Parameters{}) // want `crypto/mldsa.GenerateKey \(unassessed\)`
 	// A use that a rule covers isn't unassessed too.
 	md5.Sum(b) // want `crypto/md5.Sum \(outside-module\)`
 	// A call through an interface that no rule flags isn't a use.

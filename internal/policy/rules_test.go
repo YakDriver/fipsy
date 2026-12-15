@@ -94,7 +94,7 @@ func TestApprovedRule_functions(t *testing.T) {
 		if strings.HasPrefix(r.Package, "golang.org/x/crypto/") {
 			for _, fn := range r.Functions {
 				_, late := policy.RuleFor(r.Package, fn, map[string]string{"golang.org/x/crypto": "v9.9.9"})
-				_, early := policy.RuleFor(r.Package, fn, map[string]string{"golang.org/x/crypto": "v0.0.1"})
+				_, early := policy.RuleFor(r.Package, fn, map[string]string{"golang.org/x/crypto": "v0.0.0-20000101000000-000000000000"})
 				if late || !early {
 					t.Errorf("%s: %s.%s doesn't forward to the standard library", r.ID, r.Package, fn)
 				}

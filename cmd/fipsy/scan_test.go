@@ -1119,10 +1119,11 @@ func TestScan_customRand(t *testing.T) {
 		args    []string
 		want    map[string]string
 	}{
-		{name: "default", want: map[string]string{"c/other": "rand-unknown"}},
+		// Go ignores lib's random source, so its key generation is approved.
+		{name: "default", want: map[string]string{"c/lib": "rsa-keygen-5581", "c/other": "rand-unknown"}},
 		{name: "cryptocustomrand=1", godebug: "\ngodebug cryptocustomrand=1\n", want: map[string]string{"c/lib": "rand-custom", "c/other": "rand-unknown"}},
 		// The //go:debug directive applies to other's test binary.
-		{name: "with tests", args: []string{"--include-tests"}, want: map[string]string{"c/other": "rand-custom"}},
+		{name: "with tests", args: []string{"--include-tests"}, want: map[string]string{"c/lib": "rsa-keygen-5581", "c/other": "rand-custom"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1137,7 +1138,7 @@ func TestScan_customRand(t *testing.T) {
 			r, code, stderr := scanJSON(t, args...)
 			got := map[string]string{}
 			for _, u := range r.Uses {
-				// Where Go ignores the random source, the use is unassessed.
+				// An unassessed use says nothing about the random source.
 				if u.Class != "unassessed" {
 					got[u.Package] = u.Rule
 				}
@@ -1490,9 +1491,10 @@ func TestScan_postQuantum(t *testing.T) {
 		wantRules []string
 		wantNotes []string
 	}{
-		// mldsa.MLDSA65 and the rest no rule covers are unassessed.
+		// mldsa.MLDSA65 and the rest no rule covers are unassessed. With
+		// v1.26.0, ML-DSA key generation is approved.
 		{name: "ML-DSA, v1.0.0", main: mldsaMain, gofips140: "v1.0.0", wantCode: 1, wantRules: []string{"mldsa-unavailable", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
-		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantRules: []string{"unassessed", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
+		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantRules: []string{"mldsa-keygen-5581", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
 		// GOFIPS140=latest names no module, so fipsy can't tell.
 		{name: "ML-DSA, latest", main: mldsaMain, gofips140: "latest", wantCode: 1, wantRules: []string{"mldsa-module-unknown", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
 		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantRules: []string{"mlkem-5247"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
@@ -1652,7 +1654,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  89 source rules: des, dsa, md5, ",
+		", module-required\n  94 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

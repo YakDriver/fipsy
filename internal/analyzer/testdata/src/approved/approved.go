@@ -1,18 +1,24 @@
 // Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
-// HKDF, PBKDF2, ML-KEM, and AES modes.
+// HKDF, PBKDF2, ML-KEM, AES modes, and key generation.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/des"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/mlkem"
 	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
@@ -129,4 +135,36 @@ func modes(key, iv, nonce, sealed []byte, b cipher.Block) {
 	_ = unused
 	sized, _ := cipher.NewGCMWithNonceSize(block, 16) // want `crypto/cipher.NewGCMWithNonceSize \(unassessed\)`
 	sized.Open(nil, nonce, sealed, nil)
+}
+
+func keygen(bits int, c elliptic.Curve, seed []byte) {
+	rsa.GenerateKey(rand.Reader, 2048)              // want `crypto/rsa.GenerateKey \(approved\): RSA key generation`
+	rsa.GenerateKey(rand.Reader, 4096)              // want `crypto/rsa.GenerateKey \(approved\)`
+	rsa.GenerateMultiPrimeKey(rand.Reader, 2, 3072) // want `crypto/rsa.GenerateMultiPrimeKey \(approved\)`
+	// With cryptocustomrand off, Go ignores the caller's source and uses
+	// the module's DRBG.
+	rsa.GenerateKey(bytes.NewReader(seed), 2048) // want `crypto/rsa.GenerateKey \(approved\)`
+	// A size CAVP didn't test breaks no rule, but it isn't approved.
+	rsa.GenerateKey(rand.Reader, 2560)              // want `crypto/rsa.GenerateKey \(unassessed\)`
+	rsa.GenerateKey(rand.Reader, 1024)              // want `crypto/rsa.GenerateKey with bits: 1024 \(not-allowed\)`
+	rsa.GenerateKey(rand.Reader, bits)              // want `crypto/rsa.GenerateKey with bits: bits \(unknown\)`
+	rsa.GenerateMultiPrimeKey(rand.Reader, 3, 3072) // want `crypto/rsa.GenerateMultiPrimeKey with primes: 3 \(outside-module\)`
+
+	ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\): ECDSA key generation` `crypto/elliptic.P256 \(unassessed\)`
+	p384 := elliptic.P384()                         // want `crypto/elliptic.P384 \(unassessed\)`
+	ecdsa.GenerateKey(p384, rand.Reader)            // want `crypto/ecdsa.GenerateKey \(approved\)`
+	// A curve fipsy can't trace.
+	ecdsa.GenerateKey(c, rand.Reader) // want `crypto/ecdsa.GenerateKey \(unassessed\)`
+
+	// A nil source is the module's DRBG.
+	ed25519.GenerateKey(nil) // want `crypto/ed25519.GenerateKey \(approved\): EdDSA key generation`
+	// Ed25519 always reads the caller's source, and crypto/rand.Reader is a
+	// variable any code can replace, as replaceReader does.
+	ed25519.GenerateKey(rand.Reader)           // want `crypto/ed25519.GenerateKey \(unassessed\)`
+	ed25519.GenerateKey(bytes.NewReader(seed)) // want `crypto/ed25519.GenerateKey with random: bytes.NewReader\(seed\) \(not-allowed\)`
+}
+
+func replaceReader() {
+	rand.Reader = bytes.NewReader(make([]byte, 64))
+	ed25519.GenerateKey(rand.Reader) // want `crypto/ed25519.GenerateKey \(unassessed\)`
 }
