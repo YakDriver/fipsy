@@ -705,12 +705,20 @@ func (g *Graph) Exported(p *packages.Package) []string {
 	var root func(n *types.Named)
 	root = func(n *types.Named) {
 		// An interface has no code, but its methods' signatures give an
-		// importer values, as p.Next().M() does.
-		if types.IsInterface(n) {
-			g.named(n.Underlying(), seen, root)
-			return
+		// importer values, as p.Next().M() does. Through a type's fields
+		// and methods, an importer can get to an interface too, as
+		// p.X.Next().M() does. In the program, a call through an
+		// interface is an expression of the result's type, so only an
+		// importer needs this.
+		if !types.IsInterface(n) {
+			out = append(out, g.names[g.typeNode(p.Fset, n)])
+			for _, t := range []types.Type{n, types.NewPointer(n)} {
+				for sel := range types.NewMethodSet(t).Methods() {
+					g.named(sel.Obj().Type(), seen, root)
+				}
+			}
 		}
-		out = append(out, g.names[g.typeNode(p.Fset, n)])
+		g.named(n.Underlying(), seen, root)
 	}
 	use := func(t types.Type) { g.named(t, seen, root) }
 	scope := p.Types.Scope()

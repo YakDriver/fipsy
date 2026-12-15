@@ -311,6 +311,8 @@ func TestExported(t *testing.T) {
 		"(r/lib.apiNexted).Nexted":     policy.ReachYes,
 		"(r/lib.apiAnoned).Anoned":     policy.ReachYes,
 		"(r/lib.apiConst).Consted":     policy.ReachYes,
+		"(r/lib.apiHeld).Held":         policy.ReachYes,
+		"(r/lib.apiMadeT).MadeT":       policy.ReachYes,
 		"r/lib.notAPI":                 policy.ReachNo,
 	} {
 		if got := open.State(fn); got != want {

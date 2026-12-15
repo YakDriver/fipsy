@@ -86,3 +86,23 @@ type apiConst int
 func (apiConst) Consted() {}
 
 const APIConst apiConst = 0
+
+// Interfaces an importer gets to through an API type's field or method.
+
+type APIHolder struct{ X apiHidden }
+
+type apiHidden interface{ Next() apiHeld }
+
+type apiHeld struct{}
+
+func (apiHeld) Held() {}
+
+type APIMaker struct{}
+
+func (APIMaker) Make() apiMade { return nil }
+
+type apiMade interface{ Made() apiMadeT }
+
+type apiMadeT struct{}
+
+func (apiMadeT) MadeT() {}
