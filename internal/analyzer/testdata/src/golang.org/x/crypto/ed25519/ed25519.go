@@ -5,4 +5,6 @@ import "io"
 
 func Sign() {}
 
+func Verify() {}
+
 func GenerateKey(rand io.Reader) ([]byte, []byte, error) { return nil, nil, nil }

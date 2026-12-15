@@ -234,6 +234,15 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
 		if isCall && k.madeBy(arg(0), mldsaParams, 0) != "" {
 			return argsPassed
 		}
+	// Signing reads the module's DRBG, ignoring any io.Reader.
+	case "(*crypto/mldsa.PrivateKey).Sign":
+		if isCall && k.mldsaOpts(arg(2)) {
+			return argsPassed
+		}
+	case "(*crypto/mldsa.PrivateKey).SignDeterministic":
+		if isCall && k.mldsaOpts(arg(1)) {
+			return argsPassed
+		}
 	case "crypto/hpke.NewAEAD", "crypto/hpke.NewKEM":
 		k.hpkeID(callCursor, call, pos, fn)
 	default:
@@ -942,13 +951,13 @@ var approvedRSABits = []int{2048, 3072, 4096}
 
 // publicKey checks the deciding arguments of RSA, ECDSA, Ed25519, and ECDH
 // functions (Security Policy Table 8). It returns argsUnchecked when fn
-// isn't one, argsPassed for a key generation whose every deciding argument
-// resolved and is allowed, and argsNotPassed otherwise. recv and arg are as
-// from operands.
+// isn't one, argsPassed for a key generation or signature whose every
+// deciding argument resolved and is allowed, and argsNotPassed otherwise.
+// recv and arg are as from operands.
 //
 // ECDSA's SignASN1, Sign, and VerifyASN1 take a digest without naming its
-// hash, so only the random source decides. The hash that made the digest
-// is a use of its own.
+// hash, so only the random source can be a finding. The hash that made the
+// digest is a use of its own, and approval needs digest to trace it.
 func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg func(int) ast.Expr) int {
 	var a argFindings
 	// pass is set where the checks below vouch for every deciding argument
@@ -971,11 +980,13 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		}
 	case "crypto/rsa.SignPKCS1v15":
 		// The random source is ignored.
-		k.rsaKey(&a, arg(1))
+		key := k.rsaKey(&a, arg(1))
 		k.cryptoHash(&a, arg(2), "hash", "rsa-hash", "rsa-unknown", false)
+		pass = key && slices.Contains(rsaSignatureHashes, k.hashName(arg(2)))
 	case "crypto/rsa.VerifyPKCS1v15":
-		k.rsaKey(&a, arg(0))
+		key := k.rsaKey(&a, arg(0))
 		k.cryptoHash(&a, arg(1), "hash", "rsa-hash", "rsa-unknown", false)
+		pass = key && slices.Contains(rsaSignatureHashes, k.hashName(arg(1)))
 	case "crypto/rsa.SignPSS":
 		// PSS uses the caller's random source whatever cryptocustomrand is.
 		k.reader(&a, arg(0), true, false)
@@ -998,8 +1009,8 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "crypto/rsa.EncryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15", "crypto/rsa.DecryptPKCS1v15SessionKey":
 		a.notAllowed("rsa-pkcs1v15-encryption", "")
 	case "(*crypto/rsa.PrivateKey).Sign":
-		k.rsaKey(&a, recv)
-		k.rsaSignerOpts(&a, arg(0), arg(2))
+		key := k.rsaKey(&a, recv)
+		pass = k.rsaSignerOpts(&a, arg(0), arg(2)) && key
 	case "(*crypto/rsa.PrivateKey).Decrypt":
 		k.rsaKey(&a, recv)
 		k.rsaDecrypterOpts(&a, arg(2))
@@ -1008,10 +1019,17 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		pass = k.madeBy(arg(0), approvedCurves, 0) != "" && k.moduleRandom(arg(1), false)
 	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
 		k.reader(&a, arg(0), false, false)
+		pass = k.approvedECDSAKey(arg(1)) && k.digest(arg(2), 0) && k.moduleRandom(arg(0), false)
+	case "crypto/ecdsa.VerifyASN1", "crypto/ecdsa.Verify":
+		pass = k.approvedECDSAKey(arg(0)) && k.digest(arg(1), 0)
 	case "(*crypto/ecdsa.PrivateKey).Sign":
-		// A nil random source makes a deterministic signature.
+		// A nil random source makes a deterministic signature, whose hash
+		// comes from (crypto.Hash).New: no basis for approval. Otherwise the
+		// options only check the digest's length.
+		deterministic := k.mayBeNil(arg(0))
 		k.reader(&a, arg(0), false, true)
-		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
+		k.ecdsaOpts(&a, arg(2), deterministic)
+		pass = !deterministic && k.approvedECDSAKey(recv) && k.digest(arg(1), 0) && k.moduleRandom(arg(0), false)
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
@@ -1024,9 +1042,9 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		k.reader(&a, arg(0), true, true)
 		pass = k.moduleRandom(arg(0), true)
 	case "(crypto/ed25519.PrivateKey).Sign":
-		k.ed25519Opts(&a, arg(2))
+		pass = k.ed25519Opts(&a, arg(2))
 	case "crypto/ed25519.VerifyWithOptions":
-		k.ed25519Opts(&a, arg(3))
+		pass = k.ed25519Opts(&a, arg(3))
 	case "(crypto/ecdh.Curve).GenerateKey":
 		if k.reportedCall(recv, 0) {
 			return argsNotPassed // A curve outside the module, such as X25519.
@@ -1050,6 +1068,24 @@ var approvedCurves = []string{"crypto/elliptic.P224", "crypto/elliptic.P256", "c
 // generation covers (Security Policy 5581 Table 6). A zero Parameters isn't
 // one.
 var mldsaParams = []string{"crypto/mldsa.MLDSA44", "crypto/mldsa.MLDSA65", "crypto/mldsa.MLDSA87"}
+
+// mldsaOpts reports whether opts, the crypto.SignerOpts of an ML-DSA
+// signature, resolves to a message, with nil, crypto.Hash(0), or any
+// *mldsa.Options, whose context may be empty, or to an external μ, with
+// crypto.MLDSAMu. Sign returns an error for any other hash.
+func (k *checker) mldsaOpts(opts ast.Expr) bool {
+	if opts == nil {
+		return false
+	}
+	t := k.pass.TypesInfo.TypeOf(opts)
+	switch {
+	case k.pass.TypesInfo.Types[opts].IsNil(), isNamed(t, "crypto/mldsa.Options"):
+		return true
+	case isNamed(t, "crypto.Hash"):
+		return k.isZero(opts) || k.hashName(opts) == "MLDSAMu"
+	}
+	return false
+}
 
 // madeBy returns the full name of the function among fns, all without
 // parameters, whose call made e, directly or through a local variable, or
@@ -1204,32 +1240,86 @@ func (k *checker) rsaPrimes(a *argFindings, e ast.Expr) bool {
 // rsaKey checks an RSA key's size. A key from crypto/rsa.GenerateKey is
 // checked there, as a use of its own. Any other key's size is unknown,
 // such as one that crypto/x509 parsed, and the argument names the function
-// that returned it when fipsy can follow the key to one.
-func (k *checker) rsaKey(a *argFindings, e ast.Expr) {
+// that returned it when fipsy can follow the key to one. It reports whether
+// the key comes from a key generation whose size and primes are
+// approvedRSAKey's.
+func (k *checker) rsaKey(a *argFindings, e ast.Expr) bool {
 	if e == nil {
 		a.notKnown("rsa-unknown", valueArg)
-		return
+		return false
 	}
-	generated, origin := k.keyOrigin(e, 0)
-	if generated {
-		return
+	gen, origin := k.keyOrigin(e, 0)
+	if gen != nil {
+		return k.approvedRSAKey(gen)
 	}
 	desc := "key: " + types.ExprString(e)
 	if origin != "" {
 		desc += " from " + origin
 	}
 	a.notKnown("rsa-unknown", desc)
+	return false
 }
 
-// keyOrigin follows an RSA key through local variables, &, *, type
-// assertions, the PublicKey field, and (*rsa.PrivateKey).Public. generated
-// is set for a key from crypto/rsa.GenerateKey or GenerateMultiPrimeKey.
+// approvedRSAKey reports whether gen, a call of crypto/rsa.GenerateKey or
+// GenerateMultiPrimeKey, makes a key of a size in approvedRSABits with two
+// primes. GenerateKey's public exponent is always 65,537, the one CAVP
+// tested for verification.
+func (k *checker) approvedRSAKey(gen *ast.CallExpr) bool {
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, gen).(*types.Func)
+	if !ok {
+		return false
+	}
+	bits := 1
+	switch fn.FullName() {
+	case "crypto/rsa.GenerateKey":
+	case "crypto/rsa.GenerateMultiPrimeKey":
+		if len(gen.Args) != 3 {
+			return false
+		}
+		if primes, ok := k.intValue(gen.Args[1], 0); !ok || primes != 2 {
+			return false
+		}
+		bits = 2
+	default:
+		return false
+	}
+	if len(gen.Args) <= bits {
+		return false
+	}
+	n, ok := k.intValue(gen.Args[bits], 0)
+	return ok && slices.Contains(approvedRSABits, n)
+}
+
+// approvedECDSAKey reports whether e is an ECDSA key from crypto/ecdsa.GenerateKey
+// on a curve in approvedCurves.
+func (k *checker) approvedECDSAKey(e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	gen, _ := k.keyOrigin(e, 0)
+	if gen == nil || len(gen.Args) != 2 {
+		return false
+	}
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, gen).(*types.Func)
+	return ok && fn.FullName() == "crypto/ecdsa.GenerateKey" && k.madeBy(gen.Args[0], approvedCurves, 0) != ""
+}
+
+// keyGenerators are the key generations keyOrigin follows a key to.
+var keyGenerators = []string{"crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey", "crypto/ecdsa.GenerateKey"}
+
+// publicMethods return a private key's public half, which keyOrigin
+// follows.
+var publicMethods = []string{"(*crypto/rsa.PrivateKey).Public", "(*crypto/ecdsa.PrivateKey).Public"}
+
+// keyOrigin follows an RSA or ECDSA key through local variables, &, *,
+// type assertions, the PublicKey field, and the private key's Public
+// method. gen is the call of a function in keyGenerators that made the key.
 // Otherwise origin is the full name of the function that returned the key,
 // or empty. A variable is followed only when keyKept says its uses leave
 // the key as it was made.
-func (k *checker) keyOrigin(e ast.Expr, depth int) (generated bool, origin string) {
+func (k *checker) keyOrigin(e ast.Expr, depth int) (gen *ast.CallExpr, origin string) {
 	if depth > maxDepth {
-		return false, ""
+		return nil, ""
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
@@ -1253,12 +1343,12 @@ func (k *checker) keyOrigin(e ast.Expr, depth int) (generated bool, origin strin
 	case *ast.CallExpr:
 		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
 		if !ok || fn.Pkg() == nil {
-			return false, ""
+			return nil, ""
 		}
-		switch fn.FullName() {
-		case "crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey":
-			return true, ""
-		case "(*crypto/rsa.PrivateKey).Public":
+		switch name := fn.FullName(); {
+		case slices.Contains(keyGenerators, name):
+			return x, ""
+		case slices.Contains(publicMethods, name):
 			sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
 			if !ok {
 				break
@@ -1273,13 +1363,13 @@ func (k *checker) keyOrigin(e ast.Expr, depth int) (generated bool, origin strin
 			}
 			return k.keyOrigin(sel.X, depth+1)
 		}
-		return false, fn.Origin().FullName()
+		return nil, fn.Origin().FullName()
 	}
-	return false, ""
+	return nil, ""
 }
 
 // keyKept reports whether every use of v, a local variable holding an RSA
-// key, leaves the key as it was made. A kept use passes the key, &v.PublicKey,
+// or ECDSA key, leaves the key as it was made. A kept use passes the key, &v.PublicKey,
 // v.PublicKey, or v.Public() to a cryptography function or method, returns
 // it from the function that declares v, or copies it to a local variable
 // whose uses are kept. Any other use,
@@ -1343,7 +1433,7 @@ climb:
 		if !ok || !slices.Contains(x.Args, n.(ast.Expr)) || !isCryptoPkg(fn.Pkg()) {
 			return false
 		}
-		if fn.FullName() == "(*crypto/rsa.PrivateKey).Public" {
+		if slices.Contains(publicMethods, fn.FullName()) {
 			return k.keyUseKept(p, depth+1)
 		}
 		return true
@@ -1568,21 +1658,131 @@ func (k *checker) oaep(a *argFindings, opts ast.Expr) {
 
 // rsaSignerOpts checks the crypto.SignerOpts of (*rsa.PrivateKey).Sign: a
 // crypto.Hash for PKCS #1 v1.5, which ignores the random source, or a
-// *rsa.PSSOptions for PSS, which uses it.
-func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) {
+// *rsa.PSSOptions for PSS, which uses it. It reports whether the options
+// are PKCS #1 v1.5 with a hash in rsaSignatureHashes.
+func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 	if opts == nil {
 		a.notKnown("rsa-unknown", valueArg)
-		return
+		return false
 	}
 	switch t := k.pass.TypesInfo.TypeOf(opts); {
 	case isNamed(t, "crypto.Hash"):
 		k.cryptoHash(a, opts, "hash", "rsa-hash", "rsa-unknown", false)
+		return slices.Contains(rsaSignatureHashes, k.hashName(opts))
 	case isNamed(t, "crypto/rsa.PSSOptions"):
 		k.reader(a, random, true, false)
 		k.pss(a, nil, opts, pssSigner)
 	default:
 		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
 	}
+	return false
+}
+
+// rsaSignatureHashes are the hashes CAVP tested for RSA signatures with
+// each modulus in approvedRSABits. Security Policy 5581 and 5247 Table 6
+// show only SHA2-224 in the hash-pair cell, and Go's ACVP registration for
+// both modules (crypto/internal/fips140test/acvp_capabilities_fips140v1.0.json
+// and acvp_capabilities_fips140v1.26.json) lists these four.
+var rsaSignatureHashes = []string{"SHA224", "SHA256", "SHA384", "SHA512"}
+
+// hashName returns the name of the crypto.Hash constant e resolves to, such
+// as "SHA256", or "" when it doesn't resolve to one.
+func (k *checker) hashName(e ast.Expr) string {
+	if e == nil {
+		return ""
+	}
+	tv, ok := k.constValue(e, 0)
+	if !ok || !isNamed(tv.Type, "crypto.Hash") {
+		return ""
+	}
+	n := types.Unalias(tv.Type).(*types.Named)
+	_, name := hashConst(n.Obj().Pkg(), tv)
+	return name
+}
+
+// digestReaders are the functions that read a digest without changing it,
+// so a digest digest follows may be passed to them.
+var digestReaders = []string{
+	"crypto/rsa.SignPKCS1v15", "crypto/rsa.VerifyPKCS1v15", "crypto/rsa.SignPSS", "crypto/rsa.VerifyPSS",
+	"(*crypto/rsa.PrivateKey).Sign",
+	"crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign", "crypto/ecdsa.VerifyASN1", "crypto/ecdsa.Verify",
+	"(*crypto/ecdsa.PrivateKey).Sign",
+}
+
+// digest reports whether e is the whole output of SHA-2 or SHA-3 in the
+// module: an array from a function such as sha256.Sum256, sliced whole, or
+// h.Sum(nil) of a hash from a constructor such as sha256.New, directly or
+// through local variables that only digestReaders read.
+func (k *checker) digest(e ast.Expr, depth int) bool {
+	if e == nil || depth > maxDepth {
+		return false
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.SliceExpr:
+		id, ok := ast.Unparen(x.X).(*ast.Ident)
+		if !ok || x.Low != nil || x.High != nil || x.Slice3 {
+			return false
+		}
+		v := localVar(k.pass, id)
+		if v == nil || !k.digestKept(v) {
+			return false
+		}
+		value := k.locals.value(v)
+		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok {
+			fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
+			if ok && fn.Pkg() != nil && policy.ApprovedSumFunc(fn.FullName()) {
+				_, reported := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps)
+				return !reported
+			}
+		}
+		// A slice of a digest is all of it.
+		return k.digest(value, depth+1)
+	case *ast.CallExpr:
+		// h.Sum(b) appends the digest to b, so only nil gives it alone.
+		sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Sum" || len(x.Args) != 1 || !k.pass.TypesInfo.Types[x.Args[0]].IsNil() {
+			return false
+		}
+		if s, ok := k.pass.TypesInfo.Selections[sel]; !ok || s.Kind() != types.MethodVal {
+			return false
+		}
+		return k.hashValueKind(sel.X, depth+1) == hashApproved
+	case *ast.Ident:
+		v := localVar(k.pass, x)
+		if v == nil || !k.digestKept(v) {
+			return false
+		}
+		return k.digest(k.locals.value(v), depth+1)
+	}
+	return false
+}
+
+// digestKept reports whether every use of v, a local variable holding a
+// digest, passes it, or for an array all of it sliced, to one of
+// digestReaders.
+func (k *checker) digestKept(v *types.Var) bool {
+	for _, c := range k.locals.uses[v] {
+		n, p := c.Node(), c.Parent()
+		for {
+			paren, ok := p.Node().(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			n, p = paren, p.Parent()
+		}
+		if s, ok := p.Node().(*ast.SliceExpr); ok && s.X == n && s.Low == nil && s.High == nil && !s.Slice3 {
+			n, p = s, p.Parent()
+		}
+		call, ok := p.Node().(*ast.CallExpr)
+		if !ok || !slices.Contains(call.Args, n.(ast.Expr)) {
+			return false
+		}
+		fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
+		if !ok || !slices.Contains(digestReaders, fn.FullName()) {
+			return false
+		}
+	}
+	return true
 }
 
 // rsaDecrypterOpts checks the crypto.DecrypterOpts of
@@ -1623,40 +1823,54 @@ func (k *checker) ecdsaOpts(a *argFindings, opts ast.Expr, deterministic bool) {
 
 // ed25519Opts checks Ed25519 options for Ed25519ctx: a context with a zero
 // hash. A crypto.Hash has no context, and with crypto.SHA512 the context is
-// Ed25519ph's.
-func (k *checker) ed25519Opts(a *argFindings, opts ast.Expr) {
+// Ed25519ph's. It reports whether the options resolve to pure Ed25519 or
+// Ed25519ph, the variants CAVP tested. Sign returns an error for any other
+// hash.
+func (k *checker) ed25519Opts(a *argFindings, opts ast.Expr) bool {
 	if opts == nil {
 		a.notKnown("ed25519-unknown", valueArg)
-		return
+		return false
 	}
-	if k.pass.TypesInfo.Types[opts].IsNil() || isNamed(k.pass.TypesInfo.TypeOf(opts), "crypto.Hash") {
-		return
+	if k.pass.TypesInfo.Types[opts].IsNil() {
+		return true
+	}
+	if isNamed(k.pass.TypesInfo.TypeOf(opts), "crypto.Hash") {
+		return k.ed25519Hash(opts)
 	}
 	fields, ok := k.literal(opts, "crypto/ed25519.Options", 0)
 	if !ok {
 		a.notKnown("ed25519-unknown", "opts: "+types.ExprString(opts))
-		return
+		return false
 	}
+	h := fields["Hash"]
 	ctx := fields["Context"]
 	if ctx == nil {
-		return
+		return h == nil || k.ed25519Hash(h)
 	}
 	c, ctxKnown := k.constValue(ctx, 0)
 	if ctxKnown && constant.StringVal(c.Value) == "" {
-		return
+		return h == nil || k.ed25519Hash(h)
 	}
-	if h := fields["Hash"]; h != nil && !k.isZero(h) {
+	if h != nil && !k.isZero(h) {
 		if _, ok := k.constValue(h, 0); ok {
-			return // Ed25519ph, or a hash Sign rejects.
+			// Ed25519ph, or a hash Sign rejects.
+			return ctxKnown && k.ed25519Hash(h)
 		}
 		a.notKnown("ed25519-unknown", "hash: "+types.ExprString(h))
-		return
+		return false
 	}
 	if !ctxKnown {
 		a.notKnown("ed25519-unknown", "context: "+types.ExprString(ctx))
-		return
+		return false
 	}
 	a.notAllowed("ed25519ctx", "context: "+types.ExprString(ctx))
+	return false
+}
+
+// ed25519Hash reports whether h, an Ed25519 option's hash, is zero, for
+// pure Ed25519, or crypto.SHA512, for Ed25519ph.
+func (k *checker) ed25519Hash(h ast.Expr) bool {
+	return k.isZero(h) || k.hashName(h) == "SHA512"
 }
 
 // literal returns the fields that e sets, where e is a composite literal of

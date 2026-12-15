@@ -22,3 +22,8 @@ func keys() {
 	ed25519.GenerateKey(nil)         // want `golang.org/x/crypto/ed25519.GenerateKey \(approved\): EdDSA key generation .* golang.org/x/crypto forwards`
 	ed25519.GenerateKey(rand.Reader) // want `golang.org/x/crypto/ed25519.GenerateKey \(unassessed\)`
 }
+
+func signatures() {
+	ed25519.Sign()   // want `golang.org/x/crypto/ed25519.Sign \(approved\): EdDSA signature generation and verification .* golang.org/x/crypto forwards`
+	ed25519.Verify() // want `golang.org/x/crypto/ed25519.Verify \(approved\)`
+}
