@@ -34,6 +34,15 @@ var fixtures = []struct {
 	{name: "a //line directive naming a test file", pkg: "linedirective"},
 	{name: "approved services of v1.26.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes}},
 	{name: "approved services of v1.0.0", pkg: "approved", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
+	{name: "PBKDF2's minimums for approval with v1.0.0", pkg: "approvedv100", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
+	{
+		name: "forwarding x/crypto with v1.26.0", pkg: "approvedforwards",
+		cfg: analyzer.Config{Module: "v1.26.0", Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes},
+	},
+	{
+		name: "forwarding x/crypto with v1.0.0", pkg: "approvedforwards",
+		cfg: analyzer.Config{Module: "v1.0.0", Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes},
+	},
 	{name: "implementations of cryptography interfaces", pkg: "implementations"},
 	{name: "an exempt implementation", pkg: "github.com/cespare/xxhash/v2"},
 	{

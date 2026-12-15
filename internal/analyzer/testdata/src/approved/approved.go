@@ -1,11 +1,15 @@
-// Package approved uses approved services: SHA-2 and SHA-3 digests, and HMAC.
+// Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
+// HKDF, PBKDF2, and ML-KEM.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
 import (
 	"crypto"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/md5"
+	"crypto/mlkem"
+	"crypto/pbkdf2"
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
@@ -67,4 +71,34 @@ func methods() {
 	shorten := k2.shorten
 	shorten()
 	hmac.New(sha256.New, k2) // want `crypto/hmac.New with key: k2 \(unknown\)` `crypto/sha256.New \(approved\)`
+}
+
+func kdfs(secret []byte) {
+	hkdf.Key(sha256.New, make([]byte, 16), nil, "", 32)       // want `crypto/hkdf.Key \(approved\): HKDF ` `crypto/sha256.New \(approved\)`
+	prk, _ := hkdf.Extract(sha512.New, make([]byte, 32), nil) // want `crypto/hkdf.Extract \(approved\): HKDF ` `crypto/sha512.New \(approved\)`
+	_ = prk
+	hkdf.Expand(sha3.New256, make([]byte, 32), "", 32)             // want `crypto/hkdf.Expand \(approved\): HKDF ` `crypto/sha3.New256 \(approved\)`
+	pbkdf2.Key(sha256.New, "password", make([]byte, 16), 1000, 32) // want `crypto/pbkdf2.Key \(approved\): PBKDF2 ` `crypto/sha256.New \(approved\)`
+	// A check that doesn't pass isn't approved.
+	hkdf.Key(sha256.New, secret, nil, "", 32)                     // want `crypto/hkdf.Key with secret: secret \(unknown\)` `crypto/sha256.New \(approved\)`
+	pbkdf2.Key(sha256.New, "password", make([]byte, 8), 1000, 32) // want `crypto/pbkdf2.Key with salt: 8 bytes \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	hkdf.Key(md5.New, make([]byte, 16), nil, "", 32)              // want `crypto/hkdf.Key \(unassessed\)` `crypto/md5.New \(outside-module\)`
+}
+
+func kems(seed, encoded, ciphertext []byte) {
+	dk, _ := mlkem.GenerateKey768() // want `crypto/mlkem.GenerateKey768 \(approved\): ML-KEM`
+	// The key the module generated reaches its encapsulation key, but
+	// fipsy doesn't trace a decapsulation key to its origin.
+	ek := dk.EncapsulationKey() // want `\(\*crypto/mlkem.DecapsulationKey768\).EncapsulationKey \(unassessed\)`
+	key, ct := ek.Encapsulate() // want `\(\*crypto/mlkem.EncapsulationKey768\).Encapsulate \(approved\): ML-KEM`
+	dk.Decapsulate(ct)          // want `\(\*crypto/mlkem.DecapsulationKey768\).Decapsulate \(approved\): ML-KEM`
+	_ = key
+	// A key from the caller's seed isn't the Key Generation service, which
+	// has no inputs. Decapsulating with it is the Decap service.
+	dk1024, _ := mlkem.NewDecapsulationKey1024(seed)    // want `crypto/mlkem.NewDecapsulationKey1024 \(unassessed\)`
+	dk1024.Decapsulate(ciphertext)                      // want `\(\*crypto/mlkem.DecapsulationKey1024\).Decapsulate \(approved\): ML-KEM`
+	ek1024, _ := mlkem.NewEncapsulationKey1024(encoded) // want `crypto/mlkem.NewEncapsulationKey1024 \(approved\): ML-KEM`
+	ek1024.Encapsulate()                                // want `\(\*crypto/mlkem.EncapsulationKey1024\).Encapsulate \(approved\): ML-KEM`
+	// Encoding a key isn't a service.
+	dk.Bytes() // want `\(\*crypto/mlkem.DecapsulationKey768\).Bytes \(unassessed\)`
 }

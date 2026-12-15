@@ -638,6 +638,19 @@ var approvedRules = []Rule{
 	approved("sha512-5247", v10, "crypto/sha512", sha2v10, sha512Funcs...),
 	approved("sha3-5247", v10, "crypto/sha3", sha3v10, sha3Funcs...),
 	approved("hmac-5247", v10, "crypto/hmac", hmacv10, "New"),
+	approved("hkdf-5581", v126, "crypto/hkdf", hkdfv126, hkdfFuncs...),
+	approved("pbkdf2-5581", v126, "crypto/pbkdf2", pbkdf2v126, "Key"),
+	approved("hkdf-5247", v10, "crypto/hkdf", hkdfv10, hkdfFuncs...),
+	approved("pbkdf2-5247", v10, "crypto/pbkdf2", pbkdf2v10, "Key"),
+	// x/crypto's Extract and Key are approved only at the versions that
+	// forward to the standard library: RuleFor reports them before that,
+	// and when the version isn't known.
+	approved("x-hkdf-5581", v126, "golang.org/x/crypto/hkdf", hkdfv126+forwards, "Extract"),
+	approved("x-pbkdf2-5581", v126, "golang.org/x/crypto/pbkdf2", pbkdf2v126+forwards, "Key"),
+	approved("x-hkdf-5247", v10, "golang.org/x/crypto/hkdf", hkdfv10+forwards, "Extract"),
+	approved("x-pbkdf2-5247", v10, "golang.org/x/crypto/pbkdf2", pbkdf2v10+forwards, "Key"),
+	approved("mlkem-5581", v126, "crypto/mlkem", mlkemv126, mlkemFuncs...),
+	approved("mlkem-5247", v10, "crypto/mlkem", mlkemv10, mlkemFuncs...),
 }
 
 var (
@@ -650,6 +663,20 @@ var (
 		"New224", "New256", "New384", "New512", "Sum224", "Sum256", "Sum384", "Sum512",
 		"(*SHA3).Write", "(*SHA3).Sum", "(*SHA3).Reset", "(*SHA3).Size", "(*SHA3).BlockSize",
 	}
+	hkdfFuncs = []string{"Key", "Extract", "Expand"}
+	// Key generation from the module's DRBG, the encapsulation key's check
+	// when it's parsed, encapsulation, and decapsulation. Table 14's ML-KEM
+	// Key Generation service has no inputs, so a key from the caller's
+	// seed (NewDecapsulationKey768), whose source fipsy can't see, isn't
+	// it, and nor is deriving the encapsulation key from a decapsulation
+	// key fipsy can't trace. Encoding a key and wrapping one as a
+	// crypto.Encapsulator aren't services either.
+	mlkemFuncs = []string{
+		"GenerateKey768", "GenerateKey1024",
+		"NewEncapsulationKey768", "NewEncapsulationKey1024",
+		"(*DecapsulationKey768).Decapsulate", "(*DecapsulationKey1024).Decapsulate",
+		"(*EncapsulationKey768).Encapsulate", "(*EncapsulationKey1024).Encapsulate",
+	}
 )
 
 const (
@@ -659,6 +686,14 @@ const (
 	sha2v10  = "SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	sha3v10  = "SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	hmacv10  = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+
+	hkdfv126   = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	pbkdf2v126 = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7)."
+	mlkemv126  = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): the ML-KEM Key Generation, KEM Encap, and KEM Decap services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
+	hkdfv10    = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+	pbkdf2v10  = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key."
+	mlkemv10   = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): ML-KEM key generation, encapsulation, and decapsulation in modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and §2.10). 5247's approved services have no ML-KEM row of their own. Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
+	forwards   = " golang.org/x/crypto forwards to the standard library at this version."
 )
 
 // approved returns an approved-service rule. With the target's module
@@ -1018,6 +1053,10 @@ var importNotes = []struct {
 	{
 		pkgs: []string{"crypto/mlkem", "crypto/hpke"},
 		note: "ML-KEM, directly or in HPKE: Security Policy 5581 (v1.26.0) §2.7 requires the application to choose a parameter set strong enough for its use (SP 800-227 RM2), confirm that the other party owns a static ML-KEM encapsulation key obtained from it (RM3), use an ephemeral key pair for one key establishment only and destroy it after use (RS6), and protect the channel's integrity (RM5). fipsy doesn't check these.",
+	},
+	{
+		pkgs: []string{"crypto/pbkdf2", "golang.org/x/crypto/pbkdf2"},
+		note: "PBKDF2: Security Policy 5581 (v1.26.0) §2.7 and 5247 (v1.0.0 and v1.0.1) §2.7 require keys derived from passwords to be used only in storage applications (IG D.N), and leave the password's length and character set to the application. fipsy doesn't check these.",
 	},
 	{
 		pkgs: []string{"crypto/mldsa"},
