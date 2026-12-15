@@ -25,8 +25,10 @@ func TestCryptoInterfaces(t *testing.T) {
 		if !types.Identical(c.iface, want) {
 			t.Errorf("%s = %v, want %v", c.name, c.iface, want)
 		}
-		if !hasMethod(c.iface, c.method) {
-			t.Errorf("%s has no method %s", c.name, c.method)
+		for _, m := range c.methods {
+			if !hasMethod(c.iface, m) {
+				t.Errorf("%s has no method %s", c.name, m)
+			}
 		}
 	}
 }

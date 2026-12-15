@@ -207,15 +207,15 @@ func TestAnalyzer_implementationCaller(t *testing.T) {
 
 	results := analysistest.Run(t, analysistest.TestData(), analyzer.New(analyzer.Config{}), "implementations")
 	uses := results[0].Result.(analyzer.Result).Uses
-	if len(uses) != 7 {
-		t.Fatalf("uses = %+v, want 7", uses)
+	if len(uses) != 9 {
+		t.Fatalf("uses = %+v, want 9", uses)
 	}
 	for _, u := range uses {
 		if u.Caller != u.Function {
 			t.Errorf("use %s: caller %q, want the method", u.Function, u.Caller)
 		}
 	}
-	if u := uses[0]; u.Function != "(*implementations.digest).Sum" || u.Rule != "hash-implementation" || u.Line != 11 {
-		t.Errorf("uses[0] = %+v, want hash-implementation at (*implementations.digest).Sum, line 11", u)
+	if u := uses[0]; u.Function != "(*implementations.digest).Sum" || u.Rule != "hash-implementation" || u.Line != 14 {
+		t.Errorf("uses[0] = %+v, want hash-implementation at (*implementations.digest).Sum, line 14", u)
 	}
 }

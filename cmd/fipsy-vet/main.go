@@ -213,15 +213,51 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		}
 		// The standard library's packages are in GOROOT's modules std and
 		// cmd, which go vet ./... reaches only when the patterns name them.
-		data, err := os.ReadFile(filepath.Join(mod, "go.mod")) //nolint:gosec // G304: the go.mod above the analyzed package.
+		// Another module can have either name.
+		std, err := standardModule(mod)
 		if err != nil {
 			return analyzer.Config{}, err
 		}
-		if p := modfile.ModulePath(data); p == "std" || p == "cmd" {
+		if std {
 			cfg.Standard = func(string) bool { return true }
 		}
 	}
 	return cfg, nil
+}
+
+// standardModule reports whether mod is the directory of GOROOT's std or
+// cmd module, src or src/cmd. GOROOT is asked for only when mod's go.mod
+// has one of those names.
+func standardModule(mod string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(mod, "go.mod")) //nolint:gosec // G304: the go.mod above the analyzed package.
+	if err != nil {
+		return false, err
+	}
+	p := modfile.ModulePath(data)
+	if p != "std" && p != "cmd" {
+		return false, nil
+	}
+	root, err := goroot()
+	if err != nil {
+		return false, err
+	}
+	want := filepath.Join(root, "src")
+	if p == "cmd" {
+		want = filepath.Join(want, "cmd")
+	}
+	return samePath(mod, want), nil
+}
+
+// samePath reports whether a and b name the same directory, after symbolic
+// links, such as a Homebrew GOROOT's.
+func samePath(a, b string) bool {
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		a = ra
+	}
+	if rb, err := filepath.EvalSymlinks(b); err == nil {
+		b = rb
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // targetModule returns the module version that GOFIPS140 value v selects,

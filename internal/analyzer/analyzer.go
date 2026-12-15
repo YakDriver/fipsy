@@ -415,15 +415,18 @@ func symbolName(fn *types.Func) string {
 }
 
 type cryptoInterface struct {
-	name, method string
-	iface        *types.Interface
+	name string
+	// methods are the methods that compute, in order. The first that a
+	// type declares itself, rather than gets from an embedded field, is
+	// the use.
+	methods []string
+	iface   *types.Interface
 }
 
 // cryptoInterfaces are the interfaces that a hash, MAC, cipher, or mode
-// implements, by full name, each with the method that computes, whose
-// declaration is the use. No two have the same method. They're built here,
-// so a package needn't import hash or crypto/cipher for its types to be
-// checked.
+// implements, by full name. No method that computes is in two of them.
+// They're built here, so a package needn't import hash or crypto/cipher for
+// its types to be checked.
 var cryptoInterfaces = func() []cryptoInterface {
 	bytes, integer := types.NewSlice(types.Typ[types.Byte]), types.Typ[types.Int]
 	errType := types.Universe.Lookup("error").Type()
@@ -444,25 +447,28 @@ var cryptoInterfaces = func() []cryptoInterface {
 	dstSrc := []types.Type{bytes, bytes}
 	four := []types.Type{bytes, bytes, bytes, bytes}
 	return []cryptoInterface{
-		{"hash.Hash", "Sum", iface(
+		// A Write of its own only feeds data to a hash: an embedded hash's
+		// Sum still computes the digest.
+		{"hash.Hash", []string{"Sum"}, iface(
 			m("Write", []types.Type{bytes}, integer, errType), m("Sum", []types.Type{bytes}, bytes),
 			m("Reset", nil), m("Size", nil, integer), blockSize())},
-		{"crypto/cipher.Block", "Encrypt", iface(blockSize(), m("Encrypt", dstSrc), m("Decrypt", dstSrc))},
-		{"crypto/cipher.Stream", "XORKeyStream", iface(m("XORKeyStream", dstSrc))},
-		{"crypto/cipher.BlockMode", "CryptBlocks", iface(blockSize(), m("CryptBlocks", dstSrc))},
-		{"crypto/cipher.AEAD", "Seal", iface(
+		{"crypto/cipher.Block", []string{"Encrypt", "Decrypt"}, iface(blockSize(), m("Encrypt", dstSrc), m("Decrypt", dstSrc))},
+		{"crypto/cipher.Stream", []string{"XORKeyStream"}, iface(m("XORKeyStream", dstSrc))},
+		{"crypto/cipher.BlockMode", []string{"CryptBlocks"}, iface(blockSize(), m("CryptBlocks", dstSrc))},
+		{"crypto/cipher.AEAD", []string{"Seal", "Open"}, iface(
 			m("NonceSize", nil, integer), m("Overhead", nil, integer),
 			m("Seal", four, bytes), m("Open", four, bytes, errType))},
 	}
 }()
 
 // implementation returns the method fd declares and its rule when fd is
-// the method that computes, such as Sum, of a type that implements one of
-// cryptoInterfaces, through *T if not T, in a package no RuleFor rule
-// covers. A method promoted from an embedded field isn't declared here, so
-// a wrapper gets no use of its own. The caller skips the standard library.
+// the use of a type that implements one of cryptoInterfaces, through *T if
+// not T, in a package no RuleFor rule covers: the first method that
+// computes, such as Sum or Seal, that the type declares itself. A wrapper
+// whose methods that compute are all promoted from an embedded field gets
+// no use of its own. The caller skips the standard library.
 func implementation(pass *analysis.Pass, fd *ast.FuncDecl) (*types.Func, policy.Rule, bool) {
-	i := slices.IndexFunc(cryptoInterfaces, func(c cryptoInterface) bool { return c.method == fd.Name.Name })
+	i := slices.IndexFunc(cryptoInterfaces, func(c cryptoInterface) bool { return slices.Contains(c.methods, fd.Name.Name) })
 	if fd.Recv == nil || i < 0 || policy.Classified(pass.Pkg.Path()) {
 		return nil, policy.Rule{}, false
 	}
@@ -476,11 +482,23 @@ func implementation(pass *analysis.Pass, fd *ast.FuncDecl) (*types.Func, policy.
 		recv = p.Elem()
 	}
 	named, ok := types.Unalias(recv).(*types.Named)
-	if !ok || !implements(named, c.iface) {
+	if !ok || !implements(named, c.iface) || firstDeclared(named, c.methods) != fd.Name.Name {
 		return nil, policy.Rule{}, false
 	}
 	r, ok := policy.InterfaceRule(c.name, named.Obj().Pkg().Path()+"."+named.Obj().Name())
 	return fn, r, ok
+}
+
+// firstDeclared returns the first of methods that *named declares itself
+// rather than gets from an embedded field, or "".
+func firstDeclared(named *types.Named, methods []string) string {
+	ms := types.NewMethodSet(types.NewPointer(named))
+	for _, m := range methods {
+		if sel := ms.Lookup(nil, m); sel != nil && len(sel.Index()) == 1 {
+			return m
+		}
+	}
+	return ""
 }
 
 // implements reports whether *named implements iface. A generic type's

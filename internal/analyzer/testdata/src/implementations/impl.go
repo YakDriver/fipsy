@@ -2,7 +2,10 @@
 // interface, and some that don't quite.
 package implementations
 
-import "hash"
+import (
+	"crypto/cipher"
+	"hash"
+)
 
 // digest implements hash.Hash through *digest.
 type digest struct{ n int }
@@ -13,8 +16,8 @@ func (d *digest) Reset()                      { d.n = 0 }
 func (d *digest) Size() int                   { return 1 }
 func (d *digest) BlockSize() int              { return 1 }
 
-// block implements cipher.Block with value methods, in a package that
-// doesn't import crypto/cipher.
+// block implements cipher.Block with value methods. Its Encrypt is the use,
+// and its Decrypt isn't another.
 type block struct{}
 
 func (block) BlockSize() int          { return 16 }
@@ -83,3 +86,15 @@ func (byteStream[B]) XORKeyStream(dst, src B) { copy(dst, src) } // want `\(impl
 type sums[T any] struct{ v T }
 
 func (s sums[T]) Sum(b []byte) []byte { return b }
+
+// opener's Open is its own, though Seal is promoted from the AEAD it embeds.
+type opener struct{ cipher.AEAD }
+
+func (o opener) Open(dst, nonce, sealed, data []byte) ([]byte, error) { // want `\(implementations.opener\).Open \(unknown\)`
+	return append(dst, sealed...), nil
+}
+
+// decrypter's Decrypt is its own, though Encrypt is promoted.
+type decrypter struct{ cipher.Block }
+
+func (d *decrypter) Decrypt(dst, src []byte) { copy(dst, src) } // want `\(\*implementations.decrypter\).Decrypt \(unknown\)`
