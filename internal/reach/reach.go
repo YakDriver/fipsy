@@ -36,6 +36,9 @@ const (
 	KindFunction = "function"
 	KindType     = "type"
 	KindVariable = "variable"
+	// KindBranch is code that a fips140.Enabled() guard skips in FIPS
+	// 140-3 mode, named for the guard's position.
+	KindBranch = "branch"
 )
 
 // Edge kinds: how a path reaches a node from the one before it.
@@ -46,6 +49,7 @@ const (
 	EdgeMethod   = "has method"
 	EdgeContains = "contains"
 	EdgeAssembly = "may call from assembly"
+	EdgeGuarded  = "runs only outside FIPS 140-3 mode"
 	EdgeRoot     = "entry point"
 )
 
@@ -64,13 +68,19 @@ const (
 	method
 	contains
 	assembly
+	guarded
 	root
 )
 
-var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly, root: EdgeRoot}
+var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly, guarded: EdgeGuarded, root: EdgeRoot}
 
 // Graph holds summaries of packages. The zero value is empty and ready.
 type Graph struct {
+	// FoldFIPS treats crypto/fips140.Enabled() as true: the program runs
+	// in FIPS 140-3 mode. Code that a guard on it skips then has a node of
+	// its own, which only a guarded edge reaches. Set it before Add.
+	FoldFIPS bool
+
 	ids   map[string]int
 	names []string
 	kinds []string
@@ -191,7 +201,9 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 					}
 					continue
 				}
+				w.guards = w.findGuards(d.Body)
 				w.walk(from, d.Body)
+				w.guards = nil
 			case *ast.GenDecl:
 				for _, s := range d.Specs {
 					if v, ok := s.(*ast.ValueSpec); ok {
@@ -291,6 +303,199 @@ type summarizer struct {
 	fset   *token.FileSet
 	pkg    string
 	owners Owners
+	// guards are the function's local variables that hold
+	// fips140.Enabled() and that nothing else sets.
+	guards map[*types.Var]bool
+}
+
+const fipsEnabled = "crypto/fips140.Enabled"
+
+// isEnabledCall reports whether e is a call to crypto/fips140.Enabled.
+func (w summarizer) isEnabledCall(e ast.Expr) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) > 0 {
+		return false
+	}
+	id := calledIdent(call.Fun)
+	if id == nil {
+		return false
+	}
+	fn, ok := w.info.Uses[id].(*types.Func)
+	return ok && fn.FullName() == fipsEnabled
+}
+
+// findGuards returns the local variables in body that are set once, from
+// fips140.Enabled(), where they're declared, and never assigned again or
+// have their address taken.
+func (w summarizer) findGuards(body *ast.BlockStmt) map[*types.Var]bool {
+	if !w.g.FoldFIPS {
+		return nil
+	}
+	guards := map[*types.Var]bool{}
+	declare := func(name *ast.Ident, value ast.Expr) {
+		if v, ok := w.info.Defs[name].(*types.Var); ok && w.isEnabledCall(value) {
+			guards[v] = true
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE && len(n.Lhs) == 1 && len(n.Rhs) == 1 {
+				if id, ok := n.Lhs[0].(*ast.Ident); ok {
+					declare(id, n.Rhs[0])
+				}
+			}
+		case *ast.ValueSpec:
+			if len(n.Names) == 1 && len(n.Values) == 1 {
+				declare(n.Names[0], n.Values[0])
+			}
+		}
+		return true
+	})
+	if len(guards) == 0 {
+		return nil
+	}
+	written := func(e ast.Expr) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			if v, ok := w.info.Uses[id].(*types.Var); ok {
+				delete(guards, v)
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				written(lhs)
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				written(n.X)
+			}
+		case *ast.RangeStmt:
+			if n.Key != nil {
+				written(n.Key)
+			}
+			if n.Value != nil {
+				written(n.Value)
+			}
+		}
+		return true
+	})
+	return guards
+}
+
+// guard evaluates e, an if statement's condition, in FIPS 140-3 mode: known
+// is true when its value follows from fips140.Enabled() being true, through
+// !, &&, ||, and the function's guard variables.
+func (w summarizer) guard(e ast.Expr) (known, value bool) {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		if w.isEnabledCall(e) {
+			return true, true
+		}
+	case *ast.Ident:
+		if v, ok := w.info.Uses[e].(*types.Var); ok && w.guards[v] {
+			return true, true
+		}
+	case *ast.UnaryExpr:
+		if e.Op == token.NOT {
+			k, v := w.guard(e.X)
+			return k, !v
+		}
+	case *ast.BinaryExpr:
+		kx, vx := w.guard(e.X)
+		ky, vy := w.guard(e.Y)
+		switch e.Op {
+		case token.LAND:
+			if kx && !vx || ky && !vy {
+				return true, false
+			}
+			return kx && ky, true
+		case token.LOR:
+			if kx && vx || ky && vy {
+				return true, true
+			}
+			return kx && ky, false
+		}
+	}
+	return false, false
+}
+
+// terminates reports whether s, a branch's body, ends by returning or
+// panicking, so the statements after its if statement don't run when it's
+// taken.
+func terminates(s ast.Stmt) bool {
+	b, ok := s.(*ast.BlockStmt)
+	if !ok || len(b.List) == 0 {
+		return false
+	}
+	switch last := b.List[len(b.List)-1].(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.ExprStmt:
+		call, ok := last.X.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+		return ok && id.Name == "panic" && len(call.Args) == 1
+	}
+	return false
+}
+
+// stmts walks a statement list from the node from. With FoldFIPS, an if
+// statement whose condition is known in FIPS 140-3 mode walks its taken
+// branch from from, and its other branch from a branch node that a guarded
+// edge reaches. When the taken branch returns or panics, the statements
+// after the if statement go to the branch node too.
+func (w summarizer) stmts(from int, list []ast.Stmt) {
+	for i, st := range list {
+		ifs, ok := st.(*ast.IfStmt)
+		if !ok || !w.g.FoldFIPS {
+			w.walk(from, st)
+			continue
+		}
+		known, value := w.guard(ifs.Cond)
+		if !known {
+			w.walk(from, st)
+			continue
+		}
+		if ifs.Init != nil {
+			w.walk(from, ifs.Init)
+		}
+		w.walk(from, ifs.Cond)
+		var taken, skipped ast.Stmt = ifs.Body, ifs.Else
+		if !value {
+			taken, skipped = ifs.Else, ifs.Body
+		}
+		branch := w.g.node(w.pkg+"."+fipsEnabledName+"@"+posName(w.fset, ifs.Cond.Pos()), KindBranch)
+		w.g.body[branch] = true
+		w.g.link(from, branch, guarded)
+		if skipped != nil {
+			w.walk(branch, skipped)
+		}
+		if taken == nil {
+			continue
+		}
+		w.walk(from, taken)
+		if terminates(taken) {
+			for _, rest := range list[i+1:] {
+				w.walk(branch, rest)
+			}
+			return
+		}
+	}
+}
+
+// fipsEnabledName names a branch node: the guard's call, at its position.
+const fipsEnabledName = "fips140.Enabled"
+
+// posName gives pos as file:line:column, with the file's base name and
+// without //line adjustments.
+func posName(fset *token.FileSet, pos token.Pos) string {
+	p := fset.PositionFor(pos, false)
+	return fmt.Sprintf("%s:%d:%d", filepath.Base(p.Filename), p.Line, p.Column)
 }
 
 // varNode returns the node of v, a package-level variable of the package
@@ -427,6 +632,21 @@ func (w summarizer) walk(from int, n ast.Node) {
 					called[id] = true
 				}
 			}
+		case *ast.BlockStmt:
+			w.stmts(from, n.List)
+			return false
+		case *ast.CaseClause:
+			for _, e := range n.List {
+				w.walk(from, e)
+			}
+			w.stmts(from, n.Body)
+			return false
+		case *ast.CommClause:
+			if n.Comm != nil {
+				w.walk(from, n.Comm)
+			}
+			w.stmts(from, n.Body)
+			return false
 		case *ast.FuncLit:
 			lit := g.node(LitID(w.fset, w.pkg, n.Pos()), KindFunction)
 			g.body[lit] = true
@@ -670,6 +890,7 @@ const (
 	stateNone uint8 = iota
 	stateReachable
 	stateUnproven
+	stateGuarded
 )
 
 // Reach finds what roots reach, by FuncID or InitID. A root with no summary,
@@ -680,6 +901,19 @@ func (g *Graph) Reach(roots []string) Result {
 	n := len(g.names)
 	r := Result{g: g, state: make([]uint8, n), parent: make([]int, n), via: make([]edgeKind, n), depth: make([]int, n)}
 	var queue []int
+	visit := func(state uint8, follow func(edgeKind) bool) {
+		for len(queue) > 0 {
+			id := queue[0]
+			queue = queue[1:]
+			for _, e := range g.out[id] {
+				if follow(e.kind) && r.state[e.to] == stateNone {
+					r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = state, id, e.kind, r.depth[id]+1
+					queue = append(queue, e.to)
+				}
+			}
+		}
+	}
+	unguarded := func(k edgeKind) bool { return k != guarded }
 	start := func(ids []int, state uint8) {
 		for _, id := range ids {
 			if r.state[id] == stateNone {
@@ -687,16 +921,7 @@ func (g *Graph) Reach(roots []string) Result {
 				queue = append(queue, id)
 			}
 		}
-		for len(queue) > 0 {
-			id := queue[0]
-			queue = queue[1:]
-			for _, e := range g.out[id] {
-				if r.state[e.to] == stateNone {
-					r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = state, id, e.kind, r.depth[id]+1
-					queue = append(queue, e.to)
-				}
-			}
-		}
+		visit(state, unguarded)
 	}
 	var ids []int
 	for _, name := range roots {
@@ -706,14 +931,30 @@ func (g *Graph) Reach(roots []string) Result {
 	}
 	start(ids, stateReachable)
 	start(g.unproven, stateUnproven)
+	// What runs only outside FIPS 140-3 mode: guarded edges from what
+	// the program reaches, and everything past them that nothing else
+	// reaches.
+	for id := range n {
+		if r.state[id] == stateNone || r.state[id] == stateGuarded {
+			continue
+		}
+		for _, e := range g.out[id] {
+			if e.kind == guarded && r.state[e.to] == stateNone {
+				r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = stateGuarded, id, e.kind, r.depth[id]+1
+				queue = append(queue, e.to)
+			}
+		}
+	}
+	visit(stateGuarded, func(edgeKind) bool { return true })
 	return r
 }
 
 // State returns whether the entry points reach fn, a function's or
-// variable's name as Owners gives it: policy.ReachYes, ReachNo, or
-// ReachUnproven. A function reached only from one that code fipsy can't
-// follow calls is unproven, and so is one whose source wasn't summarized,
-// since fipsy can't tell what calls it.
+// variable's name as Owners gives it: policy.ReachYes, ReachNo,
+// ReachUnproven, or ReachGuarded. A function reached only from one that
+// code fipsy can't follow calls is unproven, and so is one whose source
+// wasn't summarized, since fipsy can't tell what calls it. One reached only
+// through code a fips140.Enabled() guard skips is guarded.
 func (r Result) State(fn string) string {
 	id, ok := r.g.ids[fn]
 	switch {
@@ -723,6 +964,8 @@ func (r Result) State(fn string) string {
 		return policy.ReachNo
 	case r.state[id] == stateUnproven:
 		return policy.ReachUnproven
+	case r.state[id] == stateGuarded:
+		return policy.ReachGuarded
 	}
 	return policy.ReachYes
 }

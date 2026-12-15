@@ -63,6 +63,9 @@ type classCount struct {
 	Uses        int    `json:"uses"`
 	Waived      int    `json:"waived"`
 	Unreachable int    `json:"unreachable"`
+	// Guarded counts a dependency's uses that run only outside FIPS 140-3
+	// mode, behind a crypto/fips140.Enabled() guard.
+	Guarded int `json:"guarded"`
 }
 
 // summarize counts uses by class. Every class is listed, so a zero is
@@ -77,8 +80,11 @@ func summarize(uses []policy.Use) []classCount {
 				if u.Waived != nil {
 					out[i].Waived++
 				}
-				if u.Reach == policy.ReachNo {
+				switch u.Reach {
+				case policy.ReachNo:
 					out[i].Unreachable++
+				case policy.ReachGuarded:
+					out[i].Guarded++
 				}
 			}
 		}
@@ -161,8 +167,9 @@ func count(n int, noun string) string {
 
 // scanScopeFor returns what a scan of pkgs, with mains among them, and of
 // their dependencies, deps, covers and doesn't. mods and depMods are the
-// modules that provide them.
-func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests bool) scanScope {
+// modules that provide them. foldFIPS says whether fips140.Enabled() guards
+// were folded.
+func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests, foldFIPS bool) scanScope {
 	entry := "main and the initialization of every package a main package links"
 	if includeTests {
 		entry += ", and each test binary's test functions and the packages it links"
@@ -174,7 +181,7 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests bo
 			{Item: "Build settings of " + count(mains, "main package"), Reason: "DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT."},
 		},
 		Out: []scopeItem{
-			{Item: "Whether a use runs", Reason: "Reachable means a path exists in the source, not that the program takes it. The path can depend on input, configuration, or a branch on fips140.Enabled()."},
+			{Item: "Whether a use runs", Reason: "Reachable means a path exists in the source, not that the program takes it. The path can depend on input or configuration. A fips140.Enabled() guard is folded only as FIPS 140-3 mode guards says."},
 		},
 		Packages:          pkgs,
 		Modules:           mods,
@@ -187,6 +194,11 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, includeTests bo
 		s.Out = append(s.Out, scopeItem{Item: "Test files", Reason: "Tests don't ship, so their uses aren't reported by default. --include-tests adds them."})
 	}
 	s.Out = append(s.Out, scopeItem{Item: "//go:debug directives in test files", Reason: "They affect only test binaries."})
+	if foldFIPS {
+		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every main package runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those."})
+	} else {
+		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Not every main package runs in FIPS 140-3 mode by default, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
+	}
 	s.Out = append(s.Out, buildLimits...)
 	return s
 }
@@ -355,7 +367,10 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// with less context.
 	cfg.Module = moduleVersion(base.Module)
 	cfg.Waivers, cfg.Date = conf.Waivers, date
-	var g reach.Graph
+	// In FIPS 140-3 mode, fips140.Enabled() is true, so the code its
+	// guards skip doesn't run. A main package not in FIPS 140-3 mode by
+	// default fails a build check, and its code can take either branch.
+	g := reach.Graph{FoldFIPS: !slices.ContainsFunc(pkgs, func(p listedPackage) bool { return !policy.FIPSMode(p.DefaultGODEBUG) })}
 	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g)
 	if err != nil {
 		return err
@@ -377,7 +392,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
-	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), *includeTests)
+	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), *includeTests, g.FoldFIPS)
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
@@ -427,11 +442,30 @@ func (r scanReport) failingPackages() []scanPackage {
 }
 
 // failingUses returns the unwaived uses whose class is in fail_on, except a
-// dependency's uses that no entry point reaches.
+// dependency's uses that don't run in the target: those no entry point
+// reaches, and those only code a fips140.Enabled() guard skips reaches.
 func (r scanReport) failingUses() []policy.Use {
 	return slices.DeleteFunc(slices.Clone(r.Uses), func(u policy.Use) bool {
-		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class) || u.Reach == policy.ReachNo
+		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class) || notRun(u)
 	})
+}
+
+// notRun reports whether u is a dependency's use that doesn't run in the
+// target: no entry point reaches it, or it runs only outside FIPS 140-3
+// mode.
+func notRun(u policy.Use) bool {
+	return u.Reach == policy.ReachNo || u.Reach == policy.ReachGuarded
+}
+
+// guardSite returns the branch node on u's path, named for the
+// fips140.Enabled() guard that skips it, or "".
+func guardSite(u policy.Use) string {
+	for _, st := range slices.Backward(u.Path) {
+		if st.Kind == reach.KindBranch {
+			return st.Name
+		}
+	}
+	return ""
 }
 
 // failed reports whether the scan fails: a build check fails, an unwaived
@@ -499,14 +533,14 @@ func (r scanReport) text(w io.Writer) error {
 	// the JSON.
 	counted := []string{policy.ClassApproved, policy.ClassUnassessed}
 	// A waived use is listed, so every waiver that applies is visible. A
-	// dependency's use that no entry point reaches is counted by module.
+	// dependency's use that doesn't run in the target is counted by module.
 	listed := func(u policy.Use) bool {
-		return u.Waived != nil || u.Reach != policy.ReachNo && (!slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class))
+		return u.Waived != nil || !notRun(u) && (!slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class))
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
 		fmt.Fprintf(&b, "Uses (evidence: %s, and for a dependency's use, %s or unproven):\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	}
-	byFunc, unreachable := map[string]map[string]int{}, map[string]int{}
+	byFunc, unreachable, guarded := map[string]map[string]int{}, map[string]int{}, map[string]int{}
 	for _, u := range r.Uses {
 		fn := u.Function
 		if u.Argument != "" {
@@ -514,6 +548,10 @@ func (r scanReport) text(w io.Writer) error {
 		}
 		if u.Reach == policy.ReachNo && u.Waived == nil {
 			unreachable[u.Module+": "+u.Class+" "+fn]++
+			continue
+		}
+		if u.Reach == policy.ReachGuarded && u.Waived == nil {
+			guarded[u.Module+": "+u.Class+" "+fn+", skipped by "+guardSite(u)]++
 			continue
 		}
 		if !listed(u) {
@@ -530,6 +568,8 @@ func (r scanReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "    Reach: unproven: fipsy has no summary of %s, so it can't show nothing calls it.\n", u.Caller)
 		case u.Reach == policy.ReachUnproven:
 			fmt.Fprintf(&b, "    Reach: unproven, from code fipsy can't follow: %s\n", pathText(u.Path))
+		case u.Reach == policy.ReachGuarded:
+			fmt.Fprintf(&b, "    Reach: guarded: runs only outside FIPS 140-3 mode, so it doesn't fail: %s\n", pathText(u.Path))
 		case len(u.Path) > 0:
 			fmt.Fprintf(&b, "    Path: %s\n", pathText(u.Path))
 		case u.Reach == policy.ReachNo:
@@ -561,6 +601,12 @@ func (r scanReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "  %s: %s\n", k, count(unreachable[k], "use"))
 		}
 	}
+	if len(guarded) > 0 {
+		b.WriteString("Unwaived dependency uses that run only outside FIPS 140-3 mode, which don't fail, by module and guard:\n")
+		for _, k := range slices.Sorted(maps.Keys(guarded)) {
+			fmt.Fprintf(&b, "  %s: %s\n", k, count(guarded[k], "use"))
+		}
+	}
 	if len(r.Waivers) > 0 {
 		b.WriteString("Waiver findings:\n")
 	}
@@ -587,6 +633,9 @@ func writeSummary(b *strings.Builder, summary []classCount) {
 		}
 		if c.Unreachable > 0 {
 			notes = append(notes, fmt.Sprintf("%d unreachable", c.Unreachable))
+		}
+		if c.Guarded > 0 {
+			notes = append(notes, fmt.Sprintf("%d guarded", c.Guarded))
 		}
 		if len(notes) > 0 {
 			parts[i] += " (" + strings.Join(notes, ", ") + ")"

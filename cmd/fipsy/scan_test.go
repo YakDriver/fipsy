@@ -816,7 +816,7 @@ func TestScan_uses(t *testing.T) {
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("uses = %+v, want %+v", got, tt.want)
 			}
-			wantSummary := []classCount{{"not-allowed", 0, 0, 0}, {"outside-module", 1, 0, 0}, {"unknown", 1, 0, 0}, {"unassessed", 0, 0, 0}, {"approved", 1, 0, 0}}
+			wantSummary := []classCount{{"not-allowed", 0, 0, 0, 0}, {"outside-module", 1, 0, 0, 0}, {"unknown", 1, 0, 0, 0}, {"unassessed", 0, 0, 0, 0}, {"approved", 1, 0, 0, 0}}
 			if tt.name == "with tests" {
 				wantSummary[1].Uses = 2
 			}

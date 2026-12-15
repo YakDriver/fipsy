@@ -1,8 +1,8 @@
 // Command fail has a finding of each kind: an unknown HMAC key, MD5 that an
 // expired waiver block matches, a waived SHA-1 whose reason has Markdown and
 // HTML in it, a waiver comment and a waiver block that match no use. It has
-// approved and unassessed uses too, and a dependency with a reachable and an
-// unreachable use.
+// approved and unassessed uses too, and a dependency with a reachable, an
+// unreachable, and a guarded use.
 package main
 
 import (
@@ -26,4 +26,5 @@ func main() {
 	sha256.Sum256(nil)
 	sha3.SumSHAKE128(nil, 32)
 	dep.Checksum(key)
+	dep.Legacy(key)
 }

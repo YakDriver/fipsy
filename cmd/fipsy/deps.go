@@ -313,7 +313,8 @@ func reachDependencies(uses []policy.Use, res reach.Result, failOn []string) {
 		if u.Reach == policy.ReachYes {
 			u.Evidence = append(u.Evidence, policy.EvidenceReachable)
 		}
-		if u.Reach != policy.ReachNo && (isFinding(u.Class) || slices.Contains(failOn, u.Class)) {
+		// A guarded use's path names its guard.
+		if u.Reach == policy.ReachGuarded || u.Reach != policy.ReachNo && (isFinding(u.Class) || slices.Contains(failOn, u.Class)) {
 			u.Path = res.Path(u.Caller)
 		}
 	}

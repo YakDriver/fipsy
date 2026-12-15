@@ -464,3 +464,51 @@ func TestScan_dependencyLineCollision(t *testing.T) {
 		t.Errorf("exit code = %d, uses = %q; want 1 and %q\n%s", code, got, want, stderr)
 	}
 }
+
+// TestScan_dependencyGuard checks that a dependency's use behind a
+// fips140.Enabled() guard is guarded, and doesn't fail, when every main
+// package runs in FIPS 140-3 mode, and that both branches count otherwise.
+func TestScan_dependencyGuard(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"main.go": "package main\n\nimport \"example.com/dep\"\n\nfunc main() { dep.Hash() }\n",
+		"dep/dep.go": "package dep\n\nimport (\n\t\"crypto/fips140\"\n\t\"crypto/md5\"\n\t\"crypto/sha256\"\n)\n\n" +
+			"func Hash() {\n\tif fips140.Enabled() {\n\t\tsha256.Sum256(nil)\n\t\treturn\n\t}\n\tmd5.Sum(nil)\n}\n",
+		"main_test.go": "package main\n",
+	}
+	tests := []struct {
+		gofips140 string
+		wantCode  int
+		want      string
+		wantFold  bool
+	}{
+		{gofips140: "v1.26.0", wantCode: 0, want: policy.ReachGuarded, wantFold: true},
+		// Off fails a build check too.
+		{gofips140: "off", wantCode: 1, want: policy.ReachYes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.gofips140, func(t *testing.T) {
+			t.Parallel()
+
+			dir := depModule(t, files)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", tt.gofips140}, validatedTarget)...)
+			i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+			if code != tt.wantCode || i < 0 || r.Uses[i].Reach != tt.want {
+				t.Fatalf("exit code = %d, uses = %+v; want %d and MD5 %s\n%s", code, r.Uses, tt.wantCode, tt.want, stderr)
+			}
+			folded := slices.ContainsFunc(r.Scope.In, func(s scopeItem) bool { return s.Item == "FIPS 140-3 mode guards" })
+			if got := folded; got != tt.wantFold {
+				t.Errorf("guards folded in scope: %t, want %t", got, tt.wantFold)
+			}
+			if tt.wantFold {
+				if site := guardSite(r.Uses[i]); site != "example.com/dep.fips140.Enabled@dep.go:10:5" {
+					t.Errorf("guard = %q", site)
+				}
+				if c := r.Summary[slices.IndexFunc(r.Summary, func(c classCount) bool { return c.Class == policy.ClassOutsideModule })]; c.Guarded != 1 {
+					t.Errorf("summary = %+v, want 1 guarded", c)
+				}
+			}
+		})
+	}
+}

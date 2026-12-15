@@ -18,6 +18,8 @@ func main() {
 	lib.LineA()
 	lib.RunRegistry()
 	lib.Replace()
+	lib.Modes()
+	lib.Guarded()
 	fmt.Println(lib.Outer{})
 	_, _ = json.Marshal([]lib.Ptr{{}})
 	lib.Wrap(lib.Generic{})
