@@ -276,3 +276,17 @@ func kept(digest, sig []byte) func() (*rsa.PublicKey, *ecdsa.PublicKey) {
 		return pub, epub
 	}
 }
+
+// named returns keys through named results and a bare return, with a
+// function that verifies with them.
+func named(digest, sig []byte) (pub *rsa.PublicKey, epub *ecdsa.PublicKey, verify func()) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)            // want `crypto/rsa.GenerateKey \(approved\)`
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(digest)                             // want `crypto/sha256.Sum256 \(approved\)`
+	pub, epub = &priv.PublicKey, &ek.PublicKey
+	verify = func() {
+		rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: &priv.PublicKey \(unknown\)`
+		ecdsa.VerifyASN1(&ek.PublicKey, sum[:], sig)                    // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+	}
+	return
+}

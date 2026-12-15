@@ -37,12 +37,27 @@ type locals struct {
 	// uses holds every identifier that uses the variable, including
 	// assignments to it.
 	uses map[*types.Var][]inspector.Cursor
+	// results holds the functions' named results, which a bare return
+	// returns.
+	results map[*types.Var]bool
 }
 
 func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 	l := &locals{
 		assigns: map[*types.Var][]ast.Expr{}, methods: map[*types.Var][]string{},
 		escapes: map[*types.Var]bool{}, reads: map[*types.Var]int{}, uses: map[*types.Var][]inspector.Cursor{},
+		results: map[*types.Var]bool{},
+	}
+	for c := range in.Root().Preorder((*ast.FuncType)(nil)) {
+		if res := c.Node().(*ast.FuncType).Results; res != nil {
+			for _, f := range res.List {
+				for _, name := range f.Names {
+					if v, ok := pass.TypesInfo.Defs[name].(*types.Var); ok {
+						l.results[v] = true
+					}
+				}
+			}
+		}
 	}
 	for c := range in.Root().Preorder((*ast.Ident)(nil)) {
 		id := c.Node().(*ast.Ident)
@@ -1481,7 +1496,8 @@ func runsLater(f inspector.Cursor) bool {
 }
 
 // keyCopyKept reports whether a key assigned to lhs is kept: lhs is _ or
-// a local variable whose uses are kept, as for keyKept with root.
+// a local variable whose uses are kept, as for keyKept with root. A named
+// result isn't: a bare return returns it with no use of it to check.
 func (k *checker) keyCopyKept(lhs ast.Expr, root *types.Var, depth int) bool {
 	id, ok := lhs.(*ast.Ident)
 	if !ok {
@@ -1491,7 +1507,7 @@ func (k *checker) keyCopyKept(lhs ast.Expr, root *types.Var, depth int) bool {
 		return true
 	}
 	v := localVar(k.pass, id)
-	return v != nil && k.keyKept(v, root, depth+1)
+	return v != nil && !k.locals.results[v] && k.keyKept(v, root, depth+1)
 }
 
 // keyMethod reports whether a method of package pkg, called on a key,
