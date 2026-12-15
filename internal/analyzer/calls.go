@@ -208,12 +208,22 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
 	case "crypto/cipher.NewOFB":
 		k.add(pos, fn, "", "", k.rule("ofb"))
 	// NewGCMWithRandomNonce needs no check: it returns an error for any
-	// block but AES, so it never runs GCM outside the module.
+	// block but AES, so it never runs GCM outside the module. It's
+	// approved only over a block from aes.NewCipher, so it does run.
+	case "crypto/cipher.NewGCMWithRandomNonce":
+		if isCall && k.blockOrigin(arg(0), 0) == "aes" {
+			return argsPassed
+		}
 	case "crypto/cipher.NewCBCEncrypter", "crypto/cipher.NewCBCDecrypter", "crypto/cipher.NewCTR":
-		k.block(pos, fn, arg(0), "")
+		if k.block(pos, fn, arg(0), "") {
+			return argsPassed
+		}
 	case "crypto/cipher.NewGCM", "crypto/cipher.NewGCMWithNonceSize", "crypto/cipher.NewGCMWithTagSize":
-		k.block(pos, fn, arg(0), "")
-		k.gcm(callCursor, call, pos, fn)
+		aes := k.block(pos, fn, arg(0), "")
+		// Only NewGCM's default nonce and tag sizes are in the table.
+		if k.gcm(callCursor, call, pos, fn) && aes && name == "crypto/cipher.NewGCM" {
+			return argsPassed
+		}
 	case "(crypto/cipher.Block).Encrypt", "(crypto/cipher.Block).Decrypt":
 		k.ecb(pos, fn, recv, blockDirection(fn))
 	case "crypto/hpke.AES128GCM", "crypto/hpke.AES256GCM":
@@ -292,18 +302,22 @@ const valueArg = "arguments: function value"
 
 // block reports a mode over a cipher.Block that may not be AES. A block
 // another rule already reports, such as DES, isn't reported again. b is nil
-// for a function value.
-func (k *checker) block(pos token.Pos, fn *types.Func, b ast.Expr, direction string) {
+// for a function value. It returns whether the block is from
+// crypto/aes.NewCipher.
+func (k *checker) block(pos token.Pos, fn *types.Func, b ast.Expr, direction string) bool {
 	if b == nil {
 		k.add(pos, fn, valueArg, direction, k.rule("block-unknown"))
-		return
+		return false
 	}
 	switch k.blockOrigin(b, 0) {
+	case "aes":
+		return true
 	case "other":
 		k.add(pos, fn, "block: "+types.ExprString(b), direction, k.rule("mode-non-aes"))
 	case "":
 		k.add(pos, fn, "block: "+types.ExprString(b), direction, k.rule("block-unknown"))
 	}
+	return false
 }
 
 // ecb reports Encrypt or Decrypt on an AES block, or on a block that may be
@@ -368,11 +382,12 @@ func (k *checker) blockOrigin(e ast.Expr, depth int) string {
 
 // gcm reports an AEAD with caller-chosen nonces that encrypts, or that may.
 // The Security Policy allows it for decryption, so an AEAD that a local
-// variable holds and that only Open uses isn't reported.
-func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn *types.Func) {
+// variable holds and that only Open uses isn't reported. It returns whether
+// the AEAD only decrypts: Open uses it, and nothing else can.
+func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn *types.Func) bool {
 	if call == nil {
 		k.add(pos, fn, valueArg, "", k.rule("gcm-unknown"))
-		return
+		return false
 	}
 	var lhs ast.Expr
 	switch p := c.Parent().Node().(type) {
@@ -387,7 +402,7 @@ func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn 
 	}
 	id, ok := lhs.(*ast.Ident)
 	if ok && id.Name == "_" {
-		return // The AEAD is never used.
+		return false // The AEAD is never used, so it's no finding but no service.
 	}
 	var v *types.Var
 	if ok {
@@ -401,7 +416,10 @@ func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn 
 		k.add(pos, fn, "", "encrypt", k.rule("gcm-nonce"))
 	case k.locals.escapes[v]:
 		k.add(pos, fn, "", "", k.rule("gcm-unknown"))
+	default:
+		return slices.Contains(k.locals.methods[v], "Open")
 	}
+	return false
 }
 
 // hpkeSinks are the crypto/hpke functions that take an AEAD, with the

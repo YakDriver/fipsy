@@ -1,10 +1,13 @@
 // Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
-// HKDF, PBKDF2, and ML-KEM.
+// HKDF, PBKDF2, ML-KEM, and AES modes.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
 import (
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/des"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/md5"
@@ -101,4 +104,29 @@ func kems(seed, encoded, ciphertext []byte) {
 	ek1024.Encapsulate()                                // want `\(\*crypto/mlkem.EncapsulationKey1024\).Encapsulate \(approved\): ML-KEM`
 	// Encoding a key isn't a service.
 	dk.Bytes() // want `\(\*crypto/mlkem.DecapsulationKey768\).Bytes \(unassessed\)`
+}
+
+func modes(key, iv, nonce, sealed []byte, b cipher.Block) {
+	block, _ := aes.NewCipher(key)      // want `crypto/aes.NewCipher \(unassessed\)`
+	cipher.NewCBCEncrypter(block, iv)   // want `crypto/cipher.NewCBCEncrypter \(approved\): AES-CBC`
+	cipher.NewCBCDecrypter(block, iv)   // want `crypto/cipher.NewCBCDecrypter \(approved\): AES-CBC`
+	cipher.NewCTR(block, iv)            // want `crypto/cipher.NewCTR \(approved\): AES-CBC`
+	cipher.NewGCMWithRandomNonce(block) // want `crypto/cipher.NewGCMWithRandomNonce \(approved\): AES-CBC`
+	open, _ := cipher.NewGCM(block)     // want `crypto/cipher.NewGCM \(approved\): AES-CBC`
+	open.Open(nil, nonce, sealed, nil)
+	// A block fipsy can't trace to aes.NewCipher.
+	cipher.NewCTR(b, iv)            // want `crypto/cipher.NewCTR with block: b \(unknown\)`
+	cipher.NewGCMWithRandomNonce(b) // want `crypto/cipher.NewGCMWithRandomNonce \(unassessed\)`
+	// DES has its own finding.
+	d, _ := des.NewCipher(key)    // want `crypto/des.NewCipher \(outside-module\)`
+	cipher.NewCBCEncrypter(d, iv) // want `crypto/cipher.NewCBCEncrypter \(unassessed\)`
+	// GCM that encrypts with the caller's nonces, that nothing uses, that
+	// leaves fipsy's view, or whose nonce size isn't the default.
+	seal, _ := cipher.NewGCM(block) // want `crypto/cipher.NewGCM \(not-allowed\)`
+	seal.Seal(nil, nonce, nil, nil)
+	_, _ = cipher.NewGCM(block)       // want `crypto/cipher.NewGCM \(unassessed\)`
+	unused, _ := cipher.NewGCM(block) // want `crypto/cipher.NewGCM \(unknown\)`
+	_ = unused
+	sized, _ := cipher.NewGCMWithNonceSize(block, 16) // want `crypto/cipher.NewGCMWithNonceSize \(unassessed\)`
+	sized.Open(nil, nonce, sealed, nil)
 }
