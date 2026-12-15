@@ -787,6 +787,7 @@ type listedPackage struct {
 	Name           string
 	Dir            string
 	DepOnly        bool
+	Standard       bool
 	GoFiles        []string
 	CgoFiles       []string
 	Imports        []string
@@ -812,7 +813,7 @@ type listError struct {
 // test packages too when test is set. A package that fails to load is an
 // error.
 func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}
@@ -1044,7 +1045,14 @@ func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *r
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("summarizing %s: %w", p.ID, err)
 		}
-		maps.Copy(owners, o)
+		// As within a package, //line directives can give references in
+		// two packages one position, and then neither owner is the use's.
+		for k, v := range o {
+			if prev, ok := owners[k]; ok && prev != v {
+				v = ""
+			}
+			owners[k] = v
+		}
 		if skip == nil || !skip(p) {
 			checked = append(checked, p)
 		}

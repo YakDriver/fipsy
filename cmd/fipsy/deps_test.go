@@ -177,10 +177,12 @@ func TestDependencyPaths(t *testing.T) {
 		{ImportPath: "example.com/m/b", DepOnly: true, Module: mod},
 		{ImportPath: "example.com/m/a", DepOnly: true, Module: mod},
 		{ImportPath: "example.com/m/a [app.test]", DepOnly: true, Module: mod},
-		{ImportPath: "fmt", DepOnly: true},
+		{ImportPath: "fmt", DepOnly: true, Standard: true},
+		// GOPATH mode: no module.
+		{ImportPath: "gopath/dep", DepOnly: true},
 	}
 	got := dependencyPaths(listing, []string{"app"})
-	if want := []string{"app/lib", "example.com/m/a", "example.com/m/b"}; !slices.Equal(got, want) {
+	if want := []string{"app/lib", "example.com/m/a", "example.com/m/b", "gopath/dep"}; !slices.Equal(got, want) {
 		t.Errorf("dependencyPaths = %q, want %q", got, want)
 	}
 }
@@ -416,5 +418,49 @@ func TestScan_dependencyPathsListed(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
+	}
+}
+
+// TestScan_implementationIndirectInit checks that an initialization that
+// calls through a function value counts as running code.
+func TestScan_implementationIndirectInit(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":       "module app\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n\nreplace github.com/cloudflare/circl => ./circl\n",
+		"main.go":      "package main\n\nimport _ \"github.com/cloudflare/circl/indirect\"\n\nfunc main() {}\n",
+		"circl/go.mod": "module github.com/cloudflare/circl\n\ngo 1.27.5\n",
+		"circl/indirect/indirect.go": "package indirect\n\nimport \"crypto/md5\"\n\n" +
+			"var checksum = md5.Sum\n\nfunc init() { checksum(nil) }\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Function != "github.com/cloudflare/circl/indirect.init" {
+		t.Errorf("exit code = %d, uses = %+v; want 1 and the package's init\n%s", code, r.Uses, stderr)
+	}
+}
+
+// TestScan_dependencyLineCollision checks that references in two packages
+// that //line directives put at one position are unproven, so neither
+// package's state hides the other's use.
+func TestScan_dependencyLineCollision(t *testing.T) {
+	t.Parallel()
+
+	pkg := func(name string) string {
+		return "package " + name + "\n\nimport \"crypto/md5\"\n\n//line /virtual.go:1\nfunc F() { md5.Sum(nil) }\n"
+	}
+	dir := depModule(t, map[string]string{
+		"main.go":    "package main\n\nimport (\n\t\"example.com/dep/a\"\n\t_ \"example.com/dep/b\"\n)\n\nfunc main() { a.F() }\n",
+		"dep/dep.go": "package dep\n",
+		"dep/a/a.go": pkg("a"),
+		"dep/b/b.go": pkg("b"),
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	var got []string
+	for _, u := range r.Uses {
+		got = append(got, u.Package+" "+u.Reach)
+	}
+	want := []string{"example.com/dep/a unproven", "example.com/dep/b unproven"}
+	if code != 1 || !slices.Equal(got, want) {
+		t.Errorf("exit code = %d, uses = %q; want 1 and %q\n%s", code, got, want, stderr)
 	}
 }

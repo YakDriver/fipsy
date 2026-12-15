@@ -24,12 +24,13 @@ const depBatch = 250
 
 // dependencyPaths returns the import paths of the packages in listing that
 // the patterns didn't match and that aren't in the standard library,
-// sorted. A test variant, "path [path.test]", is skipped: its package's
+// sorted. go list's Standard says which those are: in GOPATH mode, no
+// package has a module. A test variant, "path [path.test]", is skipped: its package's
 // source is the same.
 func dependencyPaths(listing []listedPackage, scanned []string) []string {
 	paths := map[string]bool{}
 	for _, p := range listing {
-		if p.DepOnly && p.Module != nil && !strings.Contains(p.ImportPath, " ") && !slices.Contains(scanned, p.ImportPath) {
+		if p.DepOnly && !p.Standard && !strings.Contains(p.ImportPath, " ") && !slices.Contains(scanned, p.ImportPath) {
 			paths[p.ImportPath] = true
 		}
 	}
@@ -74,7 +75,7 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 			res := act.Result.(analyzer.Result)
 			for _, u := range res.Uses {
 				u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
-				u.Module, u.File = moduleID(m), moduleFile(m, u.File)
+				u.Module, u.File = moduleIDOrEmpty(m), moduleFile(m, u.File)
 				out.uses = append(out.uses, u)
 			}
 			for _, w := range res.Waivers {
@@ -86,7 +87,9 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 			}
 		}
 		for _, p := range pkgs {
-			mods[moduleID(p.Module)] = true
+			if p.Module != nil {
+				mods[moduleID(p.Module)] = true
+			}
 			if implements(p) {
 				out.impls = append(out.impls, implementationCandidates(p, acfg.Module)...)
 			}
@@ -114,7 +117,7 @@ func implementationCandidates(p *packages.Package, v string) []policy.Use {
 		at := p.Fset.Position(pos)
 		out = append(out, policy.Use{
 			Rule: r.ID, Class: r.Class, Function: owner, Caller: owner,
-			Package: p.PkgPath, Module: moduleID(p.Module), File: moduleFile(p.Module, at.Filename), Line: at.Line, Column: at.Column,
+			Package: p.PkgPath, Module: moduleIDOrEmpty(p.Module), File: moduleFile(p.Module, at.Filename), Line: at.Line, Column: at.Column,
 			Message: r.Reason + ". fipsy reports the rule once for the module, at its code nearest an entry point: a program can call this code through an interface, such as crypto.Signer, without naming it.",
 			Source:  r.Source, Evidence: []string{},
 		})
@@ -162,7 +165,7 @@ func implementationCandidates(p *packages.Package, v string) []policy.Use {
 func implementationUses(candidates []policy.Use, res reach.Result, blocks []policy.WaiverBlock) []policy.Use {
 	// An initialization that calls nothing runs no cryptography.
 	candidates = slices.DeleteFunc(slices.Clone(candidates), func(u policy.Use) bool {
-		return u.Caller == reach.InitID(u.Package) && !res.Calls(u.Caller)
+		return u.Caller == reach.InitID(u.Package) && !res.Runs(u.Caller)
 	})
 	rank := func(u policy.Use) (int, int) {
 		switch res.State(u.Caller) {
@@ -240,6 +243,15 @@ func applyBlocks(uses []policy.Use, blocks []policy.WaiverBlock, date string) ([
 		}
 	}
 	return out, matched
+}
+
+// moduleIDOrEmpty is moduleID, or empty for a package with no module, as in
+// GOPATH mode.
+func moduleIDOrEmpty(m *packages.Module) string {
+	if m == nil {
+		return ""
+	}
+	return moduleID(m)
 }
 
 // moduleFile returns file, in module m, as m's path@version and the file's

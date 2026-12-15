@@ -18,6 +18,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -84,6 +85,9 @@ type Graph struct {
 	// tests are the test functions the go command's generated test main
 	// calls, in the _test.go files added.
 	tests []string
+	// runs marks the nodes whose own code makes a call, other than to a
+	// builtin that changes nothing or a conversion.
+	runs map[int]bool
 }
 
 // node returns the node for name. Functions and package-level variables
@@ -92,7 +96,7 @@ type Graph struct {
 // can have the name of a package-level function.
 func (g *Graph) node(name, kind string) int {
 	if g.ids == nil {
-		g.ids, g.typed = map[string]int{}, map[int]bool{}
+		g.ids, g.typed, g.runs = map[string]int{}, map[int]bool{}, map[int]bool{}
 	}
 	key := name
 	if kind == KindType {
@@ -176,6 +180,9 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 					from = g.node(FuncID(fn), KindFunction)
 				}
 				g.body[from] = true
+				if d.Body != nil && w.hasCall(d.Body) {
+					g.runs[from] = true
+				}
 				if d.Body == nil {
 					// Implemented in assembly, which can call any
 					// function it names.
@@ -294,7 +301,8 @@ func (w summarizer) varNode(v *types.Var) int {
 	return id
 }
 
-// valueSpec records what a package-level variable's initializer refers to.
+// valueSpec records what a package-level variable's initializer refers to,
+// and whether initialization calls something.
 // A call in it runs during initialization, so with one, everything the
 // initializer refers to is reachable from init: the call could use any of
 // it. Without one, only the variable holds what it refers to, so that's
@@ -304,7 +312,9 @@ func (w summarizer) varNode(v *types.Var) int {
 func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 	for i, e := range v.Values {
 		from := init
-		if !w.hasCall(e) {
+		if w.hasCall(e) {
+			w.g.runs[init] = true
+		} else {
 			var vars []int
 			for j, name := range v.Names {
 				if name.Name == "_" || len(v.Values) == len(v.Names) && j != i {
@@ -331,12 +341,12 @@ func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 // write into storage that other code reads.
 var pureBuiltins = []string{"len", "cap", "make", "new", "complex", "real", "imag", "min", "max"}
 
-// hasCall reports whether e calls a function, other than a conversion or a
+// hasCall reports whether n calls a function, other than a conversion or a
 // builtin in pureBuiltins. A function literal's body runs only when
 // something calls it.
-func (w summarizer) hasCall(e ast.Expr) bool {
+func (w summarizer) hasCall(n ast.Node) bool {
 	found := false
-	ast.Inspect(e, func(n ast.Node) bool {
+	ast.Inspect(n, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
@@ -356,29 +366,21 @@ func (w summarizer) hasCall(e ast.Expr) bool {
 }
 
 // storedVar returns the package-level variable of the package being
-// summarized that an assignment to lhs stores into, as in v = x, v[k] = x,
-// or v.f = x, or nil. Another package's variable, such as
-// http.DefaultTransport, may be read by code fipsy has no summary of, so a
-// store into it doesn't count.
-func (w summarizer) storedVar(lhs ast.Expr) (*ast.Ident, *types.Var) {
-	for {
-		switch e := ast.Unparen(lhs).(type) {
-		case *ast.Ident:
-			if v, ok := w.info.Uses[e].(*types.Var); ok && isPackageVar(v) && v.Pkg().Path() == w.pkg {
-				return e, v
-			}
-			return nil, nil
-		case *ast.IndexExpr:
-			lhs = e.X
-		case *ast.SelectorExpr:
-			if sel, ok := w.info.Selections[e]; !ok || sel.Kind() != types.FieldVal {
-				return w.storedVar(e.Sel)
-			}
-			lhs = e.X
-		default:
-			return nil, nil
-		}
+// summarized that an assignment to lhs, v = x, replaces, or nil. A store
+// into an element or field, as in v[k] = x, isn't one: another variable can
+// share v's storage, as after alias = v, and code that reads it reads the
+// store. Another package's variable, such as http.DefaultTransport, may be
+// read by code fipsy has no summary of, so a store into it doesn't count
+// either.
+func (w summarizer) storedVar(lhs ast.Expr) *types.Var {
+	id, ok := ast.Unparen(lhs).(*ast.Ident)
+	if !ok {
+		return nil
 	}
+	if v, ok := w.info.Uses[id].(*types.Var); ok && isPackageVar(v) && v.Pkg().Path() == w.pkg {
+		return v
+	}
+	return nil
 }
 
 func varID(v *types.Var) string {
@@ -399,9 +401,9 @@ func (g *Graph) TestRoots() []string {
 // walk records what the code in n refers to, from the node from. A function
 // literal is a node of its own, which from refers to, or calls when the
 // literal is called where it's written. An assignment of a value with no
-// call in it to a package-level variable, or into one, as in v[k] = x,
-// records the value's references from the variable instead: only code that
-// reads the variable can use them.
+// call in it to one of the package's variables, v = x, records the value's
+// references from the variable instead: only code that reads the variable
+// can use them.
 func (w summarizer) walk(from int, n ast.Node) {
 	g, info := w.g, w.info
 	called := map[ast.Node]bool{}
@@ -441,15 +443,12 @@ func (w summarizer) walk(from int, n ast.Node) {
 				break
 			}
 			for i, lhs := range n.Lhs {
-				id, v := w.storedVar(lhs)
+				v := w.storedVar(lhs)
 				if v == nil || w.hasCall(n.Rhs[i]) {
 					w.walk(from, lhs)
 					w.walk(from, n.Rhs[i])
 					continue
 				}
-				// The variable is written, not read, but an index in lhs
-				// is evaluated here.
-				w.walkExcept(from, lhs, id)
 				w.walk(w.varNode(v), n.Rhs[i])
 			}
 			return false
@@ -488,24 +487,6 @@ func (w summarizer) walk(from int, n ast.Node) {
 		}
 		return true
 	})
-}
-
-// walkExcept walks lhs, an assignment's left side, from from, except the
-// identifier skip, which the assignment writes.
-func (w summarizer) walkExcept(from int, lhs ast.Expr, skip *ast.Ident) {
-	switch e := ast.Unparen(lhs).(type) {
-	case *ast.IndexExpr:
-		w.walkExcept(from, e.X, skip)
-		w.walk(from, e.Index)
-	case *ast.SelectorExpr:
-		w.walkExcept(from, e.X, skip)
-	case *ast.Ident:
-		if e != skip {
-			w.walk(from, e)
-		}
-	default:
-		w.walk(from, e)
-	}
 }
 
 func calledIdent(e ast.Expr) *ast.Ident {
@@ -654,7 +635,9 @@ func (g *Graph) directives(p *packages.Package, f *ast.File) {
 }
 
 // linknameID converts a linker symbol name, such as "example.com/p.F" or
-// "example.com/p.(*T).M", to a FuncID.
+// "example.com/p.(*T).M", to a FuncID. The linker escapes a package path's
+// dots after its last slash, and some other bytes, as %xx
+// (cmd/internal/objabi.PathToPrefix), so the path is unescaped.
 func linknameID(sym string) string {
 	slash := strings.LastIndex(sym, "/") + 1
 	dot := strings.Index(sym[slash:], ".")
@@ -662,6 +645,9 @@ func linknameID(sym string) string {
 		return sym
 	}
 	pkg, rest := sym[:slash+dot], sym[slash+dot+1:]
+	if u, err := url.PathUnescape(pkg); err == nil {
+		pkg = u
+	}
 	if r, ok := strings.CutPrefix(rest, "(*"); ok {
 		return "(*" + pkg + "." + r
 	}
@@ -741,11 +727,13 @@ func (r Result) State(fn string) string {
 	return policy.ReachYes
 }
 
-// Calls reports whether fn calls a function. A package's initialization
-// that only stores values, such as lookup tables, calls none.
-func (r Result) Calls(fn string) bool {
+// Runs reports whether fn's own code makes a call, directly or through a
+// function value, other than to a builtin that changes nothing or a
+// conversion. A package's initialization that only stores values, such as
+// lookup tables, makes none.
+func (r Result) Runs(fn string) bool {
 	id, ok := r.g.ids[fn]
-	return ok && slices.ContainsFunc(r.g.out[id], func(e edge) bool { return e.kind == calls })
+	return ok && r.g.runs[id]
 }
 
 // Depth returns the length of a shortest path to fn, or -1 if nothing

@@ -63,8 +63,12 @@ func TestReach(t *testing.T) {
 		{fn: "r/lib.unread", want: policy.ReachNo},
 		{fn: "r/lib.inTable", want: policy.ReachYes},
 		{fn: "r/lib.fromBuild", want: policy.ReachYes},
-		// A store into a package variable that nothing reads.
-		{fn: "r/lib.inStore", want: policy.ReachNo},
+		// A store into an element counts where it's made: another
+		// variable can share the storage.
+		{fn: "r/lib.inStore", want: policy.ReachYes},
+		{fn: "r/lib.fromAlias", want: policy.ReachYes},
+		// Replacing a variable that nothing reads.
+		{fn: "r/lib.inReplaced", want: policy.ReachNo},
 		// A function literal is a node of its own.
 		{fn: "r/lib.inClosure", want: policy.ReachNo},
 		{fn: "r/lib.inCalledLit", want: policy.ReachYes},
@@ -126,7 +130,7 @@ func TestReach_owners(t *testing.T) {
 	for _, o := range owners {
 		got[o] = true
 	}
-	for _, want := range []string{"r/lib.unreadRef", "r/lib.stored", "r/lib.init", "r.main"} {
+	for _, want := range []string{"r/lib.unreadRef", "r/lib.replaced", "r/lib.init", "r.main"} {
 		if !got[want] {
 			t.Errorf("no reference owned by %s", want)
 		}
