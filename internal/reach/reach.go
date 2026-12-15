@@ -693,7 +693,8 @@ func (g *Graph) TestRoots() []string {
 // and the named types an importer can use through them, other than
 // interfaces. Those are the types an exported type or alias is or is made
 // of, such as T in type Public = *dep.T, and those in an exported
-// function's signature or a variable's type: lib.New().M() reaches
+// function's signature, a variable's or constant's type, or an interface
+// method's signature among them: lib.New().M() reaches
 // (dep.T).M when New returns a dep.T. A type's root reaches its methods
 // and the types it contains, as its node does once code uses it, because
 // an importer can use the type, by reflection too. p needs types, and it
@@ -701,13 +702,17 @@ func (g *Graph) TestRoots() []string {
 func (g *Graph) Exported(p *packages.Package) []string {
 	var out []string
 	seen := map[types.Type]bool{}
-	use := func(t types.Type) {
-		g.named(t, seen, func(n *types.Named) {
-			if !types.IsInterface(n) {
-				out = append(out, g.names[g.typeNode(p.Fset, n)])
-			}
-		})
+	var root func(n *types.Named)
+	root = func(n *types.Named) {
+		// An interface has no code, but its methods' signatures give an
+		// importer values, as p.Next().M() does.
+		if types.IsInterface(n) {
+			g.named(n.Underlying(), seen, root)
+			return
+		}
+		out = append(out, g.names[g.typeNode(p.Fset, n)])
 	}
+	use := func(t types.Type) { g.named(t, seen, root) }
 	scope := p.Types.Scope()
 	for _, name := range scope.Names() {
 		obj := scope.Lookup(name)
@@ -720,6 +725,9 @@ func (g *Graph) Exported(p *packages.Package) []string {
 			use(obj.Signature())
 		case *types.Var:
 			out = append(out, varID(obj))
+			use(obj.Type())
+		case *types.Const:
+			// const Public dep.T = 0 lets an importer call Public.M().
 			use(obj.Type())
 		case *types.TypeName:
 			use(obj.Type())
@@ -908,6 +916,12 @@ func (g *Graph) named(t types.Type, seen map[types.Type]bool, f func(*types.Name
 	case *types.Tuple:
 		for v := range t.Variables() {
 			g.named(v.Type(), seen, f)
+		}
+	case *types.Interface:
+		// A named interface's methods are abstract, but their signatures,
+		// like an anonymous interface's, give values of other types.
+		for m := range t.Methods() {
+			g.named(m.Type(), seen, f)
 		}
 	}
 }

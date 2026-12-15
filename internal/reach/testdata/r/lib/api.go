@@ -66,3 +66,23 @@ type APIPtrAlias = *apiPointed
 type apiPointed struct{}
 
 func (*apiPointed) Pointed() {}
+
+// Types an importer gets through an interface method or a constant.
+
+type APINext interface{ Next() apiNexted }
+
+type apiNexted struct{}
+
+func (apiNexted) Nexted() {}
+
+func APIAnon() interface{ Anon() apiAnoned } { return nil }
+
+type apiAnoned struct{}
+
+func (apiAnoned) Anoned() {}
+
+type apiConst int
+
+func (apiConst) Consted() {}
+
+const APIConst apiConst = 0

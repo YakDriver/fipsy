@@ -308,6 +308,9 @@ func TestExported(t *testing.T) {
 		"(r/lib.apiReturned).Returned": policy.ReachYes,
 		"(r/lib.apiDeclared).Declared": policy.ReachYes,
 		"(*r/lib.apiPointed).Pointed":  policy.ReachYes,
+		"(r/lib.apiNexted).Nexted":     policy.ReachYes,
+		"(r/lib.apiAnoned).Anoned":     policy.ReachYes,
+		"(r/lib.apiConst).Consted":     policy.ReachYes,
 		"r/lib.notAPI":                 policy.ReachNo,
 	} {
 		if got := open.State(fn); got != want {
