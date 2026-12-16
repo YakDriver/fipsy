@@ -221,7 +221,16 @@ func (silent) Errorf(string, ...any) {}
 func staticUses(t *testing.T, cases map[string][2]int, module string, customRand bool) map[string][]policy.Use {
 	t.Helper()
 
-	cfg := analyzer.Config{Module: module, CustomRand: map[string]bool{"differential": customRand}}
+	// The program links only the standard library, so it registers no
+	// hash of its own.
+	kept := map[string]bool{}
+	for _, h := range policy.ApprovedHashes() {
+		kept[h] = true
+	}
+	cfg := analyzer.Config{
+		Module: module, CustomRand: map[string]bool{"differential": customRand},
+		HashKept: map[string]map[string]bool{"differential": kept},
+	}
 	results := analysistest.Run(silent{}, analysistest.TestData(), analyzer.New(cfg), "differential")
 	if len(results) != 1 || results[0].Err != nil {
 		t.Fatalf("analyzing the program: %+v", results)

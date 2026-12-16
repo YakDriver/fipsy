@@ -814,9 +814,10 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 // Kinds of a hash constructor argument.
 const (
 	hashApproved = iota
-	// hashRegistered is (crypto.Hash).New with SHA-2 or SHA-3. It returns
-	// the implementation registered last, which a dependency fipsy doesn't
-	// scan can replace, so it's no finding but no basis for approval.
+	// hashRegistered is (crypto.Hash).New with SHA-2 or SHA-3 in a program
+	// that may register another implementation for it, or with a hash that
+	// a dependency fipsy doesn't scan may register: no finding, but no
+	// basis for approval.
 	hashRegistered
 	// hashReported is a hash another rule reports, such as sha1.New.
 	hashReported
@@ -850,6 +851,9 @@ func (k *checker) hashKind(e ast.Expr, depth int) int {
 			if _, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok {
 				return hashReported
 			}
+			if k.hashKept(name) {
+				return hashApproved
+			}
 			return hashRegistered
 		}
 		if fn != nil {
@@ -866,6 +870,13 @@ func (k *checker) hashKind(e ast.Expr, depth int) int {
 		}
 	}
 	return hashUnknown
+}
+
+// hashKept reports whether every program that links the package keeps the
+// standard library's registration for the crypto.Hash constant name, as
+// for Config.HashKept.
+func (k *checker) hashKept(name string) bool {
+	return k.cfg.HashKept[k.pass.Pkg.Path()][name]
 }
 
 func (k *checker) hashFunc(fn *types.Func) int {

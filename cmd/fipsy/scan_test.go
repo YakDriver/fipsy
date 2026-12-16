@@ -996,10 +996,11 @@ func TestScan_registeredSHA3(t *testing.T) {
 			main:     "package main\n\nimport (\n\t\"crypto\"\n\n\t_ \"golang.org/x/crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
 			wantRule: "hash-registered",
 		},
+		// Nothing else registers SHA3-256, so it's the standard library's.
 		{
 			name:     "x/crypto/sha3 not in the build",
 			main:     "package main\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc main() { crypto.SHA3_256.New() }\n",
-			wantRule: "unassessed",
+			wantRule: "hash-new-5581",
 		},
 	}
 	for _, tt := range tests {
@@ -1241,24 +1242,157 @@ func TestReplacesReader(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := t.TempDir()
-			p := listedPackage{ImportPath: "p", Dir: dir}
-			for name, src := range tt.files {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				switch filepath.Ext(name) {
-				case ".s":
-					p.SFiles = append(p.SFiles, name)
-				case ".syso":
-					p.SysoFiles = append(p.SysoFiles, name)
-				case ".go":
-					p.GoFiles = append(p.GoFiles, name)
-				}
-			}
-			got, err := replacesReader(p)
+			got, err := replacesReader(listedFiles(t, tt.files))
 			if err != nil || got != tt.want {
 				t.Errorf("replacesReader = %t, %v; want %t", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// listedFiles writes files, by name, to a directory and returns package p
+// there as go list would list it.
+func listedFiles(t *testing.T, files map[string]string) listedPackage {
+	t.Helper()
+
+	dir := t.TempDir()
+	p := listedPackage{ImportPath: "p", Dir: dir}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		switch filepath.Ext(name) {
+		case ".s":
+			p.SFiles = append(p.SFiles, name)
+		case ".syso":
+			p.SysoFiles = append(p.SysoFiles, name)
+		case ".go":
+			p.GoFiles = append(p.GoFiles, name)
+		}
+	}
+	slices.Sort(p.GoFiles)
+	return p
+}
+
+// TestRegistersHashes checks the ways a package's source can register a
+// crypto.Hash implementation, and some that look alike but can't.
+func TestRegistersHashes(t *testing.T) {
+	t.Parallel()
+
+	const imp = "package p\n\nimport (\n\t\"crypto\"\n\t\"crypto/md5\"\n\t\"hash\"\n)\n\nvar f = func() hash.Hash { return md5.New() }\n\n"
+	tests := []struct {
+		name   string
+		files  map[string]string
+		hashes []string
+		all    bool
+	}{
+		{name: "call", files: map[string]string{"p.go": imp + "func init() { crypto.RegisterHash(crypto.SHA256, f) }\n"}, hashes: []string{"SHA256"}},
+		{name: "parenthesized", files: map[string]string{"p.go": imp + "func init() { (crypto.RegisterHash)((crypto.SHA256), f) }\n"}, hashes: []string{"SHA256"}},
+		{name: "two calls", files: map[string]string{"p.go": imp + "func init() {\n\tcrypto.RegisterHash(crypto.SHA256, f)\n\tdefer crypto.RegisterHash(crypto.SHA3_512, f)\n}\n"}, hashes: []string{"SHA256", "SHA3_512"}},
+		{name: "renamed import", files: map[string]string{"p.go": "package p\n\nimport c \"crypto\"\n\nfunc init() { c.RegisterHash(c.SHA384, nil) }\n"}, hashes: []string{"SHA384"}},
+		{name: "two files", files: map[string]string{"a.go": imp + "func init() { crypto.RegisterHash(crypto.SHA224, f) }\n", "b.go": "package p\n\nimport \"crypto\"\n\nfunc init() { crypto.RegisterHash(crypto.MD4, nil) }\n"}, hashes: []string{"SHA224", "MD4"}},
+		// A hash fipsy can't name.
+		{name: "variable", files: map[string]string{"p.go": imp + "func Register(h crypto.Hash) { crypto.RegisterHash(h, f) }\n"}, all: true},
+		{name: "conversion", files: map[string]string{"p.go": imp + "func init() { crypto.RegisterHash(crypto.Hash(5), f) }\n"}, all: true},
+		// A local variable named like the other import isn't the package.
+		{name: "other import name", files: map[string]string{"p.go": "package p\n\nimport (\n\tc \"crypto\"\n\td \"crypto\"\n)\n\nfunc init() {\n\td := struct{ SHA256 c.Hash }{c.SHA1}\n\tc.RegisterHash(d.SHA256, nil)\n}\n"}, all: true},
+		{name: "dot import", files: map[string]string{"p.go": "package p\n\nimport . \"crypto\"\n\nfunc init() { RegisterHash(SHA256, nil) }\n"}, all: true},
+		{name: "function value", files: map[string]string{"p.go": imp + "var Register = crypto.RegisterHash\n"}, all: true},
+		{name: "in the implementation", files: map[string]string{"p.go": imp + "func init() { crypto.RegisterHash(crypto.SHA256, func() hash.Hash { r := crypto.RegisterHash; _ = r; return f() }) }\n"}, all: true},
+		{name: "spread arguments", files: map[string]string{"p.go": imp + "func args() (crypto.Hash, func() hash.Hash) { return crypto.SHA256, f }\n\nfunc init() { crypto.RegisterHash(args()) }\n"}, all: true},
+		{name: "raw import", files: map[string]string{"p.go": "package p\n\nimport `crypto`\n\nfunc Register(h crypto.Hash) { crypto.RegisterHash(h, nil) }\n"}, all: true},
+		{name: "linkname", files: map[string]string{"p.go": "package p\n\nimport (\n\t_ \"crypto\"\n\t_ \"unsafe\"\n)\n\n//go:linkname hashes crypto.hashes\nvar hashes []any\n"}, all: true},
+		{name: "assembly", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "TEXT ·f(SB),0,$0\n\tMOVQ crypto·hashes(SB), AX\n\tRET\n"}, all: true},
+		{name: "assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"h.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "h.h": "#define LOAD MOVQ crypto·hashes(SB), AX\n"}, all: true},
+		{name: "syso", files: map[string]string{"p.go": "package p\n", "p_amd64.syso": "\x7fELF"}, all: true},
+		// Calling New doesn't register, and neither does another package's
+		// RegisterHash or symbol.
+		{name: "New", files: map[string]string{"p.go": "package p\n\nimport \"crypto\"\n\nvar h = crypto.SHA256.New()\n"}},
+		{name: "field", files: map[string]string{"p.go": "package p\n\nimport _ \"crypto\"\n\nvar crypto struct{ RegisterHash func() }\n\nfunc init() { crypto.RegisterHash() }\n"}},
+		{name: "other linkname", files: map[string]string{"p.go": "package p\n\nimport _ \"unsafe\"\n\n//go:linkname now time.now\nfunc now() (int64, int32, int64)\n"}},
+		{name: "other assembly", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "TEXT ·f(SB),0,$0\n\tCALL crypto∕sha256·block(SB)\n\tRET\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			hashes, all, err := registersHashes(listedFiles(t, tt.files))
+			if err != nil || !slices.Equal(hashes, tt.hashes) || all != tt.all {
+				t.Errorf("registersHashes = %q, %t, %v; want %q, %t", hashes, all, err, tt.hashes, tt.all)
+			}
+		})
+	}
+}
+
+// TestScan_hashKept checks that (crypto.Hash).New is approved only when
+// every program that links the use keeps the standard library's
+// registration for the hash.
+func TestScan_hashKept(t *testing.T) {
+	t.Parallel()
+
+	const register = "package reg\n\nimport (\n\t\"crypto\"\n\t\"crypto/md5\"\n\t\"hash\"\n)\n\nfunc init() { crypto.RegisterHash(crypto.%s, func() hash.Hash { return md5.New() }) }\n"
+	const regMain = "package main\n\nimport (\n\t\"c/lib\"\n\t_ \"c/reg\"\n)\n\nfunc main() { lib.Hash() }\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		args  []string
+		want  string
+	}{
+		{name: "kept", want: "hash-new-5581"},
+		{name: "another hash registered", files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA384"), "main.go": regMain}, want: "hash-new-5581"},
+		{name: "registered by a linked package", files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA256"), "main.go": regMain}, want: "unassessed"},
+		{
+			name:  "a hash fipsy can't name",
+			files: map[string]string{"reg/reg.go": "package reg\n\nimport \"crypto\"\n\nfunc Register(h crypto.Hash) { crypto.RegisterHash(h, nil) }\n", "main.go": regMain},
+			want:  "unassessed",
+		},
+		// Another program that links lib doesn't register it, but this one
+		// does.
+		{
+			name:  "registered in one of two programs",
+			files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA256"), "cmd/b/main.go": regMain},
+			want:  "unassessed",
+		},
+		{
+			name:  "plugin",
+			files: map[string]string{"main.go": "package main\n\nimport (\n\t_ \"plugin\"\n\n\t\"c/lib\"\n)\n\nfunc main() { lib.Hash() }\n"},
+			want:  "unassessed",
+		},
+		// An importer of lib's exported API can register its own.
+		{name: "exported API", args: []string{"--entry-points", "both"}, want: "unassessed"},
+		{
+			name:  "registered only in a test",
+			files: map[string]string{"lib/lib_test.go": "package lib\n\nimport (\n\t\"crypto\"\n\t\"testing\"\n)\n\nfunc TestHash(t *testing.T) {\n\tcrypto.RegisterHash(crypto.SHA256, nil)\n\tHash()\n}\n"},
+			want:  "hash-new-5581",
+		},
+		{
+			name:  "registered in a test, with tests",
+			files: map[string]string{"lib/lib_test.go": "package lib\n\nimport (\n\t\"crypto\"\n\t\"testing\"\n)\n\nfunc TestHash(t *testing.T) {\n\tcrypto.RegisterHash(crypto.SHA256, nil)\n\tHash()\n}\n"},
+			args:  []string{"--include-tests"},
+			want:  "unassessed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{
+				"go.mod":     "module c\n\ngo 1.27.5\n",
+				"main.go":    "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Hash() }\n",
+				"lib/lib.go": "package lib\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha256\"\n)\n\nfunc Hash() { crypto.SHA256.New() }\n",
+			}
+			maps.Copy(files, tt.files)
+			dir := writeTree(t, files)
+			args := slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget, tt.args)
+			r, _, stderr := scanJSON(t, args...)
+			var got []string
+			for _, u := range r.Uses {
+				if u.Function == "(crypto.Hash).New" && u.File == "lib/lib.go" {
+					got = append(got, u.Rule)
+				}
+			}
+			if len(got) != 1 || got[0] != tt.want {
+				t.Errorf("(crypto.Hash).New uses in lib = %v; want one %s\n%s", got, tt.want, stderr)
 			}
 		})
 	}
@@ -1341,8 +1475,9 @@ func TestScan_readerKept(t *testing.T) {
 }
 
 // TestScan_readerKeptOverlay checks that with -overlay in GOFLAGS, nothing
-// shows that a program keeps crypto/rand.Reader: the overlay can replace a
-// file's source with one that replaces the variable.
+// shows that a program keeps crypto/rand.Reader or a hash: the overlay can
+// replace a file's source with one that replaces the variable or registers
+// a hash.
 //
 // Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
 func TestScan_readerKeptOverlay(t *testing.T) {
@@ -1350,8 +1485,9 @@ func TestScan_readerKeptOverlay(t *testing.T) {
 }
 
 // TestScan_readerKeptAsmflags checks that with -asmflags in GOFLAGS,
-// nothing shows that a program keeps crypto/rand.Reader: -D can define a
-// macro that names it without the source doing so.
+// nothing shows that a program keeps crypto/rand.Reader or a hash: -D can
+// define a macro that names it, or the hash registry, without the source
+// doing so.
 //
 // Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
 func TestScan_readerKeptAsmflags(t *testing.T) {
@@ -1359,19 +1495,19 @@ func TestScan_readerKeptAsmflags(t *testing.T) {
 }
 
 // testReaderKeptFlags scans a program whose lib generates an Ed25519 key
-// with crypto/rand.Reader, with goflags in GOFLAGS, and checks that the use
-// is unassessed. With overlay set, goflags ends in -overlay= and the
-// overlay replaces an empty file of lib with one that replaces the
-// variable.
+// with crypto/rand.Reader and calls crypto.SHA256.New, with goflags in
+// GOFLAGS, and checks that both uses are unassessed. With overlay set,
+// goflags ends in -overlay= and the overlay replaces an empty file of lib
+// with one that replaces the variable and registers SHA-256.
 func testReaderKeptFlags(t *testing.T, goflags string, overlay bool) {
 	t.Helper()
 
 	dir := writeTree(t, map[string]string{
 		"go.mod":      "module c\n\ngo 1.27.5\n",
 		"main.go":     "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
-		"lib/lib.go":  "package lib\n\nimport (\n\t\"crypto/ed25519\"\n\t\"crypto/rand\"\n)\n\nfunc Gen() { ed25519.GenerateKey(rand.Reader) }\n",
+		"lib/lib.go":  "package lib\n\nimport (\n\t\"crypto\"\n\t\"crypto/ed25519\"\n\t\"crypto/rand\"\n\t_ \"crypto/sha256\"\n)\n\nfunc Gen() {\n\ted25519.GenerateKey(rand.Reader)\n\tcrypto.SHA256.New()\n}\n",
 		"lib/seed.go": "package lib\n",
-		"seed.txt":    "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n)\n\nfunc init() { rand.Reader = bytes.NewReader(make([]byte, 64)) }\n",
+		"seed.txt":    "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto\"\n\t\"crypto/rand\"\n)\n\nfunc init() {\n\trand.Reader = bytes.NewReader(make([]byte, 64))\n\tcrypto.RegisterHash(crypto.SHA256, nil)\n}\n",
 	})
 	if overlay {
 		file := filepath.Join(dir, "overlay.json")
@@ -1387,14 +1523,16 @@ func testReaderKeptFlags(t *testing.T, goflags string, overlay bool) {
 	t.Setenv("GOFLAGS", goflags)
 
 	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget)...)
-	var got []string
-	for _, u := range r.Uses {
-		if u.Function == "crypto/ed25519.GenerateKey" {
-			got = append(got, u.Rule)
+	for _, fn := range []string{"crypto/ed25519.GenerateKey", "(crypto.Hash).New"} {
+		var got []string
+		for _, u := range r.Uses {
+			if u.Function == fn {
+				got = append(got, u.Rule)
+			}
 		}
-	}
-	if len(got) != 1 || got[0] != "unassessed" {
-		t.Errorf("crypto/ed25519.GenerateKey uses = %v; want one unassessed\n%s", got, stderr)
+		if len(got) != 1 || got[0] != "unassessed" {
+			t.Errorf("%s uses = %v; want one unassessed\n%s", fn, got, stderr)
+		}
 	}
 }
 
@@ -1902,7 +2040,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  102 source rules: des, dsa, md5, ",
+		", module-required\n  103 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

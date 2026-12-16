@@ -123,6 +123,7 @@ var cases = []struct {
 	{"sha512Sum", sha512Sum},
 	{"sha3Digest", sha3Digest},
 	{"hmacSHA3", hmacSHA3},
+	{"hashNew", hashNew},
 }
 
 func main() {
@@ -481,6 +482,17 @@ func hmacApproved() error {
 
 func hmacSHA3() error {
 	hmac.New(func() hash.Hash { return sha3.New384() }, make([]byte, 32))
+	return nil
+}
+
+// hashNew hashes with the implementations the standard library registers,
+// the module's, through (crypto.Hash).New.
+func hashNew() error {
+	h := crypto.SHA256.New()
+	h.Write([]byte("message"))
+	h.Sum(nil)
+	crypto.SHA384.New().Sum(nil)
+	hmac.New(crypto.SHA512.New, make([]byte, 32))
 	return nil
 }
 
