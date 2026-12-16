@@ -1336,7 +1336,7 @@ func (k *checker) approvedECDHKey(e ast.Expr) bool {
 		return false
 	}
 	gen, _ := k.keyOrigin(e, 0)
-	if gen == nil || len(gen.Args) != 1 {
+	if gen == nil {
 		return false
 	}
 	fn, ok := typeutil.Callee(k.pass.TypesInfo, gen).(*types.Func)
@@ -1347,10 +1347,16 @@ func (k *checker) approvedECDHKey(e ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	if s, ok := k.pass.TypesInfo.Selections[sel]; !ok || s.Kind() != types.MethodVal {
+	// curve.GenerateKey(r), or the method expression
+	// ecdh.Curve.GenerateKey(curve, r).
+	curve, args := sel.X, gen.Args
+	if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodExpr && len(args) > 0 {
+		curve, args = args[0], args[1:]
+	}
+	if len(args) != 1 {
 		return false
 	}
-	return k.madeBy(sel.X, ecdhCurves, 0) != "" && k.moduleRandom(gen.Args[0], false)
+	return k.madeBy(curve, ecdhCurves, 0) != "" && k.moduleRandom(args[0], false)
 }
 
 // ecdhCurves are crypto/ecdh's curves in the module, all of which
@@ -1478,14 +1484,23 @@ climb:
 			return false
 		}
 		// A method value holds the key, and code it reaches can replace
-		// the key before calling it.
-		call, ok := p.Parent().Node().(*ast.CallExpr)
-		if !ok || call.Fun != x {
+		// the key before calling it. A call such as (key.ECDH)(peer)
+		// isn't one.
+		fun, q := ast.Node(x), p.Parent()
+		for {
+			paren, ok := q.Node().(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			fun, q = paren, q.Parent()
+		}
+		call, ok := q.Node().(*ast.CallExpr)
+		if !ok || call.Fun != fun {
 			return false
 		}
 		// Public returns the key's public half, which is followed.
 		if s.Obj().Name() == "Public" {
-			return k.keyUseKept(p.Parent(), root, depth+1)
+			return k.keyUseKept(q, root, depth+1)
 		}
 		return true
 	case *ast.CallExpr:

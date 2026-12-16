@@ -315,6 +315,17 @@ func agreement(peer *ecdh.PublicKey, curve ecdh.Curve, raw, seed []byte) {
 
 func keep(*ecdh.PrivateKey) {}
 
+// forms calls key generation as a method expression and the shared secret
+// through parentheses, neither of which lets the key escape.
+func forms(peer *ecdh.PublicKey, digest []byte) {
+	priv, _ := ecdh.Curve.GenerateKey(ecdh.P384(), rand.Reader) // want `\(crypto/ecdh.Curve\).GenerateKey \(approved\)` `crypto/ecdh.P384 \(unassessed\)`
+	priv.ECDH(peer)                                             // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(approved\)`
+	(priv.ECDH)(peer)                                           // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(approved\)`
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)                // want `crypto/rsa.GenerateKey \(approved\)`
+	(key.Sign)(nil, digest, crypto.SHA256)                      // want `\(\*crypto/rsa.PrivateKey\).Sign \(approved\)`
+	rsa.SignPKCS1v15(nil, key, crypto.SHA256, digest)           // want `crypto/rsa.SignPKCS1v15 \(approved\)`
+}
+
 // shared returns a key with a method value that computes a shared secret
 // with it. The caller can replace the key, such as with one from
 // NewPrivateKey, before calling the method value.
