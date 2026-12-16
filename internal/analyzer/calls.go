@@ -851,7 +851,7 @@ func (k *checker) hashKind(e ast.Expr, depth int) int {
 			if _, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok {
 				return hashReported
 			}
-			if k.hashKept(name) {
+			if k.hashNewApproved(name) {
 				return hashApproved
 			}
 			return hashRegistered
@@ -1147,11 +1147,11 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "crypto/rsa.SignPSS":
 		// PSS uses the caller's random source whatever cryptocustomrand is.
 		k.reader(&a, arg(0), true, false)
-		k.rsaKey(&a, arg(1))
-		k.pss(&a, arg(2), arg(4), pssSign)
+		key := k.rsaKey(&a, arg(1))
+		pass = k.pss(&a, arg(2), arg(4), pssSign) && key && k.pssRandom(arg(0))
 	case "crypto/rsa.VerifyPSS":
-		k.rsaKey(&a, arg(0))
-		k.pss(&a, arg(1), arg(4), pssVerify)
+		key := k.rsaKey(&a, arg(0))
+		pass = k.pss(&a, arg(1), arg(4), pssVerify) && key
 	case "crypto/rsa.EncryptOAEP":
 		k.hashValue(&a, arg(0))
 		k.reader(&a, arg(1), true, false)
@@ -1180,15 +1180,20 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "crypto/ecdsa.VerifyASN1", "crypto/ecdsa.Verify":
 		pass = k.approvedECDSAKey(arg(0)) && k.digest(arg(1), 0)
 	case "(*crypto/ecdsa.PrivateKey).Sign":
-		// A nil random source makes a deterministic signature, whose hash
-		// comes from (crypto.Hash).New: no basis for approval. Otherwise the
-		// options only check the digest's length. crypto/rand.Reader is a
-		// variable any code can set to nil, so it's surely not nil only
-		// where every program keeps it, as is a value of a concrete type.
+		// A nil random source makes a deterministic signature (RFC 6979),
+		// whose HMAC_DRBG uses the options' hash from (crypto.Hash).New.
+		// Otherwise the options only check the digest's length.
+		// crypto/rand.Reader is a variable any code can set to nil, so it's
+		// surely not nil only where every program keeps it, as is a value
+		// of a concrete type.
 		k.reader(&a, arg(0), false, true)
 		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
 		hedged := arg(0) != nil && (k.readerKind(arg(0), 0) == readerOther || k.readerKind(arg(0), 0) == readerDefault && k.cfg.ReaderKept[k.pass.Pkg.Path()])
-		pass = hedged && k.approvedECDSAKey(recv) && k.digest(arg(1), 0) && k.moduleRandom(arg(0), false)
+		deterministic := arg(0) != nil && k.pass.TypesInfo.Types[arg(0)].IsNil()
+		name := k.hashName(arg(2))
+		_, approvedHash := policy.ApprovedHash(name)
+		pass = k.approvedECDSAKey(recv) && k.digest(arg(1), 0) &&
+			(hedged && k.moduleRandom(arg(0), false) || deterministic && approvedHash && k.hashNewApproved(name))
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
@@ -1957,10 +1962,15 @@ const (
 )
 
 // pss checks an RSA-PSS hash and the salt length in opts, a *rsa.PSSOptions.
-func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) {
+// It reports whether they're what CAVP tested: a hash in rsaSignatureHashes,
+// which (crypto.Hash).New returns the module's implementation of
+// (hashNewApproved), and a salt as long as the hash. rsa.PSSSaltLengthAuto,
+// also nil options, isn't: with FIPS 140-3 mode off, signing uses the
+// longest salt that fits, and verification accepts any.
+func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) bool {
 	if opts == nil {
 		a.notKnown("rsa-unknown", valueArg)
-		return
+		return false
 	}
 	fields, ok := k.literal(opts, "crypto/rsa.PSSOptions", 0)
 	if !ok {
@@ -1968,18 +1978,19 @@ func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) {
 		if mode == pssVerify {
 			k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
 		}
-		return
+		return false
 	}
 	var size int
+	var used ast.Expr
 	switch h := fields["Hash"]; {
 	case mode == pssSigner && h == nil:
 		a.notAllowed("rsa-hash", "hash: crypto.Hash(0)")
 	case mode == pssSigner, mode == pssSign && h != nil && !k.isZero(h):
 		// In SignPSS, a non-constant opts.Hash may override the hash, and
 		// cryptoHash reports it as unknown.
-		size = k.cryptoHash(a, h, "opts.Hash", "rsa-hash", "rsa-unknown", true)
+		size, used = k.cryptoHash(a, h, "opts.Hash", "rsa-hash", "rsa-unknown", true), h
 	default:
-		size = k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
+		size, used = k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true), hash
 	}
 	salt := fields["SaltLength"]
 	n, ok := 0, true
@@ -2003,6 +2014,27 @@ func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) {
 	case size == 0 && n > policy.MinApprovedHashSize:
 		a.notKnown("rsa-unknown", "salt length: "+strconv.Itoa(n))
 	}
+	name := k.hashName(used)
+	return ok && size > 0 && (n == size || n == pssSaltLengthEqualsHash) && slices.Contains(rsaSignatureHashes, name) && k.hashNewApproved(name)
+}
+
+// pssSaltLengthEqualsHash is rsa.PSSSaltLengthEqualsHash.
+const pssSaltLengthEqualsHash = -1
+
+// pssRandom reports whether the random source of an RSA-PSS signature, from
+// which Go reads the salt whatever cryptocustomrand is, is the module's
+// DRBG: crypto/rand.Reader where it's kept. A nil source panics.
+func (k *checker) pssRandom(e ast.Expr) bool {
+	return e != nil && k.readerKind(e, 0) == readerDefault && k.moduleRandom(e, true)
+}
+
+// hashNewApproved reports whether (crypto.Hash).New on the crypto.Hash
+// constant name returns the module's implementation: it's SHA-2 or SHA-3,
+// no rule reports it, and every program that links the package keeps the
+// standard library's registration (Config.HashKept).
+func (k *checker) hashNewApproved(name string) bool {
+	_, reported := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages)
+	return !reported && k.hashKept(name)
 }
 
 // oaep checks the hashes in opts, a *rsa.OAEPOptions. A zero MGFHash
@@ -2030,7 +2062,8 @@ func (k *checker) oaep(a *argFindings, opts ast.Expr) {
 // rsaSignerOpts checks the crypto.SignerOpts of (*rsa.PrivateKey).Sign: a
 // crypto.Hash for PKCS #1 v1.5, which ignores the random source, or a
 // *rsa.PSSOptions for PSS, which uses it. It reports whether the options
-// are PKCS #1 v1.5 with a hash in rsaSignatureHashes.
+// are PKCS #1 v1.5 with a hash in rsaSignatureHashes, or PSS that pss and
+// pssRandom accept.
 func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 	if opts == nil {
 		a.notKnown("rsa-unknown", valueArg)
@@ -2042,7 +2075,7 @@ func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 		return slices.Contains(rsaSignatureHashes, k.hashName(opts))
 	case isNamed(t, "crypto/rsa.PSSOptions"):
 		k.reader(a, random, true, false)
-		k.pss(a, nil, opts, pssSigner)
+		return k.pss(a, nil, opts, pssSigner) && k.pssRandom(random)
 	default:
 		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
 	}

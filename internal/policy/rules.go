@@ -696,11 +696,9 @@ var (
 	// SHAKE and cSHAKE where the output length is known: the one-shot sums,
 	// and Read. A constructor, like aes.NewCipher, sets up the service
 	// without choosing the length, and neither do Write and Reset.
-	shakeFuncs = []string{"SumSHAKE128", "SumSHAKE256", "(*SHAKE).Read"}
-	hkdfFuncs  = []string{"Key", "Extract", "Expand"}
-	// PKCS #1 v1.5 signatures. PSS, which hashes with (crypto.Hash).New,
-	// isn't approved yet.
-	rsaSigFuncs   = []string{"SignPKCS1v15", "VerifyPKCS1v15", "(*PrivateKey).Sign"}
+	shakeFuncs    = []string{"SumSHAKE128", "SumSHAKE256", "(*SHAKE).Read"}
+	hkdfFuncs     = []string{"Key", "Extract", "Expand"}
+	rsaSigFuncs   = []string{"SignPKCS1v15", "VerifyPKCS1v15", "SignPSS", "VerifyPSS", "(*PrivateKey).Sign"}
 	ecdsaSigFuncs = []string{"SignASN1", "Sign", "VerifyASN1", "Verify", "(*PrivateKey).Sign"}
 	// Sign and Verify are pure Ed25519. PrivateKey.Sign and
 	// VerifyWithOptions are approved only with options for pure Ed25519 or
@@ -763,8 +761,8 @@ const (
 	v126XOF = ": the Extendable Output Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10XOF  = ": the Extendable Output Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
-	rsaSig     = "RSA signature generation and verification (FIPS 186-5) with PKCS #1 v1.5 padding, SHA2-224, SHA2-256, SHA2-384, or SHA2-512, and a key from RSA key generation with a 2,048-, 3,072-, or 4,096-bit modulus and two primes, the combinations CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registration for the module lists all four"
-	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, and, for signing, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
+	rsaSig     = "RSA signature generation and verification (FIPS 186-5) with PKCS #1 v1.5 or PSS padding, SHA2-224, SHA2-256, SHA2-384, or SHA2-512, and a key from RSA key generation with a 2,048-, 3,072-, or 4,096-bit modulus and two primes, the combinations CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registration for the module lists all four. PSS also needs a salt as long as the hash, the only length CAVP tested, a hash from (crypto.Hash).New that every program keeps the standard library's registration for, and, for signing, a salt from the module's DRBG: crypto/rand.Reader in programs where nothing can replace that variable, which Go reads whatever cryptocustomrand is"
+	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, and, for signing, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable. A deterministic signature (PrivateKey.Sign with a nil source) needs instead a SHA-2 or SHA-3 hash in its options, from (crypto.Hash).New that every program keeps the standard library's registration for"
 	ed25519Sig = "EdDSA signature generation and verification (FIPS 186-5) on Ed25519, pure or prehashed (Ed25519ph). Ed25519ctx isn't approved (Table 8)"
 	v126Sig    = ": the Digital Signature service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10Sig     = ": the Digital Signature service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
