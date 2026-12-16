@@ -119,6 +119,7 @@ var cases = []struct {
 	{"ecdhGenerate", ecdhGenerate},
 	{"ecdhGenerateCustomReader", ecdhGenerateCustomReader},
 	{"ecdhSharedSecret", ecdhSharedSecret},
+	{"shake", shake},
 	{"sha512Sum", sha512Sum},
 	{"sha3Digest", sha3Digest},
 	{"hmacSHA3", hmacSHA3},
@@ -802,6 +803,15 @@ func ecdhSharedSecret() error {
 		return err
 	}
 	_, err = k.ECDH(peer.PublicKey())
+	return err
+}
+
+func shake() error {
+	sha3.SumSHAKE128([]byte("message"), 32)
+	h := sha3.NewCSHAKE256([]byte("fn"), []byte("custom"))
+	h.Write([]byte("message"))
+	out := make([]byte, 64)
+	_, err := h.Read(out)
 	return err
 }
 

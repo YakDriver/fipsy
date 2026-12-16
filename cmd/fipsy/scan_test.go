@@ -838,7 +838,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 
 	dir := writeTree(t, map[string]string{
 		"go.mod":  "module u\n\ngo 1.27.5\n",
-		"main.go": "package main\n\nimport (\n\t\"crypto/sha256\"\n\t\"crypto/sha3\"\n)\n\nfunc main() {\n\tsha3.SumSHAKE128(nil, 32)\n\t//fipsy:waive non-security a cache key\n\tsha3.SumSHAKE128(nil, 32)\n\tsha256.Sum256(nil)\n}\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/sha256\"\n\t\"crypto/sha3\"\n)\n\nfunc main() {\n\tsha3.SumSHAKE128(nil, 1)\n\t//fipsy:waive non-security a cache key\n\tsha3.SumSHAKE128(nil, 1)\n\tsha256.Sum256(nil)\n}\n",
 	})
 	tests := []struct {
 		name     string
@@ -1654,7 +1654,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  100 source rules: des, dsa, md5, ",
+		", module-required\n  102 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())

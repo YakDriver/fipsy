@@ -1,5 +1,6 @@
 // Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
-// HKDF, PBKDF2, ML-KEM, AES modes, key generation, signatures, and ECDH.
+// SHAKE and cSHAKE, HKDF, PBKDF2, ML-KEM, AES modes, key generation,
+// signatures, and ECDH.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
@@ -38,8 +39,8 @@ func digests(b []byte) {
 	h.Sum(nil)           // want `\(\*crypto/sha3.SHA3\).Sum \(approved\): SHA-3 `
 	// Marshaling a hash's state isn't the Message Digest service.
 	h.MarshalBinary() // want `\(\*crypto/sha3.SHA3\).MarshalBinary \(unassessed\)`
-	// SHAKE is the Extendable Output service, not in the table yet.
-	sha3.SumSHAKE256(b, 64) // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
+	// SHAKE is the Extendable Output service.
+	sha3.SumSHAKE256(b, 64) // want `crypto/sha3.SumSHAKE256 \(approved\): SHAKE128, SHAKE256, cSHAKE128, and cSHAKE256`
 	// A digest function has no deciding argument, so its value is approved.
 	newHash := sha512.New // want `crypto/sha512.New \(approved\): SHA-2 `
 	_ = newHash
@@ -334,3 +335,40 @@ func shared(peer *ecdh.PublicKey) (*ecdh.PrivateKey, func(*ecdh.PublicKey) ([]by
 	key.ECDH(peer)                                 // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
 	return key, key.ECDH                           // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
 }
+
+// xofs uses SHAKE and cSHAKE. A constructor, Write, and Reset don't choose
+// the output length, so only the sums and Read can be approved.
+func xofs(b []byte, n int, other *sha3.SHAKE) {
+	sha3.SumSHAKE128(b, 2)    // want `crypto/sha3.SumSHAKE128 \(approved\)`
+	sha3.SumSHAKE256(b, 8192) // want `crypto/sha3.SumSHAKE256 \(approved\)`
+	// Lengths CAVP didn't test, or one fipsy can't resolve.
+	sha3.SumSHAKE128(b, 1)    // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+	sha3.SumSHAKE256(b, 8193) // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
+	sha3.SumSHAKE256(b, n)    // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
+
+	h := sha3.NewCSHAKE256([]byte("fn"), []byte("custom")) // want `crypto/sha3.NewCSHAKE256 \(unassessed\)`
+	h.Write(b)                                             // want `\(\*crypto/sha3.SHAKE\).Write \(unassessed\)`
+	out := make([]byte, 64)
+	h.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(approved\)`
+	// The total of several Reads, a Read in a loop, a state that's copied,
+	// a SHAKE that escapes, or one fipsy can't trace.
+	twice := sha3.NewSHAKE128()  // want `crypto/sha3.NewSHAKE128 \(unassessed\)`
+	twice.Read(out)              // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	twice.Read(out)              // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	looped := sha3.NewSHAKE128() // want `crypto/sha3.NewSHAKE128 \(unassessed\)`
+	for range 2 {
+		looped.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	}
+	copied := sha3.NewSHAKE256()  // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	copied.Read(out)              // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	copied.MarshalBinary()        // want `\(\*crypto/sha3.SHAKE\).MarshalBinary \(unassessed\)`
+	escaped := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	escaped.Read(out)             // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	readMore(escaped)
+	other.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	// A length CAVP didn't test.
+	short := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	short.Read(make([]byte, 1)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+}
+
+func readMore(s *sha3.SHAKE) { s.Read(make([]byte, 64)) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`

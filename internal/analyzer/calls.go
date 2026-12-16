@@ -258,6 +258,18 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
 		if isCall && k.mldsaOpts(arg(1)) {
 			return argsPassed
 		}
+	case "crypto/sha3.SumSHAKE128", "crypto/sha3.SumSHAKE256":
+		if n, ok := k.intValue(arg(1), 0); isCall && ok && xofLength(n) {
+			return argsPassed
+		}
+	case "golang.org/x/crypto/sha3.ShakeSum128", "golang.org/x/crypto/sha3.ShakeSum256":
+		if n, ok := k.byteLen(arg(0), 0); isCall && ok && xofLength(n) {
+			return argsPassed
+		}
+	case "(*crypto/sha3.SHAKE).Read":
+		if isCall && k.xofRead(callCursor, recv, arg(0)) {
+			return argsPassed
+		}
 	case "crypto/hpke.NewAEAD", "crypto/hpke.NewKEM":
 		k.hpkeID(callCursor, call, pos, fn)
 	default:
@@ -1107,6 +1119,87 @@ func (k *checker) mldsaOpts(opts ast.Expr) bool {
 		return k.isZero(opts) || k.hashName(opts) == "MLDSAMu"
 	}
 	return false
+}
+
+// xofLength reports whether n bytes is an output length CAVP tested for
+// SHAKE and cSHAKE: 16 to 65,536 bits in steps of 8 (Security Policy 5581
+// and 5247 Table 6).
+func xofLength(n int) bool {
+	return 2 <= n && n <= 8192
+}
+
+// xofConstructors make a SHAKE or cSHAKE, whose output Read returns.
+var xofConstructors = []string{"crypto/sha3.NewSHAKE128", "crypto/sha3.NewSHAKE256", "crypto/sha3.NewCSHAKE128", "crypto/sha3.NewCSHAKE256"}
+
+// xofMethods are the methods of a SHAKE that leave Read's output the whole
+// output. MarshalBinary and UnmarshalBinary can copy or restore a state that
+// has already been read.
+var xofMethods = []string{"Write", "Read", "Reset", "BlockSize"}
+
+// xofRead reports whether the call of (*sha3.SHAKE).Read at c returns all
+// of its SHAKE's output, and that output is a length xofLength accepts. The
+// SHAKE comes from one of xofConstructors, directly or through a local
+// variable whose only uses are this Read and xofMethods, outside a loop or
+// code that can run later. Several Reads would make the output their total.
+func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
+	if n, ok := k.byteLen(p, 0); !ok || !xofLength(n) {
+		return false
+	}
+	switch x := ast.Unparen(recv).(type) {
+	case *ast.CallExpr:
+		return k.xofMade(x)
+	case *ast.Ident:
+		v := localVar(k.pass, x)
+		if v == nil || k.locals.escapes[v] || !k.xofMade(k.locals.value(v)) {
+			return false
+		}
+		reads := 0
+		for _, m := range k.locals.methods[v] {
+			if !slices.Contains(xofMethods, m) {
+				return false
+			}
+			if m == "Read" {
+				reads++
+			}
+		}
+		if reads != 1 {
+			return false
+		}
+		for f := range c.Enclosing((*ast.ForStmt)(nil), (*ast.RangeStmt)(nil), (*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
+			if f.Node().Pos() > v.Pos() {
+				return false
+			}
+		}
+		return !hasGoto(c, v)
+	}
+	return false
+}
+
+// xofMade reports whether e is a call of one of xofConstructors.
+func (k *checker) xofMade(e ast.Expr) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
+	return ok && slices.Contains(xofConstructors, fn.FullName())
+}
+
+// hasGoto reports whether the function that declares v, enclosing c, has a
+// goto, which can run a statement more than once without a loop.
+func hasGoto(c inspector.Cursor, v *types.Var) bool {
+	for f := range c.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
+		if f.Node().Pos() > v.Pos() {
+			continue
+		}
+		for b := range f.Preorder((*ast.BranchStmt)(nil)) {
+			if b.Node().(*ast.BranchStmt).Tok == token.GOTO {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // madeBy returns the full name of the function among fns, all without
