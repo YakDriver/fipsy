@@ -1067,6 +1067,11 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 			return argsNotPassed // A curve outside the module, such as X25519.
 		}
 		k.reader(&a, arg(0), false, false)
+		pass = k.madeBy(recv, ecdhCurves, 0) != "" && k.moduleRandom(arg(0), false)
+	case "(*crypto/ecdh.PrivateKey).ECDH":
+		// keyKept rejects a key with a method value, such as key.ECDH,
+		// whose holder can replace the key before calling it.
+		pass = k.approvedECDHKey(recv)
 	default:
 		return argsUnchecked
 	}
@@ -1321,14 +1326,55 @@ func (k *checker) approvedECDSAKey(e ast.Expr) bool {
 	return ok && fn.FullName() == "crypto/ecdsa.GenerateKey" && k.madeBy(gen.Args[0], approvedCurves, 0) != ""
 }
 
+// approvedECDHKey reports whether e is an ECDH private key from
+// (ecdh.Curve).GenerateKey on a curve in ecdhCurves, from the module's DRBG.
+// Table 8 doesn't allow a shared secret from a key that a non-approved DRBG
+// made, so a key from NewPrivateKey, whose origin fipsy can't see, isn't
+// approved.
+func (k *checker) approvedECDHKey(e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	gen, _ := k.keyOrigin(e, 0)
+	if gen == nil {
+		return false
+	}
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, gen).(*types.Func)
+	if !ok || fn.FullName() != "(crypto/ecdh.Curve).GenerateKey" {
+		return false
+	}
+	sel, ok := ast.Unparen(gen.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	// curve.GenerateKey(r), or the method expression
+	// ecdh.Curve.GenerateKey(curve, r).
+	curve, args := sel.X, gen.Args
+	if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodExpr && len(args) > 0 {
+		curve, args = args[0], args[1:]
+	}
+	if len(args) != 1 {
+		return false
+	}
+	return k.madeBy(curve, ecdhCurves, 0) != "" && k.moduleRandom(args[0], false)
+}
+
+// ecdhCurves are crypto/ecdh's curves in the module, all of which
+// KAS-ECC-SSC covers (Security Policy 5581 and 5247 Table 6). crypto/ecdh
+// has no P-224.
+var ecdhCurves = []string{"crypto/ecdh.P256", "crypto/ecdh.P384", "crypto/ecdh.P521"}
+
 // keyGenerators are the key generations keyOrigin follows a key to.
-var keyGenerators = []string{"crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey", "crypto/ecdsa.GenerateKey"}
+var keyGenerators = []string{
+	"crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey", "crypto/ecdsa.GenerateKey",
+	"(crypto/ecdh.Curve).GenerateKey",
+}
 
 // publicMethods return a private key's public half, which keyOrigin
 // follows.
 var publicMethods = []string{"(*crypto/rsa.PrivateKey).Public", "(*crypto/ecdsa.PrivateKey).Public"}
 
-// keyOrigin follows an RSA or ECDSA key through local variables, &, *,
+// keyOrigin follows an RSA, ECDSA, or ECDH key through local variables, &, *,
 // type assertions, the PublicKey field, and the private key's Public
 // method. gen is the call of a function in keyGenerators that made the key.
 // Otherwise origin is the full name of the function that returned the key,
@@ -1385,8 +1431,8 @@ func (k *checker) keyOrigin(e ast.Expr, depth int) (gen *ast.CallExpr, origin st
 	return nil, ""
 }
 
-// keyKept reports whether every use of v, a local variable holding an RSA
-// or ECDSA key, leaves the key as it was made. A kept use passes the key,
+// keyKept reports whether every use of v, a local variable holding an RSA,
+// ECDSA, or ECDH key, leaves the key as it was made. A kept use passes the key,
 // &v.PublicKey, v.PublicKey, or v.Public() to one of keyReaders or a method
 // of the key, returns it from the function that declares root, the
 // variable the key was first followed to, or copies it to a local variable
@@ -1437,13 +1483,24 @@ climb:
 		if !ok || x.X != n || s.Kind() != types.MethodVal || !keyMethod(s.Obj().Pkg()) {
 			return false
 		}
-		if s.Obj().Name() == "Public" {
-			// Public returns the key's public half. Called, its result is
-			// followed. As a method value, it can't be.
-			if call, ok := p.Parent().Node().(*ast.CallExpr); ok && call.Fun == x {
-				return k.keyUseKept(p.Parent(), root, depth+1)
+		// A method value holds the key, and code it reaches can replace
+		// the key before calling it. A call such as (key.ECDH)(peer)
+		// isn't one.
+		fun, q := ast.Node(x), p.Parent()
+		for {
+			paren, ok := q.Node().(*ast.ParenExpr)
+			if !ok {
+				break
 			}
+			fun, q = paren, q.Parent()
+		}
+		call, ok := q.Node().(*ast.CallExpr)
+		if !ok || call.Fun != fun {
 			return false
+		}
+		// Public returns the key's public half, which is followed.
+		if s.Obj().Name() == "Public" {
+			return k.keyUseKept(q, root, depth+1)
 		}
 		return true
 	case *ast.CallExpr:
@@ -1512,10 +1569,10 @@ func (k *checker) keyCopyKept(lhs ast.Expr, root *types.Var, depth int) bool {
 
 // keyMethod reports whether a method of package pkg, called on a key,
 // leaves it as it was: pkg declares the key's types, or the elliptic.Curve
-// an ECDSA key embeds. None of their methods return the key itself but
+// an ECDSA key embeds. An ECDH key's fields are unexported. None of their methods return the key itself but
 // Public, which keyUseKept follows.
 func keyMethod(pkg *types.Package) bool {
-	return pkg != nil && slices.Contains([]string{"crypto/rsa", "crypto/ecdsa", "crypto/elliptic"}, pkg.Path())
+	return pkg != nil && slices.Contains([]string{"crypto/rsa", "crypto/ecdsa", "crypto/elliptic", "crypto/ecdh"}, pkg.Path())
 }
 
 // keyReaders are the functions, besides digestReaders, that only read a

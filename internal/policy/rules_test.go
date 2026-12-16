@@ -130,7 +130,12 @@ func declared(pkg *types.Package, fn string) bool {
 	if !ok {
 		return false
 	}
-	obj, _, _ := types.LookupFieldOrMethod(types.NewPointer(tn.Type()), true, pkg, method)
+	// An interface's methods aren't in its pointer's method set.
+	t := tn.Type()
+	if !types.IsInterface(t) {
+		t = types.NewPointer(t)
+	}
+	obj, _, _ := types.LookupFieldOrMethod(t, true, pkg, method)
 	f, ok := obj.(*types.Func)
 	return ok && f.Exported()
 }

@@ -669,6 +669,8 @@ var approvedRules = []Rule{
 	approved("ecdsa-sig-5247", v10, "crypto/ecdsa", ecdsaSig+v10Sig, ecdsaSigFuncs...),
 	approved("ed25519-sig-5247", v10, "crypto/ed25519", ed25519Sig+v10Sig+keyOrigin, ed25519SigFuncs...),
 	approved("x-ed25519-sig-5247", v10, "golang.org/x/crypto/ed25519", ed25519Sig+v10Sig+keyOrigin+forwards, "Sign", "Verify"),
+	approved("ecdh-5581", v126, "crypto/ecdh", ecdh+v126ECDH, ecdhFuncs...),
+	approved("ecdh-5247", v10, "crypto/ecdh", ecdh+v10ECDH, ecdhFuncs...),
 	approved("mlkem-5581", v126, "crypto/mlkem", mlkemv126, mlkemFuncs...),
 	approved("mlkem-5247", v10, "crypto/mlkem", mlkemv10, mlkemFuncs...),
 }
@@ -693,6 +695,9 @@ var (
 	// Ed25519ph, not Ed25519ctx (Security Policy Table 8).
 	ed25519SigFuncs = []string{"Sign", "Verify", "VerifyWithOptions", "PrivateKey.Sign"}
 	mldsaSigFuncs   = []string{"(*PrivateKey).Sign", "(*PrivateKey).SignDeterministic", "Verify"}
+	// Key generation and the shared secret. GenerateKey is a method of the
+	// ecdh.Curve interface, approved only on a curve fipsy traces.
+	ecdhFuncs = []string{"Curve.GenerateKey", "(*PrivateKey).ECDH"}
 	// Modes over a block from crypto/aes.NewCipher, and NewGCM only when
 	// the AEAD only decrypts. The block's own Encrypt and Decrypt are ECB,
 	// and aes.NewCipher makes a key schedule, not the service.
@@ -742,6 +747,11 @@ const (
 	v10Sig     = ": the Digital Signature service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	keyOrigin  = " fipsy doesn't check where the key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	mldsaSig   = "ML-DSA signature generation, hedged or deterministic, and verification (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87, of a message with a context or of an external μ: the ML-DSA Hedged Sign, Deterministic Sign, and Signature Verification services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Signing uses the module's DRBG whatever io.Reader it's given." + keyOrigin
+
+	ecdh       = "ECDH key generation and shared secret computation (KAS-ECC-SSC, SP 800-56A Rev. 3) on P-256, P-384, or P-521, with the curve traced to crypto/ecdh.P256, P384, or P521 and the private key from GenerateKey on it, in a program with cryptocustomrand off, where Go ignores the caller's random source and uses the module's DRBG"
+	v126ECDH   = ": the Key Generation and Key Agreement services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.10)." + ecdhLimits
+	v10ECDH    = ": the Key Generation and Key Agreement services of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 12, and §2.10)." + ecdhLimits
+	ecdhLimits = " Table 8 doesn't allow a shared secret from a key a non-approved DRBG made, so a key loaded with NewPrivateKey is unassessed. §2.10 leaves deriving keys from the shared secret to the application."
 
 	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
 	aesv10  = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."

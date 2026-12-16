@@ -175,13 +175,22 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 			}
 			// A use no rule covers is unassessed, including one whose rule
 			// doesn't cover the target's module, unless it's an approved
-			// service whose argument checks, if any, passed.
-			if len(uses) == before && !isInterfaceMethod(fn) && policy.Inventoried(fn.Pkg().Path()) {
+			// service whose argument checks, if any, passed. A call through
+			// an interface is a use only as an approved service whose checks
+			// traced the value that chose the algorithm, such as
+			// (ecdh.Curve).GenerateKey on a curve from ecdh.P256.
+			if len(uses) == before && policy.Inventoried(fn.Pkg().Path()) {
 				r, ok := policy.ApprovedRule(fn.Pkg().Path(), symbolName(fn), cfg.Module)
-				if !ok || args == argsNotPassed {
-					r = policy.UnassessedRule()
+				switch {
+				case isInterfaceMethod(fn):
+					if ok && args == argsPassed {
+						add(n.Pos(), fn, "", "", r)
+					}
+				case !ok || args == argsNotPassed:
+					add(n.Pos(), fn, "", "", policy.UnassessedRule())
+				default:
+					add(n.Pos(), fn, "", "", r)
 				}
-				add(n.Pos(), fn, "", "", r)
 			}
 		}
 	}
