@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
@@ -270,6 +271,8 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 	default:
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
+	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive or assembly, and it doesn't link plugin. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
+	s.Out = append(s.Out, scopeItem{Item: "Other ways to replace crypto/rand.Reader", Reason: "C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan."})
 	s.Out = append(s.Out, buildLimits...)
 	return s
 }
@@ -476,6 +479,8 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 			if !cfg.CustomRand[path] {
 				delete(cfg.CustomRand, path)
 			}
+			// So can it replace crypto/rand.Reader.
+			delete(cfg.ReaderKept, path)
 		}
 	}
 	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g, api)
@@ -954,6 +959,7 @@ type listedPackage struct {
 	Standard       bool
 	GoFiles        []string
 	CgoFiles       []string
+	SFiles         []string
 	Imports        []string
 	DefaultGODEBUG string
 	Module         *listedModule
@@ -977,7 +983,7 @@ type listError struct {
 // test packages too when test is set. A package that fails to load is an
 // error.
 func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,SFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}
@@ -1054,10 +1060,15 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 			deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
 		}
 	}
+	kept, err := readerKept(pkgs)
+	if err != nil {
+		return nil, nil, nil, cfg, err
+	}
 	// The patterns can name standard library packages, such as crypto/cipher.
 	cfg = analyzer.Config{
 		Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs), TestRandom: testRandom(pkgs),
-		Standard: func(pkg string) bool { return std[pkg] },
+		ReaderKept: kept,
+		Standard:   func(pkg string) bool { return std[pkg] },
 	}
 	return mains, libs, pkgs, cfg, nil
 }
@@ -1067,6 +1078,154 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 // path is internal.
 func importable(p listedPackage) bool {
 	return !p.Standard && !slices.Contains(strings.Split(p.ImportPath, "/"), "internal")
+}
+
+// readerKept maps each package that a program in pkgs links to whether
+// every such program keeps crypto/rand.Reader, the module's DRBG, as the
+// standard library sets it: no package in the program outside the standard
+// library replaces it (replacesReader), and the program doesn't link
+// plugin, which loads code fipsy doesn't see. A program is a main package,
+// including a test binary in a -test listing. A package that no program
+// links isn't in the map. Keys are package paths without a test variant's
+// suffix.
+func readerKept(pkgs []listedPackage) (map[string]bool, error) {
+	byID := map[string]listedPackage{}
+	replaced := map[string]bool{}
+	for _, p := range pkgs {
+		byID[p.ImportPath] = p
+		path, _, _ := strings.Cut(p.ImportPath, " ")
+		if path == "plugin" {
+			replaced[p.ImportPath] = true
+		}
+		if p.Standard {
+			continue
+		}
+		r, err := replacesReader(p)
+		if err != nil {
+			return nil, err
+		}
+		replaced[p.ImportPath] = r
+	}
+	m := map[string]bool{}
+	for _, p := range pkgs {
+		if p.Name != "main" {
+			continue
+		}
+		var ids []string
+		seen := map[string]bool{}
+		for queue := []string{p.ImportPath}; len(queue) > 0; {
+			id := queue[0]
+			queue = queue[1:]
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+			queue = append(queue, byID[id].Imports...)
+		}
+		keeps := !slices.ContainsFunc(ids, func(id string) bool { return replaced[id] })
+		for _, id := range ids {
+			path, _, _ := strings.Cut(id, " ")
+			if k, ok := m[path]; ok && !k {
+				continue
+			}
+			m[path] = keeps
+		}
+	}
+	return m, nil
+}
+
+// replacesReader reports whether package p's source can replace
+// crypto/rand.Reader: an assignment to it, its address, a //go:linkname
+// directive that names it, or an assembly reference to it. A file that
+// doesn't contain the import path crypto/rand can't, so it isn't parsed.
+// A local variable or field named like the import is taken for it.
+func replacesReader(p listedPackage) (bool, error) {
+	file := func(name string) string {
+		if filepath.IsAbs(name) {
+			return name
+		}
+		return filepath.Join(p.Dir, name)
+	}
+	for _, name := range p.SFiles {
+		src, err := os.ReadFile(file(name))
+		if err != nil {
+			return false, fmt.Errorf("reading %s: %w", file(name), err)
+		}
+		// The assembler spells the import path's slash as U+2215 and its
+		// dot as U+00B7.
+		if bytes.Contains(src, []byte("crypto∕rand·Reader")) {
+			return true, nil
+		}
+	}
+	fset := token.NewFileSet()
+	for _, name := range slices.Concat(p.GoFiles, p.CgoFiles) {
+		src, err := os.ReadFile(file(name))
+		if err != nil {
+			return false, fmt.Errorf("reading %s: %w", file(name), err)
+		}
+		if !bytes.Contains(src, []byte("crypto/rand")) {
+			continue
+		}
+		f, err := parser.ParseFile(fset, file(name), src, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return false, fmt.Errorf("parsing %s: %w", file(name), err)
+		}
+		if fileReplacesReader(f) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// fileReplacesReader reports whether f can replace crypto/rand.Reader, as
+// for replacesReader.
+func fileReplacesReader(f *ast.File) bool {
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			if rest, ok := strings.CutPrefix(c.Text, "//go:linkname "); ok && slices.Contains(strings.Fields(rest), "crypto/rand.Reader") {
+				return true
+			}
+		}
+	}
+	var names []string
+	dot := false
+	for _, imp := range f.Imports {
+		if imp.Path.Value != `"crypto/rand"` {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			names = append(names, "rand")
+		case imp.Name.Name == ".":
+			dot = true
+		case imp.Name.Name != "_":
+			names = append(names, imp.Name.Name)
+		}
+	}
+	isReader := func(e ast.Expr) bool {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.SelectorExpr:
+			id, ok := x.X.(*ast.Ident)
+			return ok && x.Sel.Name == "Reader" && slices.Contains(names, id.Name)
+		case *ast.Ident:
+			return dot && x.Name == "Reader"
+		}
+		return false
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			found = found || slices.ContainsFunc(x.Lhs, isReader)
+		case *ast.UnaryExpr:
+			found = found || x.Op == token.AND && isReader(x.X)
+		case *ast.RangeStmt:
+			found = found || x.Key != nil && isReader(x.Key) || x.Value != nil && isReader(x.Value)
+		}
+		return !found
+	})
+	return found
 }
 
 // testRandom returns the packages that a test binary in pkgs links when
