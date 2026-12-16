@@ -28,6 +28,8 @@ import (
 	"hash/fnv"
 
 	"golang.org/x/crypto/ssh"
+
+	. "xoflen"
 )
 
 func digests(b []byte) {
@@ -431,6 +433,40 @@ func xofNestedGoto() {
 		}
 	}
 	retry()
+}
+
+// setLength assigns another package's variable, which a dot import names
+// without a selector. Nothing calls it.
+func setLength() { OutputLen = 64 }
+
+// xofDotImport sums with that variable, still 1.
+func xofDotImport(b []byte) {
+	sha3.SumSHAKE128(b, OutputLen) // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+}
+
+// xofSwitch reads a caller's SHAKE in a type switch, then assigns a new one
+// to the case variable.
+func xofSwitch(x any) {
+	switch h := x.(type) {
+	case *sha3.SHAKE:
+		h.Read(make([]byte, 64)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+		h = sha3.NewSHAKE256()   // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	}
+}
+
+// xofConcurrent resets the SHAKE in a goroutine that can run during the
+// Read.
+func xofConcurrent() {
+	h := sha3.NewSHAKE256()    // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	go h.Reset()               // want `\(\*crypto/sha3.SHAKE\).Reset \(unassessed\)`
+	h.Read(make([]byte, 8192)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+}
+
+// macGeneric makes a key through a type parameter whose types are all
+// slices, so its length is known.
+func macGeneric[S ~[]byte]() {
+	hmac.New(sha256.New, make(S, 10)) // want `crypto/hmac.New with key: 10 bytes \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	hmac.New(sha256.New, make(S, 32)) // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
 }
 
 func readMore(s *sha3.SHAKE) { s.Read(make([]byte, 64)) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`

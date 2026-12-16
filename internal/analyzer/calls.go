@@ -59,6 +59,13 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 			}
 		}
 	}
+	// A type switch's case variables have no identifier that defines them:
+	// each takes the switched value.
+	for c := range in.Root().Preorder((*ast.CaseClause)(nil)) {
+		if v, ok := pass.TypesInfo.Implicits[c.Node()].(*types.Var); ok {
+			l.assigns[v] = append(l.assigns[v], nil)
+		}
+	}
 	for c := range in.Root().Preorder((*ast.Ident)(nil)) {
 		id := c.Node().(*ast.Ident)
 		v := localVar(pass, id)
@@ -166,7 +173,8 @@ func (l *locals) value(v *types.Var) ast.Expr {
 // localVar returns the local variable id names, or nil.
 func localVar(pass *analysis.Pass, id *ast.Ident) *types.Var {
 	v, ok := pass.TypesInfo.ObjectOf(id).(*types.Var)
-	if !ok || v.IsField() || v.Parent() == nil || v.Parent() == pass.Pkg.Scope() || v.Parent() == types.Universe {
+	// A dot import names another package's variable without a selector.
+	if !ok || v.IsField() || v.Pkg() != pass.Pkg || v.Parent() == nil || v.Parent() == pass.Pkg.Scope() || v.Parent() == types.Universe {
 		return nil
 	}
 	return v
@@ -834,9 +842,7 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 		return 0, true
 	}
 	// A map's or channel's len isn't the size make was given.
-	switch tv.Type.Underlying().(type) {
-	case *types.Slice, *types.Array:
-	default:
+	if !sliceLike(tv.Type) {
 		return 0, false
 	}
 	if a, ok := tv.Type.Underlying().(*types.Array); ok {
@@ -892,6 +898,49 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 // constant string has its length in bytes as []byte and in runes as
 // []rune. A slice converted to a slice of the same element type keeps its
 // length. Other conversions are unknown.
+// sliceLike reports whether t is a slice or array, or a type parameter
+// whose every type is one.
+func sliceLike(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Slice, *types.Array:
+		return true
+	case *types.Interface:
+		tp, ok := types.Unalias(t).(*types.TypeParam)
+		return ok && termsSliceLike(tp.Constraint())
+	}
+	return false
+}
+
+// termsSliceLike reports whether the constraint c restricts its types to
+// slices and arrays: its embedded types and union terms, of which it has at
+// least one, are all slice-like.
+func termsSliceLike(c types.Type) bool {
+	iface, ok := c.Underlying().(*types.Interface)
+	if !ok || iface.NumEmbeddeds() == 0 {
+		return false
+	}
+	for e := range iface.EmbeddedTypes() {
+		if u, ok := e.(*types.Union); ok {
+			for t := range u.Terms() {
+				if !sliceLike(t.Type()) {
+					return false
+				}
+			}
+			continue
+		}
+		if _, ok := e.Underlying().(*types.Interface); ok {
+			if !termsSliceLike(e) {
+				return false
+			}
+			continue
+		}
+		if !sliceLike(e) {
+			return false
+		}
+	}
+	return true
+}
+
 func (k *checker) conversionLen(t types.Type, x ast.Expr, depth int) (int, bool) {
 	to, ok := t.Underlying().(*types.Slice)
 	if !ok {
@@ -1181,6 +1230,15 @@ func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
 		}
 		if reads != 1 {
 			return false
+		}
+		// A use in a function literal or a go statement, such as go
+		// h.Reset(), can run during the Read or repeat it.
+		for _, u := range k.locals.uses[v] {
+			for f := range u.Enclosing((*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
+				if f.Node().Pos() > v.Pos() {
+					return false
+				}
+			}
 		}
 		for f := range c.Enclosing((*ast.ForStmt)(nil), (*ast.RangeStmt)(nil), (*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
 			var body *ast.BlockStmt
