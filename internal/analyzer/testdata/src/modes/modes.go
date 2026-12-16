@@ -23,6 +23,17 @@ func approved(key, iv, nonce, dst, src []byte) {
 	_ = d.NonceSize()
 	// An unused AEAD.
 	_, _ = cipher.NewGCM(b)
+	cipher.NewGCM(b)
+	// Parentheses don't change the AEAD, and the blank identifier doesn't
+	// use it.
+	p, _ := (cipher.NewGCM(b))
+	p.Open(dst, nonce, src, nil)
+	q, _ := cipher.NewGCM(b)
+	_ = q
+	(q).Open(dst, nonce, src, nil)
+	r, _ := cipher.NewGCM(b)
+	var _ cipher.AEAD = r
+	_ = (r)
 }
 
 func notAllowed(key, nonce, dst, src []byte) {
