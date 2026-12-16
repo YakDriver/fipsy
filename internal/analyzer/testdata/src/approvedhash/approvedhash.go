@@ -88,7 +88,15 @@ func deterministic(msg []byte, h crypto.Hash) {
 	k.Sign(nil, sum[:], crypto.SHA256)  // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\): ECDSA signature generation and verification`
 	k.Sign(nil, d3[:], crypto.SHA3_256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\)`
 	d384 := sha512.Sum384(msg)          // want `crypto/sha512.Sum384 \(approved\)`
-	k.Sign(nil, d384[:], crypto.SHA384) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	h512 := crypto.SHA512.New()         // want `\(crypto.Hash\).New with crypto.SHA512 \(approved\)`
+	h512.Write(msg)
+	k.Sign(nil, h512.Sum(nil), crypto.SHA512) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\)`
+	k.Sign(nil, d384[:], crypto.SHA384)       // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	// The options have to name the hash that made the digest, even one of
+	// the same length.
+	k.Sign(nil, d3[:], crypto.SHA256)   // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	d512 := sha512.Sum512(msg)          // want `crypto/sha512.Sum512 \(approved\)`
+	k.Sign(nil, d512[:], crypto.SHA256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
 	k.Sign(nil, sum[:], h)              // want `\(\*crypto/ecdsa.PrivateKey\).Sign with hash: h \(unknown\)`
 	// A digest fipsy can't trace.
 	k.Sign(nil, msg, crypto.SHA256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`

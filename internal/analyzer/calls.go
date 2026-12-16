@@ -746,7 +746,7 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 		desc := p.Name + ": " + types.ExprString(e)
 		switch p.Kind {
 		case policy.ParamHash:
-			kind := k.hashKind(e, 0)
+			kind, _ := k.hashKind(e, 0)
 			switch kind {
 			case hashNotApproved:
 				bad, rules = append(bad, desc), append(rules, p.Rule)
@@ -830,10 +830,11 @@ const (
 
 // hashKind classifies a hash constructor: a function such as sha256.New, a
 // method value such as crypto.SHA256.New, a function literal that returns
-// one's result, or a local variable holding one.
-func (k *checker) hashKind(e ast.Expr, depth int) int {
+// one's result, or a local variable holding one. For hashApproved, name is
+// the hash's crypto.Hash constant, such as "SHA256".
+func (k *checker) hashKind(e ast.Expr, depth int) (kind int, name string) {
 	if depth > maxDepth {
-		return hashUnknown
+		return hashUnknown, ""
 	}
 	switch e := ast.Unparen(e).(type) {
 	case *ast.FuncLit:
@@ -849,12 +850,12 @@ func (k *checker) hashKind(e ast.Expr, depth int) int {
 		if fn != nil && fn.FullName() == hashNew {
 			_, name := hashArgument(k.pass, e, fn)
 			if _, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok {
-				return hashReported
+				return hashReported, ""
 			}
 			if k.hashNewApproved(name) {
-				return hashApproved
+				return hashApproved, name
 			}
-			return hashRegistered
+			return hashRegistered, ""
 		}
 		if fn != nil {
 			return k.hashFunc(fn)
@@ -869,7 +870,7 @@ func (k *checker) hashKind(e ast.Expr, depth int) int {
 			}
 		}
 	}
-	return hashUnknown
+	return hashUnknown, ""
 }
 
 // hashKept reports whether every program that links the package keeps the
@@ -879,17 +880,17 @@ func (k *checker) hashKept(name string) bool {
 	return k.cfg.HashKept[k.pass.Pkg.Path()][name]
 }
 
-func (k *checker) hashFunc(fn *types.Func) int {
+func (k *checker) hashFunc(fn *types.Func) (kind int, name string) {
 	_, reported := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps)
 	switch {
 	case reported:
-		return hashReported
+		return hashReported, ""
 	case policy.ApprovedHashFunc(fn.FullName()):
-		return hashApproved
+		return hashApproved, policy.FuncHash(fn.FullName())
 	case policy.NotApprovedHashFunc(fn.FullName()):
-		return hashNotApproved
+		return hashNotApproved, ""
 	}
-	return hashUnknown
+	return hashUnknown, ""
 }
 
 // byteLen returns len of a slice or array, when it's known
@@ -1176,9 +1177,9 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		pass = k.madeBy(arg(0), approvedCurves, 0) != "" && k.moduleRandom(arg(1), false)
 	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
 		k.reader(&a, arg(0), false, false)
-		pass = k.approvedECDSAKey(arg(1)) && k.digest(arg(2), 0) && k.moduleRandom(arg(0), false)
+		pass = k.approvedECDSAKey(arg(1)) && k.digest(arg(2), 0) != "" && k.moduleRandom(arg(0), false)
 	case "crypto/ecdsa.VerifyASN1", "crypto/ecdsa.Verify":
-		pass = k.approvedECDSAKey(arg(0)) && k.digest(arg(1), 0)
+		pass = k.approvedECDSAKey(arg(0)) && k.digest(arg(1), 0) != ""
 	case "(*crypto/ecdsa.PrivateKey).Sign":
 		// A nil random source makes a deterministic signature (RFC 6979),
 		// whose HMAC_DRBG uses the options' hash from (crypto.Hash).New.
@@ -1192,8 +1193,11 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		deterministic := arg(0) != nil && k.pass.TypesInfo.Types[arg(0)].IsNil()
 		name := k.hashName(arg(2))
 		_, approvedHash := policy.ApprovedHash(name)
-		pass = k.approvedECDSAKey(recv) && k.digest(arg(1), 0) &&
-			(hedged && k.moduleRandom(arg(0), false) || deterministic && approvedHash && k.hashNewApproved(name))
+		// A deterministic signature needs the options to name the hash
+		// that made the digest.
+		made := k.digest(arg(1), 0)
+		pass = k.approvedECDSAKey(recv) && made != "" &&
+			(hedged && k.moduleRandom(arg(0), false) || deterministic && made == name && approvedHash && k.hashNewApproved(name))
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
 		// is. nil means crypto/rand.Reader.
@@ -1925,7 +1929,7 @@ func (k *checker) hashValue(a *argFindings, e ast.Expr) {
 		a.notKnown("rsa-unknown", valueArg)
 		return
 	}
-	switch k.hashValueKind(e, 0) {
+	switch kind, _ := k.hashValueKind(e, 0); kind {
 	case hashNotApproved:
 		a.notAllowed("rsa-hash", "hash: "+types.ExprString(e))
 	case hashUnknown:
@@ -1934,10 +1938,11 @@ func (k *checker) hashValue(a *argFindings, e ast.Expr) {
 }
 
 // hashValueKind classifies a hash.Hash: a call of a hash constructor that
-// hashKind classifies, or a local variable holding one.
-func (k *checker) hashValueKind(e ast.Expr, depth int) int {
+// hashKind classifies, or a local variable holding one. name is as for
+// hashKind.
+func (k *checker) hashValueKind(e ast.Expr, depth int) (kind int, name string) {
 	if depth > maxDepth {
-		return hashUnknown
+		return hashUnknown, ""
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.CallExpr:
@@ -1951,7 +1956,7 @@ func (k *checker) hashValueKind(e ast.Expr, depth int) int {
 			}
 		}
 	}
-	return hashUnknown
+	return hashUnknown, ""
 }
 
 // Ways a function takes RSA-PSS options.
@@ -2113,30 +2118,33 @@ var digestReaders = []string{
 	"(*crypto/ecdsa.PrivateKey).Sign",
 }
 
-// digest reports whether e is the whole output of SHA-2 or SHA-3 in the
-// module: an array from a function such as sha256.Sum256, sliced whole, or
-// h.Sum(nil) of a hash from a constructor such as sha256.New, directly or
-// through local variables that only digestReaders read.
-func (k *checker) digest(e ast.Expr, depth int) bool {
+// digest returns the hash, by crypto.Hash constant name such as "SHA256",
+// when e is the whole output of SHA-2 or SHA-3 in the module: an array from
+// a function such as sha256.Sum256, sliced whole, or h.Sum(nil) of a hash
+// from a constructor such as sha256.New, directly or through local
+// variables that only digestReaders read. Otherwise it returns "".
+func (k *checker) digest(e ast.Expr, depth int) string {
 	if e == nil || depth > maxDepth {
-		return false
+		return ""
 	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.SliceExpr:
 		id, ok := ast.Unparen(x.X).(*ast.Ident)
 		if !ok || x.Low != nil || x.High != nil || x.Slice3 {
-			return false
+			return ""
 		}
 		v := localVar(k.pass, id)
 		if v == nil || !k.digestKept(v) {
-			return false
+			return ""
 		}
 		value := k.locals.value(v)
 		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok {
 			fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
 			if ok && fn.Pkg() != nil && policy.ApprovedSumFunc(fn.FullName()) {
-				_, reported := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps)
-				return !reported
+				if _, reported := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); reported {
+					return ""
+				}
+				return policy.FuncHash(fn.FullName())
 			}
 		}
 		// A slice of a digest is all of it.
@@ -2145,20 +2153,23 @@ func (k *checker) digest(e ast.Expr, depth int) bool {
 		// h.Sum(b) appends the digest to b, so only nil gives it alone.
 		sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
 		if !ok || sel.Sel.Name != "Sum" || len(x.Args) != 1 || !k.pass.TypesInfo.Types[x.Args[0]].IsNil() {
-			return false
+			return ""
 		}
 		if s, ok := k.pass.TypesInfo.Selections[sel]; !ok || s.Kind() != types.MethodVal {
-			return false
+			return ""
 		}
-		return k.hashValueKind(sel.X, depth+1) == hashApproved
+		if kind, name := k.hashValueKind(sel.X, depth+1); kind == hashApproved {
+			return name
+		}
+		return ""
 	case *ast.Ident:
 		v := localVar(k.pass, x)
 		if v == nil || !k.digestKept(v) {
-			return false
+			return ""
 		}
 		return k.digest(k.locals.value(v), depth+1)
 	}
-	return false
+	return ""
 }
 
 // digestKept reports whether every use of v, a local variable holding a

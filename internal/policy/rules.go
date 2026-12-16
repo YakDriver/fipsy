@@ -762,7 +762,7 @@ const (
 	v10XOF  = ": the Extendable Output Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
 	rsaSig     = "RSA signature generation and verification (FIPS 186-5) with PKCS #1 v1.5 or PSS padding, SHA2-224, SHA2-256, SHA2-384, or SHA2-512, and a key from RSA key generation with a 2,048-, 3,072-, or 4,096-bit modulus and two primes, the combinations CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registration for the module lists all four. PSS also needs a salt as long as the hash, the only length CAVP tested, a hash from (crypto.Hash).New that every program keeps the standard library's registration for, and, for signing, a salt from the module's DRBG: crypto/rand.Reader in programs where nothing can replace that variable, which Go reads whatever cryptocustomrand is"
-	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, and, for signing, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable. A deterministic signature (PrivateKey.Sign with a nil source) needs instead a SHA-2 or SHA-3 hash in its options, from (crypto.Hash).New that every program keeps the standard library's registration for"
+	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, and, for signing, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable. A deterministic signature (PrivateKey.Sign with a nil source) needs instead options that name the SHA-2 or SHA-3 hash that made the digest, as Go requires, and that every program keeps the standard library's registration for, because the signature uses that hash from (crypto.Hash).New"
 	ed25519Sig = "EdDSA signature generation and verification (FIPS 186-5) on Ed25519, pure or prehashed (Ed25519ph). Ed25519ctx isn't approved (Table 8)"
 	v126Sig    = ": the Digital Signature service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10Sig     = ": the Digital Signature service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
@@ -1119,11 +1119,11 @@ func ParamCheckFor(function string) (ParamCheck, bool) {
 // approvedHashFuncs are hash constructors of SHA-2 and SHA-3, the hashes
 // fips140only.ApprovedHash accepts. golang.org/x/crypto/sha3 forwards to
 // crypto/sha3 at the versions where RuleFor doesn't report it.
-var approvedHashFuncs = []string{
-	"crypto/sha256.New", "crypto/sha256.New224",
-	"crypto/sha512.New", "crypto/sha512.New384", "crypto/sha512.New512_224", "crypto/sha512.New512_256",
-	"crypto/sha3.New224", "crypto/sha3.New256", "crypto/sha3.New384", "crypto/sha3.New512",
-	"golang.org/x/crypto/sha3.New224", "golang.org/x/crypto/sha3.New256", "golang.org/x/crypto/sha3.New384", "golang.org/x/crypto/sha3.New512",
+var approvedHashFuncs = map[string]string{
+	"crypto/sha256.New": "SHA256", "crypto/sha256.New224": "SHA224",
+	"crypto/sha512.New": "SHA512", "crypto/sha512.New384": "SHA384", "crypto/sha512.New512_224": "SHA512_224", "crypto/sha512.New512_256": "SHA512_256",
+	"crypto/sha3.New224": "SHA3_224", "crypto/sha3.New256": "SHA3_256", "crypto/sha3.New384": "SHA3_384", "crypto/sha3.New512": "SHA3_512",
+	"golang.org/x/crypto/sha3.New224": "SHA3_224", "golang.org/x/crypto/sha3.New256": "SHA3_256", "golang.org/x/crypto/sha3.New384": "SHA3_384", "golang.org/x/crypto/sha3.New512": "SHA3_512",
 }
 
 // notApprovedHashFuncs are standard library hash constructors that aren't
@@ -1138,17 +1138,28 @@ var notApprovedHashFuncs = []string{
 // approvedSumFuncs return a digest of SHA-2 or SHA-3 as an array.
 // golang.org/x/crypto/sha3 forwards to crypto/sha3 at the versions where
 // RuleFor doesn't report it.
-var approvedSumFuncs = []string{
-	"crypto/sha256.Sum224", "crypto/sha256.Sum256",
-	"crypto/sha512.Sum384", "crypto/sha512.Sum512", "crypto/sha512.Sum512_224", "crypto/sha512.Sum512_256",
-	"crypto/sha3.Sum224", "crypto/sha3.Sum256", "crypto/sha3.Sum384", "crypto/sha3.Sum512",
-	"golang.org/x/crypto/sha3.Sum224", "golang.org/x/crypto/sha3.Sum256", "golang.org/x/crypto/sha3.Sum384", "golang.org/x/crypto/sha3.Sum512",
+var approvedSumFuncs = map[string]string{
+	"crypto/sha256.Sum224": "SHA224", "crypto/sha256.Sum256": "SHA256",
+	"crypto/sha512.Sum384": "SHA384", "crypto/sha512.Sum512": "SHA512", "crypto/sha512.Sum512_224": "SHA512_224", "crypto/sha512.Sum512_256": "SHA512_256",
+	"crypto/sha3.Sum224": "SHA3_224", "crypto/sha3.Sum256": "SHA3_256", "crypto/sha3.Sum384": "SHA3_384", "crypto/sha3.Sum512": "SHA3_512",
+	"golang.org/x/crypto/sha3.Sum224": "SHA3_224", "golang.org/x/crypto/sha3.Sum256": "SHA3_256", "golang.org/x/crypto/sha3.Sum384": "SHA3_384", "golang.org/x/crypto/sha3.Sum512": "SHA3_512",
 }
 
 // ApprovedSumFunc reports whether function, by full name, returns a digest
 // of an approved hash as an array, such as crypto/sha256.Sum256.
 func ApprovedSumFunc(function string) bool {
-	return slices.Contains(approvedSumFuncs, function)
+	_, ok := approvedSumFuncs[function]
+	return ok
+}
+
+// FuncHash returns the crypto.Hash constant name, such as "SHA256", of the
+// approved hash that function, by full name, constructs or sums, such as
+// crypto/sha256.New or crypto/sha256.Sum256, or "" for another function.
+func FuncHash(function string) string {
+	if h, ok := approvedHashFuncs[function]; ok {
+		return h
+	}
+	return approvedSumFuncs[function]
 }
 
 // NotApprovedHashFunc reports whether function, by full name, is a standard
@@ -1160,7 +1171,8 @@ func NotApprovedHashFunc(function string) bool {
 // ApprovedHashFunc reports whether function, by full name, constructs an
 // approved hash.
 func ApprovedHashFunc(function string) bool {
-	return slices.Contains(approvedHashFuncs, function)
+	_, ok := approvedHashFuncs[function]
+	return ok
 }
 
 // importNotes are Security Policy requirements on the calling application

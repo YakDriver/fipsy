@@ -80,6 +80,15 @@ var requiredUses = map[string]map[string]string{
 	},
 }
 
+// approvedUses lists cases whose use of a function has to be approved, so
+// that the comparison covers the approval: a case whose use is unassessed
+// says nothing about it.
+var approvedUses = map[string]string{
+	"hashNew":                "(crypto.Hash).New",
+	"rsaVerifyPSS":           "crypto/rsa.VerifyPSS",
+	"ecdsaSignDeterministic": "(*crypto/ecdsa.PrivateKey).Sign",
+}
+
 // modules are the module versions the program is built against.
 var modules = []string{"v1.26.0", "v1.0.0"}
 
@@ -147,6 +156,9 @@ func TestDifferential(t *testing.T) {
 					}
 					if f, ok := requiredUses[module][name]; ok && !slices.ContainsFunc(uses, func(u policy.Use) bool { return u.Function == f }) {
 						t.Errorf("%s: no use reported on %s; got %+v", name, f, uses)
+					}
+					if f, ok := approvedUses[name]; ok && !slices.ContainsFunc(uses, func(u policy.Use) bool { return u.Function == f && u.Class == policy.ClassApproved }) {
+						t.Errorf("%s: %s isn't approved; got %+v", name, f, uses)
 					}
 					if got.result != "ok" && !strings.Contains(got.msg, onlyMarker) && !strings.Contains(got.msg, unavailableMarker) {
 						t.Errorf("%s: %s for another reason than fips140=only: %s", name, got.result, got.msg)
