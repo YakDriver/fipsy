@@ -1221,6 +1221,8 @@ func TestReplacesReader(t *testing.T) {
 		// The assembler reads included headers too, and fipsy can't check
 		// one it can't find, or a prebuilt object.
 		{name: "assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"textflag.h\"\n#include \"r.h\"\n\nTEXT ·f(SB),NOSPLIT,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "spaced assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "# include \"r.h\"\n#\tinclude /* a comment */ \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "commented assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "/* a\ncomment */ #include \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
 		{name: "missing assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"../elsewhere/r.h\"\n\nTEXT ·f(SB),0,$0\n\tRET\n"}, want: true},
 		{name: "syso", files: map[string]string{"p.go": "package p\n", "p_amd64.syso": "\x7fELF"}, want: true},
 		// An import path can be a raw string or use escapes.
@@ -1341,6 +1343,26 @@ func TestScan_readerKept(t *testing.T) {
 //
 // Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
 func TestScan_readerKeptOverlay(t *testing.T) {
+	testReaderKeptFlags(t, "-overlay=", true)
+}
+
+// TestScan_readerKeptAsmflags checks that with -asmflags in GOFLAGS,
+// nothing shows that a program keeps crypto/rand.Reader: -D can define a
+// macro that names it without the source doing so.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_readerKeptAsmflags(t *testing.T) {
+	testReaderKeptFlags(t, "-asmflags=-DCR=crypto∕rand·Reader", false)
+}
+
+// testReaderKeptFlags scans a program whose lib generates an Ed25519 key
+// with crypto/rand.Reader, with goflags in GOFLAGS, and checks that the use
+// is unassessed. With overlay set, goflags ends in -overlay= and the
+// overlay replaces an empty file of lib with one that replaces the
+// variable.
+func testReaderKeptFlags(t *testing.T, goflags string, overlay bool) {
+	t.Helper()
+
 	dir := writeTree(t, map[string]string{
 		"go.mod":      "module c\n\ngo 1.27.5\n",
 		"main.go":     "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
@@ -1348,15 +1370,18 @@ func TestScan_readerKeptOverlay(t *testing.T) {
 		"lib/seed.go": "package lib\n",
 		"seed.txt":    "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n)\n\nfunc init() { rand.Reader = bytes.NewReader(make([]byte, 64)) }\n",
 	})
-	overlay := filepath.Join(dir, "overlay.json")
-	replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(dir, "lib", "seed.go"): filepath.Join(dir, "seed.txt")}})
-	if err != nil {
-		t.Fatal(err)
+	if overlay {
+		file := filepath.Join(dir, "overlay.json")
+		replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(dir, "lib", "seed.go"): filepath.Join(dir, "seed.txt")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, replace, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		goflags += file
 	}
-	if err := os.WriteFile(overlay, replace, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GOFLAGS", "-overlay="+overlay)
+	t.Setenv("GOFLAGS", goflags)
 
 	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget)...)
 	var got []string

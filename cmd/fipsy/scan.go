@@ -272,7 +272,7 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 	default:
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
-	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
+	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, or -toolexec, which build more than the files on disk show, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
 	s.Out = append(s.Out, scopeItem{Item: "Other ways to replace crypto/rand.Reader", Reason: "C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan."})
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -1063,12 +1063,12 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 		}
 	}
 	kept := map[string]bool{}
-	// With an overlay, the files on disk aren't the source the go command
-	// builds, so nothing shows that a program keeps crypto/rand.Reader.
-	switch overlay, err := overlaid(dir, env, buildFlags); {
+	// With these flags, the files on disk aren't all the go command builds,
+	// so nothing shows that a program keeps crypto/rand.Reader.
+	switch unread, err := unreadSource(dir, env, buildFlags); {
 	case err != nil:
 		return nil, nil, nil, cfg, err
-	case !overlay:
+	case !unread:
 		if kept, err = readerKept(pkgs); err != nil {
 			return nil, nil, nil, cfg, err
 		}
@@ -1144,9 +1144,15 @@ func readerKept(pkgs []listedPackage) (map[string]bool, error) {
 	return m, nil
 }
 
-// overlaid reports whether the go command builds with -overlay, from
-// buildFlags or go env GOFLAGS, which replaces source files with others.
-func overlaid(dir string, env goEnvOverrides, buildFlags []string) (bool, error) {
+// unreadFlags are build flags with which the go command builds more than
+// the files on disk show: -overlay replaces files with others, -asmflags
+// can define assembler macros with -D, and -toolexec runs another program in
+// place of each tool.
+var unreadFlags = []string{"overlay", "asmflags", "toolexec"}
+
+// unreadSource reports whether the go command builds with one of
+// unreadFlags, from buildFlags or go env GOFLAGS.
+func unreadSource(dir string, env goEnvOverrides, buildFlags []string) (bool, error) {
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
 		return false, err
@@ -1157,7 +1163,7 @@ func overlaid(dir string, env goEnvOverrides, buildFlags []string) (bool, error)
 	}
 	return slices.ContainsFunc(slices.Concat(goflags, buildFlags), func(f string) bool {
 		name, _, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
-		return strings.HasPrefix(f, "-") && name == "overlay"
+		return strings.HasPrefix(f, "-") && slices.Contains(unreadFlags, name)
 	}), nil
 }
 
@@ -1230,8 +1236,14 @@ func asmReplacesReader(dir, path string, seen map[string]bool) (bool, error) {
 	if bytes.Contains(src, []byte("crypto∕rand")) {
 		return true, nil
 	}
-	for line := range strings.Lines(string(src)) {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "#include")
+	// The assembler's tokenizer skips spaces and comments between # and
+	// the directive's name, and between the name and its argument.
+	for line := range strings.Lines(stripAsmComments(string(src))) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "#")
+		if !ok {
+			continue
+		}
+		rest, ok = strings.CutPrefix(strings.TrimSpace(rest), "include")
 		if !ok {
 			continue
 		}
@@ -1254,6 +1266,35 @@ func asmReplacesReader(dir, path string, seen map[string]bool) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// stripAsmComments replaces the // and /* */ comments in assembly source
+// with spaces, keeping line breaks.
+func stripAsmComments(src string) string {
+	var b strings.Builder
+	for i := 0; i < len(src); i++ {
+		switch {
+		case strings.HasPrefix(src[i:], "//"):
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			if i < len(src) {
+				b.WriteByte('\n')
+			}
+		case strings.HasPrefix(src[i:], "/*"):
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				end = len(src) - i - 2
+			}
+			comment := src[i : i+2+end]
+			b.WriteString(strings.Repeat("\n", strings.Count(comment, "\n")))
+			b.WriteByte(' ')
+			i += 2 + end + 1
+		default:
+			b.WriteByte(src[i])
+		}
+	}
+	return b.String()
 }
 
 // fileReplacesReader reports whether f can replace crypto/rand.Reader, as
