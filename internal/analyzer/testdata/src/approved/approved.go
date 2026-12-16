@@ -46,7 +46,8 @@ func digests(b []byte) {
 	// A digest function has no deciding argument, so its value is approved.
 	newHash := sha512.New // want `crypto/sha512.New \(approved\): SHA-2 `
 	_ = newHash
-	// (crypto.Hash).New returns the implementation registered last.
+	// (crypto.Hash).New returns the implementation registered last, and
+	// nothing shows what the programs that link the fixture register.
 	crypto.SHA256.New() // want `\(crypto.Hash\).New with crypto.SHA256 \(unassessed\)`
 }
 

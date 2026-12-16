@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -628,17 +629,18 @@ func Classified(pkg string) bool {
 // only when the analyzer has no finding for it and every argument check that
 // covers its function passed. A service that depends on state the whole
 // program can change is approved only with evidence about every program
-// that links the use: crypto/rand.Reader that nothing replaces, for
-// example. The hash that crypto.RegisterHash registered last isn't
-// evidence yet.
+// that links the use: crypto/rand.Reader that nothing replaces, and a
+// crypto.Hash that nothing outside the standard library registers.
 var approvedRules = []Rule{
 	approved("sha256-5581", v126, "crypto/sha256", sha2v126, sha256Funcs...),
 	approved("sha512-5581", v126, "crypto/sha512", sha2v126, sha512Funcs...),
 	approved("sha3-5581", v126, "crypto/sha3", sha3v126, sha3Funcs...),
+	approved("hash-new-5581", v126, "crypto", hashNew+v126Digest, "Hash.New"),
 	approved("hmac-5581", v126, "crypto/hmac", hmacv126, "New"),
 	approved("sha256-5247", v10, "crypto/sha256", sha2v10, sha256Funcs...),
 	approved("sha512-5247", v10, "crypto/sha512", sha2v10, sha512Funcs...),
 	approved("sha3-5247", v10, "crypto/sha3", sha3v10, sha3Funcs...),
+	approved("hash-new-5247", v10, "crypto", hashNew+v10Digest, "Hash.New"),
 	approved("shake-5581", v126, "crypto/sha3", shake+v126XOF, shakeFuncs...),
 	approved("shake-5247", v10, "crypto/sha3", shake+v10XOF, shakeFuncs...),
 	approved("x-shake-5581", v126, "golang.org/x/crypto/sha3", xShake+v126XOF+forwards, "ShakeSum128", "ShakeSum256"),
@@ -696,8 +698,8 @@ var (
 	// without choosing the length, and neither do Write and Reset.
 	shakeFuncs = []string{"SumSHAKE128", "SumSHAKE256", "(*SHAKE).Read"}
 	hkdfFuncs  = []string{"Key", "Extract", "Expand"}
-	// PKCS #1 v1.5 signatures. PSS hashes with (crypto.Hash).New, which
-	// returns the implementation registered last.
+	// PKCS #1 v1.5 signatures. PSS, which hashes with (crypto.Hash).New,
+	// isn't approved yet.
 	rsaSigFuncs   = []string{"SignPKCS1v15", "VerifyPKCS1v15", "(*PrivateKey).Sign"}
 	ecdsaSigFuncs = []string{"SignASN1", "Sign", "VerifyASN1", "Verify", "(*PrivateKey).Sign"}
 	// Sign and Verify are pure Ed25519. PrivateKey.Sign and
@@ -734,6 +736,12 @@ const (
 	sha2v10  = "SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	sha3v10  = "SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	hmacv10  = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+
+	// The standard library registers its own SHA-2 and SHA-3, which are
+	// the module's.
+	hashNew    = "SHA-2 or SHA-3 from (crypto.Hash).New, which returns the implementation registered last, from a package that imports the standard library package that registers the hash, so it's registered first, in programs where no package outside the standard library registers one for it or can change the registry otherwise"
+	v126Digest = ": the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	v10Digest  = ": the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
 	hkdfv126   = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	pbkdf2v126 = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7)."
@@ -926,6 +934,28 @@ var approvedHashes = map[string]int{
 	"SHA224": 28, "SHA256": 32, "SHA384": 48, "SHA512": 64,
 	"SHA3_224": 28, "SHA3_256": 32, "SHA3_384": 48, "SHA3_512": 64,
 	"SHA512_224": 28, "SHA512_256": 32,
+}
+
+// approvedHashRegistrars map the approved hashes to the standard library
+// package whose init registers the module's implementation. Without it in
+// the program, (crypto.Hash).New panics.
+var approvedHashRegistrars = map[string]string{
+	"SHA224": "crypto/sha256", "SHA256": "crypto/sha256",
+	"SHA384": "crypto/sha512", "SHA512": "crypto/sha512", "SHA512_224": "crypto/sha512", "SHA512_256": "crypto/sha512",
+	"SHA3_224": "crypto/sha3", "SHA3_256": "crypto/sha3", "SHA3_384": "crypto/sha3", "SHA3_512": "crypto/sha3",
+}
+
+// ApprovedHashes returns the names of the crypto.Hash constants that
+// ApprovedHash accepts, sorted.
+func ApprovedHashes() []string {
+	return slices.Sorted(maps.Keys(approvedHashes))
+}
+
+// ApprovedHashRegistrar returns the standard library package that registers
+// the approved hash name, such as "crypto/sha256" for "SHA256", or "" for
+// another name.
+func ApprovedHashRegistrar(name string) string {
+	return approvedHashRegistrars[name]
 }
 
 // MinApprovedHashSize is the smallest output, in bytes, of an approved hash.
