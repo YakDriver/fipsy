@@ -40,6 +40,21 @@ var fixtures = []struct {
 		name: "key generation with cryptocustomrand=1", pkg: "approvedcustomrand",
 		cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedcustomrand": true}},
 	},
+	{
+		name: "services that rely on the DRBG in a package that imports testing/cryptotest", pkg: "approvedtestrandom",
+		cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedtestrandom": false}},
+	},
+	{
+		name: "testing/cryptotest with module v1.0.0", pkg: "approvedtestrandomv100",
+		cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedtestrandomv100": false}},
+	},
+	{
+		name: "services that rely on the DRBG in a program that links testing/cryptotest", pkg: "approvedtestlinked",
+		cfg: analyzer.Config{
+			Module: "v1.26.0", FailOn: policy.Classes,
+			CustomRand: map[string]bool{"approvedtestlinked": false}, TestRandom: map[string]bool{"approvedtestlinked": true},
+		},
+	},
 	{name: "approved services of v1.26.0 only", pkg: "approvedv126", cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes}},
 	{name: "PBKDF2's minimums for approval with v1.0.0", pkg: "approvedv100", cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes}},
 	{

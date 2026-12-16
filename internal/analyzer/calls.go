@@ -212,8 +212,64 @@ const (
 // use checks a reference to fn at the identifier at cursor c: a call, or a
 // function value such as newHMAC := hmac.New. A function value's arguments
 // aren't known, so rules that depend on them report unknown. It returns
-// whether the arguments passed every check.
+// whether the arguments passed every check. A service that relies on the
+// module's DRBG doesn't pass in a program whose randomness a test can
+// replace.
 func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
+	r := k.checkUse(c, fn)
+	if r != argsNotPassed && slices.Contains(drbgServices, fn.FullName()) && k.testRandom() {
+		return argsNotPassed
+	}
+	return r
+}
+
+// drbgServices are the approved services whose output comes from the
+// module's DRBG: key generation, ECDSA and hedged ML-DSA signatures, ML-KEM
+// encapsulation, and GCM with random nonces. A shared secret from an ECDH
+// key relies on the key's generation, which moduleRandom checks.
+var drbgServices = []string{
+	"crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey",
+	"crypto/ecdsa.GenerateKey", "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign", "(*crypto/ecdsa.PrivateKey).Sign",
+	"crypto/ed25519.GenerateKey", "golang.org/x/crypto/ed25519.GenerateKey",
+	"(crypto/ecdh.Curve).GenerateKey",
+	"crypto/mldsa.GenerateKey", "(*crypto/mldsa.PrivateKey).Sign",
+	"crypto/mlkem.GenerateKey768", "crypto/mlkem.GenerateKey1024",
+	"(*crypto/mlkem.EncapsulationKey768).Encapsulate", "(*crypto/mlkem.EncapsulationKey1024).Encapsulate",
+	"crypto/cipher.NewGCMWithRandomNonce",
+}
+
+// testRandom reports whether a test binary that links the package can call
+// testing/cryptotest.SetGlobalRandom, which replaces the module's DRBG output
+// with a deterministic stream for the rest of a test. With module v1.0.0 or
+// v1.0.1, it panics first
+// (https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/rand/rand_fips140v1.0.go).
+// Without the scanner's programs, as in fipsy-vet, a package that imports
+// testing/cryptotest counts.
+func (k *checker) testRandom() bool {
+	if k.cfg.Module == "v1.0.0" || k.cfg.Module == "v1.0.1" {
+		return false
+	}
+	if k.cfg.TestRandom != nil {
+		return k.cfg.TestRandom[k.pass.Pkg.Path()]
+	}
+	return imports(k.pass.Pkg, "testing/cryptotest", map[*types.Package]bool{})
+}
+
+// imports reports whether pkg imports the package at path, directly or not.
+func imports(pkg *types.Package, path string, seen map[*types.Package]bool) bool {
+	if seen[pkg] {
+		return false
+	}
+	seen[pkg] = true
+	for _, p := range pkg.Imports() {
+		if p.Path() == path || imports(p, path, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func (k *checker) checkUse(c inspector.Cursor, fn *types.Func) int {
 	id := c.Node().(*ast.Ident)
 	pos := id.Pos()
 	var call *ast.CallExpr
@@ -1318,13 +1374,14 @@ func (k *checker) madeBy(e ast.Expr, fns []string, depth int) string {
 }
 
 // moduleRandom reports whether Go takes randomness from the module's DRBG
-// whatever crypto/rand.Reader holds, a package-level variable any code can
+// whatever crypto/rand.Reader holds, in a program where no test can replace
+// the DRBG's output (testRandom), a package-level variable any code can
 // replace. With cryptocustomrand off, Go ignores the caller's source, and an
 // Ed25519 key generation with a nil source uses the DRBG. Otherwise Go reads
 // the source, crypto/rand.Reader included, and approving that needs
 // evidence about the whole program. always is as for reader.
 func (k *checker) moduleRandom(e ast.Expr, always bool) bool {
-	if custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]; !known || custom {
+	if custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]; !known || custom || k.testRandom() {
 		return false
 	}
 	return !always || e != nil && k.readerKind(e, 0) == readerNil
