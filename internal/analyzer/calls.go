@@ -488,15 +488,20 @@ func (k *checker) blockOrigin(e ast.Expr, depth int) string {
 
 // gcm reports an AEAD with caller-chosen nonces that encrypts, or that may.
 // The Security Policy allows it for decryption, so an AEAD that a local
-// variable holds and that only Open uses isn't reported. It returns whether
-// the AEAD only decrypts: Open uses it, and nothing else can.
+// variable holds and that only Open uses isn't reported, and neither is one
+// that nothing uses. It returns whether the AEAD only decrypts: Open uses
+// it, and nothing else can. Parentheses around the call don't change it,
+// and neither does assigning the variable to the blank identifier.
 func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn *types.Func) bool {
 	if call == nil {
 		k.add(pos, fn, valueArg, "", k.rule("gcm-unknown"))
 		return false
 	}
+	c = outerParen(c)
 	var lhs ast.Expr
 	switch p := c.Parent().Node().(type) {
+	case *ast.ExprStmt:
+		return false // The AEAD is never used, so it's no finding but no service.
 	case *ast.AssignStmt:
 		if len(p.Rhs) == 1 && p.Rhs[0] == c.Node() {
 			lhs = p.Lhs[0]
@@ -508,7 +513,7 @@ func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn 
 	}
 	id, ok := lhs.(*ast.Ident)
 	if ok && id.Name == "_" {
-		return false // The AEAD is never used, so it's no finding but no service.
+		return false
 	}
 	var v *types.Var
 	if ok {
@@ -520,10 +525,32 @@ func (k *checker) gcm(c inspector.Cursor, call *ast.CallExpr, pos token.Pos, fn 
 	case slices.Contains(k.locals.methods[v], "Seal"):
 		// It encrypts, whatever else happens to it.
 		k.add(pos, fn, "", "encrypt", k.rule("gcm-nonce"))
-	case k.locals.escapes[v]:
+	case k.usedOtherwise(v):
 		k.add(pos, fn, "", "", k.rule("gcm-unknown"))
 	default:
 		return slices.Contains(k.locals.methods[v], "Open")
+	}
+	return false
+}
+
+// usedOtherwise reports whether v, a local variable, is used other than as
+// the receiver of a method call, as locals.methods records them, or by
+// assignment to the blank identifier, which doesn't use it.
+func (k *checker) usedOtherwise(v *types.Var) bool {
+	if !k.locals.escapes[v] {
+		return false
+	}
+	for _, u := range k.locals.uses[v] {
+		u = outerParen(u)
+		if isDiscard(u) {
+			continue
+		}
+		if sel, ok := u.Parent().Node().(*ast.SelectorExpr); ok && sel.X == u.Node() {
+			if call, ok := u.Parent().Parent().Node().(*ast.CallExpr); ok && call.Fun == sel {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }

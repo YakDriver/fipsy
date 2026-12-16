@@ -127,6 +127,11 @@ func modes(key, iv, nonce, sealed []byte, b cipher.Block) {
 	cipher.NewGCMWithRandomNonce(block) // want `crypto/cipher.NewGCMWithRandomNonce \(approved\): AES-CBC`
 	open, _ := cipher.NewGCM(block)     // want `crypto/cipher.NewGCM \(approved\): AES-CBC`
 	open.Open(nil, nonce, sealed, nil)
+	// Parentheses don't change the AEAD, and the blank identifier doesn't
+	// use it.
+	paren, _ := (cipher.NewGCM(block)) // want `crypto/cipher.NewGCM \(approved\)`
+	_ = paren
+	paren.Open(nil, nonce, sealed, nil)
 	// A block fipsy can't trace to aes.NewCipher.
 	cipher.NewCTR(b, iv)            // want `crypto/cipher.NewCTR with block: b \(unknown\)`
 	cipher.NewGCMWithRandomNonce(b) // want `crypto/cipher.NewGCMWithRandomNonce \(unassessed\)`
@@ -138,8 +143,11 @@ func modes(key, iv, nonce, sealed []byte, b cipher.Block) {
 	seal, _ := cipher.NewGCM(block) // want `crypto/cipher.NewGCM \(not-allowed\)`
 	seal.Seal(nil, nonce, nil, nil)
 	_, _ = cipher.NewGCM(block)       // want `crypto/cipher.NewGCM \(unassessed\)`
-	unused, _ := cipher.NewGCM(block) // want `crypto/cipher.NewGCM \(unknown\)`
+	cipher.NewGCM(block)              // want `crypto/cipher.NewGCM \(unassessed\)`
+	unused, _ := cipher.NewGCM(block) // want `crypto/cipher.NewGCM \(unassessed\)`
 	_ = unused
+	passed, _ := cipher.NewGCM(block) // want `crypto/cipher.NewGCM \(unknown\)`
+	_ = []cipher.AEAD{passed}
 	sized, _ := cipher.NewGCMWithNonceSize(block, 16) // want `crypto/cipher.NewGCMWithNonceSize \(unassessed\)`
 	sized.Open(nil, nonce, sealed, nil)
 }
