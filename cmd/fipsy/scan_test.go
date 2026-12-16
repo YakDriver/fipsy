@@ -1218,6 +1218,7 @@ func TestReplacesReader(t *testing.T) {
 		{name: "renamed import", files: map[string]string{"p.go": "package p\n\nimport crand \"crypto/rand\"\n\nfunc init() { crand.Reader = nil }\n"}, want: true},
 		{name: "dot import", files: map[string]string{"p.go": "package p\n\nimport . \"crypto/rand\"\n\nfunc init() { Reader = nil }\n"}, want: true},
 		{name: "linkname", files: map[string]string{"p.go": "package p\n\nimport (\n\t_ \"crypto/rand\"\n\t\"io\"\n\t_ \"unsafe\"\n)\n\n//go:linkname reader crypto/rand.Reader\nvar reader io.Reader\n"}, want: true},
+		{name: "linknamestd", files: map[string]string{"p.go": "package p\n\nimport (\n\t_ \"crypto/rand\"\n\t\"io\"\n\t_ \"unsafe\"\n)\n\n//go:linknamestd reader crypto/rand.Reader\nvar reader io.Reader\n"}, want: true},
 		{name: "assembly", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "TEXT ·f(SB),0,$0\n\tMOVQ crypto∕rand·Reader(SB), AX\n\tRET\n"}, want: true},
 		// The assembler reads included headers too, and fipsy can't check
 		// one it can't find, or a prebuilt object.
@@ -1302,6 +1303,7 @@ func TestRegistersHashes(t *testing.T) {
 		{name: "spread arguments", files: map[string]string{"p.go": imp + "func args() (crypto.Hash, func() hash.Hash) { return crypto.SHA256, f }\n\nfunc init() { crypto.RegisterHash(args()) }\n"}, all: true},
 		{name: "raw import", files: map[string]string{"p.go": "package p\n\nimport `crypto`\n\nfunc Register(h crypto.Hash) { crypto.RegisterHash(h, nil) }\n"}, all: true},
 		{name: "linkname", files: map[string]string{"p.go": "package p\n\nimport (\n\t_ \"crypto\"\n\t_ \"unsafe\"\n)\n\n//go:linkname hashes crypto.hashes\nvar hashes []any\n"}, all: true},
+		{name: "linknamestd", files: map[string]string{"p.go": "package p\n\nimport (\n\t\"crypto\"\n\t\"hash\"\n\t_ \"unsafe\"\n)\n\n//go:linknamestd register crypto.RegisterHash\nfunc register(crypto.Hash, func() hash.Hash)\n\nfunc init() { register(crypto.SHA256, nil) }\n"}, all: true},
 		{name: "assembly", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "TEXT ·f(SB),0,$0\n\tMOVQ crypto·hashes(SB), AX\n\tRET\n"}, all: true},
 		{name: "assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"h.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "h.h": "#define LOAD MOVQ crypto·hashes(SB), AX\n"}, all: true},
 		{name: "syso", files: map[string]string{"p.go": "package p\n", "p_amd64.syso": "\x7fELF"}, all: true},

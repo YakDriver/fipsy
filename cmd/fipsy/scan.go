@@ -274,8 +274,8 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 	default:
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
-	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, or -toolexec, which build more than the files on disk show, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
-	s.In = append(s.In, scopeItem{Item: "Registrations of crypto.Hash implementations", Reason: "(crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when it links the standard library package that registers it, such as crypto/sha256, without which (crypto.Hash).New panics, no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with -overlay, -asmflags, or -toolexec no program counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash."})
+	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, or -toolexec, which build more than the files on disk show, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
+	s.In = append(s.In, scopeItem{Item: "Registrations of crypto.Hash implementations", Reason: "(crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when it links the standard library package that registers it, such as crypto/sha256, without which (crypto.Hash).New panics, no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with -overlay, -asmflags, or -toolexec no program counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash."})
 	s.Out = append(s.Out, scopeItem{Item: "Other ways to replace crypto/rand.Reader or a registered hash", Reason: "C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan."})
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -1321,12 +1321,8 @@ func asmIncludes(path string, src []byte) (names []string, ok bool) {
 // fileReplacesReader reports whether f can replace crypto/rand.Reader, as
 // for replacesReader.
 func fileReplacesReader(f *ast.File) bool {
-	for _, g := range f.Comments {
-		for _, c := range g.List {
-			if rest, ok := strings.CutPrefix(c.Text, "//go:linkname "); ok && slices.Contains(strings.Fields(rest), "crypto/rand.Reader") {
-				return true
-			}
-		}
+	if slices.ContainsFunc(linknames(f), func(args []string) bool { return slices.Contains(args, "crypto/rand.Reader") }) {
+		return true
 	}
 	names, dot := importNames(f, "crypto/rand")
 	isReader := func(e ast.Expr) bool {
@@ -1352,6 +1348,22 @@ func fileReplacesReader(f *ast.File) bool {
 		return !found
 	})
 	return found
+}
+
+// linknames returns the arguments of f's //go:linkname and
+// //go:linknamestd directives, which the compiler handles alike.
+func linknames(f *ast.File) [][]string {
+	var args [][]string
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			for _, d := range []string{"//go:linkname ", "//go:linknamestd "} {
+				if rest, ok := strings.CutPrefix(c.Text, d); ok {
+					args = append(args, strings.Fields(rest))
+				}
+			}
+		}
+	}
+	return args
 }
 
 // importNames returns the names by which f imports the package at path,
@@ -1448,7 +1460,7 @@ func hashKept(pkgs []listedPackage) (map[string]map[string]bool, error) {
 // package; any other reference to RegisterHash, such as a function value,
 // which code elsewhere can call; or a //go:linkname directive or assembly
 // reference to a symbol of package crypto, which can reach its unexported
-// registry. A .syso object counts, as for replacesReader. A Go file without
+// registry. //go:linknamestd counts as //go:linkname. A .syso object counts, as for replacesReader. A Go file without
 // RegisterHash or a //go:linkname directive can't register one, so it isn't
 // parsed.
 func registersHashes(p listedPackage) (hashes []string, all bool, err error) {
@@ -1493,12 +1505,9 @@ func registersHashes(p listedPackage) (hashes []string, all bool, err error) {
 // fileRegistersHashes returns the hashes that f registers, and whether it
 // can register one for a hash fipsy can't name, as for registersHashes.
 func fileRegistersHashes(f *ast.File) (hashes []string, all bool) {
-	for _, g := range f.Comments {
-		for _, c := range g.List {
-			rest, ok := strings.CutPrefix(c.Text, "//go:linkname ")
-			if ok && slices.ContainsFunc(strings.Fields(rest), func(s string) bool { return strings.HasPrefix(s, "crypto.") }) {
-				return nil, true
-			}
+	for _, args := range linknames(f) {
+		if slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, "crypto.") }) {
+			return nil, true
 		}
 	}
 	names, dot := importNames(f, "crypto")
