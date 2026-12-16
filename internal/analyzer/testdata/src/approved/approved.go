@@ -1,5 +1,6 @@
 // Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
-// HKDF, PBKDF2, ML-KEM, AES modes, key generation, signatures, and ECDH.
+// SHAKE and cSHAKE, HKDF, PBKDF2, ML-KEM, AES modes, key generation,
+// signatures, and ECDH.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
@@ -27,6 +28,8 @@ import (
 	"hash/fnv"
 
 	"golang.org/x/crypto/ssh"
+
+	. "xoflen"
 )
 
 func digests(b []byte) {
@@ -38,8 +41,8 @@ func digests(b []byte) {
 	h.Sum(nil)           // want `\(\*crypto/sha3.SHA3\).Sum \(approved\): SHA-3 `
 	// Marshaling a hash's state isn't the Message Digest service.
 	h.MarshalBinary() // want `\(\*crypto/sha3.SHA3\).MarshalBinary \(unassessed\)`
-	// SHAKE is the Extendable Output service, not in the table yet.
-	sha3.SumSHAKE256(b, 64) // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
+	// SHAKE is the Extendable Output service.
+	sha3.SumSHAKE256(b, 64) // want `crypto/sha3.SumSHAKE256 \(approved\): SHAKE128, SHAKE256, cSHAKE128, and cSHAKE256`
 	// A digest function has no deciding argument, so its value is approved.
 	newHash := sha512.New // want `crypto/sha512.New \(approved\): SHA-2 `
 	_ = newHash
@@ -334,3 +337,136 @@ func shared(peer *ecdh.PublicKey) (*ecdh.PrivateKey, func(*ecdh.PublicKey) ([]by
 	key.ECDH(peer)                                 // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
 	return key, key.ECDH                           // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
 }
+
+// xofs uses SHAKE and cSHAKE. A constructor, Write, and Reset don't choose
+// the output length, so only the sums and Read can be approved.
+func xofs(b []byte, n int, other *sha3.SHAKE) {
+	sha3.SumSHAKE128(b, 2)    // want `crypto/sha3.SumSHAKE128 \(approved\)`
+	sha3.SumSHAKE256(b, 8192) // want `crypto/sha3.SumSHAKE256 \(approved\)`
+	// Lengths CAVP didn't test, or one fipsy can't resolve.
+	sha3.SumSHAKE128(b, 1)    // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+	sha3.SumSHAKE256(b, 8193) // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
+	sha3.SumSHAKE256(b, n)    // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
+
+	h := sha3.NewCSHAKE256([]byte("fn"), []byte("custom")) // want `crypto/sha3.NewCSHAKE256 \(unassessed\)`
+	h.Write(b)                                             // want `\(\*crypto/sha3.SHAKE\).Write \(unassessed\)`
+	out := make([]byte, 64)
+	h.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(approved\)`
+	// The total of several Reads, a Read in a loop, a state that's copied,
+	// a SHAKE that escapes, or one fipsy can't trace.
+	twice := sha3.NewSHAKE128()  // want `crypto/sha3.NewSHAKE128 \(unassessed\)`
+	twice.Read(out)              // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	twice.Read(out)              // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	looped := sha3.NewSHAKE128() // want `crypto/sha3.NewSHAKE128 \(unassessed\)`
+	for range 2 {
+		looped.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	}
+	copied := sha3.NewSHAKE256()  // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	copied.Read(out)              // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	copied.MarshalBinary()        // want `\(\*crypto/sha3.SHAKE\).MarshalBinary \(unassessed\)`
+	escaped := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	escaped.Read(out)             // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	readMore(escaped)
+	other.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	// A length CAVP didn't test.
+	short := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	short.Read(make([]byte, 1)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+}
+
+// xofRepeats reads one SHAKE more than once from a single Read: in a loop
+// whose header declares it, in a closure called twice, and after a goto.
+func xofRepeats() {
+	out := make([]byte, 8192)
+	for h := sha3.NewSHAKE256(); ; { // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+		h.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+		break
+	}
+	captured := sha3.NewSHAKE256()        // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	read := func() { captured.Read(out) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	read()
+	read()
+	// A loop that declares a new SHAKE each time reads each once.
+	for range 2 {
+		fresh := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+		fresh.Read(out)             // want `\(\*crypto/sha3.SHAKE\).Read \(approved\)`
+	}
+}
+
+// xofGoto repeats a Read with a goto.
+func xofGoto() {
+	out := make([]byte, 8192)
+	h := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	n := 0
+again:
+	h.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	if n++; n < 2 {
+		goto again
+	}
+}
+
+// xofLarge has a length past 32 bits, which fits in an int64 on any target.
+// On a 32-bit host, fipsy doesn't narrow it to 2.
+func xofLarge() {
+	var n int64 = 1<<32 + 2
+	h := sha3.NewSHAKE128() // want `crypto/sha3.NewSHAKE128 \(unassessed\)`
+	h.Read(make([]byte, n)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+}
+
+// xofLengths has lengths of a map and a channel, which make's size doesn't
+// set.
+func xofLengths(b []byte) {
+	sha3.SumSHAKE128(b, len(make(map[string]int, 64))) // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+	sha3.SumSHAKE128(b, len(make(chan byte, 64)))      // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+	sha3.SumSHAKE128(b, len(make([]byte, 64)))         // want `crypto/sha3.SumSHAKE128 \(approved\)`
+}
+
+// xofNestedGoto reads once. The goto is in a function literal, so it can't
+// repeat the Read.
+func xofNestedGoto() {
+	h := sha3.NewSHAKE256()  // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	h.Read(make([]byte, 64)) // want `\(\*crypto/sha3.SHAKE\).Read \(approved\)`
+	retry := func() {
+		n := 0
+	again:
+		if n++; n < 2 {
+			goto again
+		}
+	}
+	retry()
+}
+
+// setLength assigns another package's variable, which a dot import names
+// without a selector. Nothing calls it.
+func setLength() { OutputLen = 64 }
+
+// xofDotImport sums with that variable, still 1.
+func xofDotImport(b []byte) {
+	sha3.SumSHAKE128(b, OutputLen) // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+}
+
+// xofSwitch reads a caller's SHAKE in a type switch, then assigns a new one
+// to the case variable.
+func xofSwitch(x any) {
+	switch h := x.(type) {
+	case *sha3.SHAKE:
+		h.Read(make([]byte, 64)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+		h = sha3.NewSHAKE256()   // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	}
+}
+
+// xofConcurrent resets the SHAKE in a goroutine that can run during the
+// Read.
+func xofConcurrent() {
+	h := sha3.NewSHAKE256()    // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	go h.Reset()               // want `\(\*crypto/sha3.SHAKE\).Reset \(unassessed\)`
+	h.Read(make([]byte, 8192)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+}
+
+// macGeneric makes a key through a type parameter whose types are all
+// slices, so its length is known.
+func macGeneric[S ~[]byte]() {
+	hmac.New(sha256.New, make(S, 10)) // want `crypto/hmac.New with key: 10 bytes \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	hmac.New(sha256.New, make(S, 32)) // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
+}
+
+func readMore(s *sha3.SHAKE) { s.Read(make([]byte, 64)) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`

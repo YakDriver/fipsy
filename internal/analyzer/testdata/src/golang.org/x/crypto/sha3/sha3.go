@@ -11,3 +11,7 @@ type ShakeHash interface {
 }
 
 func NewCShake128(n, s []byte) ShakeHash { return nil }
+
+func ShakeSum128(hash, data []byte) {}
+
+func ShakeSum256(hash, data []byte) {}

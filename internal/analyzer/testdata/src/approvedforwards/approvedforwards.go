@@ -10,6 +10,7 @@ import (
 	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
+	"golang.org/x/crypto/sha3"
 )
 
 func forwarding(password []byte) {
@@ -26,4 +27,9 @@ func keys() {
 func signatures() {
 	ed25519.Sign()   // want `golang.org/x/crypto/ed25519.Sign \(approved\): EdDSA signature generation and verification .* golang.org/x/crypto forwards`
 	ed25519.Verify() // want `golang.org/x/crypto/ed25519.Verify \(approved\)`
+}
+
+func xofs(b []byte) {
+	sha3.ShakeSum256(make([]byte, 64), b) // want `golang.org/x/crypto/sha3.ShakeSum256 \(approved\): SHAKE128 and SHAKE256 .* golang.org/x/crypto forwards`
+	sha3.ShakeSum128(make([]byte, 1), b)  // want `golang.org/x/crypto/sha3.ShakeSum128 \(unassessed\)`
 }

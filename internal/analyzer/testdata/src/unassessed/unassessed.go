@@ -16,9 +16,10 @@ import (
 )
 
 func uses(b []byte, aead cipher.AEAD) {
-	sha3.SumSHAKE128(b, 32)    // want `crypto/sha3.SumSHAKE128 \(unassessed\): No rule flags this use, but fipsy has no basis`
+	// An output shorter than CAVP tested breaks no rule.
+	sha3.SumSHAKE128(b, 1)     // want `crypto/sha3.SumSHAKE128 \(unassessed\): No rule flags this use, but fipsy has no basis`
 	crypto.SHA256.New()        // want `\(crypto.Hash\).New with crypto.SHA256 \(unassessed\)`
-	newXOF := sha3.NewSHAKE256 // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	newXOF := sha3.SumSHAKE256 // want `crypto/sha3.SumSHAKE256 \(unassessed\)`
 	_ = newXOF
 	x509.ParseCertificate(b) // want `crypto/x509.ParseCertificate \(unassessed\)`
 	hmac.Equal(b, b)         // want `crypto/hmac.Equal \(unassessed\)`
@@ -33,5 +34,5 @@ func uses(b []byte, aead cipher.AEAD) {
 	_ = aead.Overhead()
 	// A waiver can waive an unassessed use.
 	//fipsy:waive non-security a cache key
-	sha3.SumSHAKE128(b, 32)
+	sha3.SumSHAKE128(b, 1)
 }

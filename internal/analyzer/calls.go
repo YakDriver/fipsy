@@ -59,6 +59,13 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 			}
 		}
 	}
+	// A type switch's case variables have no identifier that defines them:
+	// each takes the switched value.
+	for c := range in.Root().Preorder((*ast.CaseClause)(nil)) {
+		if v, ok := pass.TypesInfo.Implicits[c.Node()].(*types.Var); ok {
+			l.assigns[v] = append(l.assigns[v], nil)
+		}
+	}
 	for c := range in.Root().Preorder((*ast.Ident)(nil)) {
 		id := c.Node().(*ast.Ident)
 		v := localVar(pass, id)
@@ -166,7 +173,8 @@ func (l *locals) value(v *types.Var) ast.Expr {
 // localVar returns the local variable id names, or nil.
 func localVar(pass *analysis.Pass, id *ast.Ident) *types.Var {
 	v, ok := pass.TypesInfo.ObjectOf(id).(*types.Var)
-	if !ok || v.IsField() || v.Parent() == nil || v.Parent() == pass.Pkg.Scope() || v.Parent() == types.Universe {
+	// A dot import names another package's variable without a selector.
+	if !ok || v.IsField() || v.Pkg() != pass.Pkg || v.Parent() == nil || v.Parent() == pass.Pkg.Scope() || v.Parent() == types.Universe {
 		return nil
 	}
 	return v
@@ -256,6 +264,18 @@ func (k *checker) use(c inspector.Cursor, fn *types.Func) int {
 		}
 	case "(*crypto/mldsa.PrivateKey).SignDeterministic":
 		if isCall && k.mldsaOpts(arg(1)) {
+			return argsPassed
+		}
+	case "crypto/sha3.SumSHAKE128", "crypto/sha3.SumSHAKE256":
+		if n, ok := k.intValue(arg(1), 0); isCall && ok && xofLength(n) {
+			return argsPassed
+		}
+	case "golang.org/x/crypto/sha3.ShakeSum128", "golang.org/x/crypto/sha3.ShakeSum256":
+		if n, ok := k.byteLen(arg(0), 0); isCall && ok && xofLength(n) {
+			return argsPassed
+		}
+	case "(*crypto/sha3.SHAKE).Read":
+		if isCall && k.xofRead(callCursor, recv, arg(0)) {
 			return argsPassed
 		}
 	case "crypto/hpke.NewAEAD", "crypto/hpke.NewKEM":
@@ -821,7 +841,14 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 	if tv.IsNil() {
 		return 0, true
 	}
+	// A map's or channel's len isn't the size make was given.
+	if !sliceLike(tv.Type) {
+		return 0, false
+	}
 	if a, ok := tv.Type.Underlying().(*types.Array); ok {
+		if int64(int(a.Len())) != a.Len() {
+			return 0, false
+		}
 		return int(a.Len()), true
 	}
 	switch e := e.(type) {
@@ -871,6 +898,49 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 // constant string has its length in bytes as []byte and in runes as
 // []rune. A slice converted to a slice of the same element type keeps its
 // length. Other conversions are unknown.
+// sliceLike reports whether t is a slice or array, or a type parameter
+// whose every type is one.
+func sliceLike(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Slice, *types.Array:
+		return true
+	case *types.Interface:
+		tp, ok := types.Unalias(t).(*types.TypeParam)
+		return ok && termsSliceLike(tp.Constraint())
+	}
+	return false
+}
+
+// termsSliceLike reports whether the constraint c restricts its types to
+// slices and arrays: its embedded types and union terms, of which it has at
+// least one, are all slice-like.
+func termsSliceLike(c types.Type) bool {
+	iface, ok := c.Underlying().(*types.Interface)
+	if !ok || iface.NumEmbeddeds() == 0 {
+		return false
+	}
+	for e := range iface.EmbeddedTypes() {
+		if u, ok := e.(*types.Union); ok {
+			for t := range u.Terms() {
+				if !sliceLike(t.Type()) {
+					return false
+				}
+			}
+			continue
+		}
+		if _, ok := e.Underlying().(*types.Interface); ok {
+			if !termsSliceLike(e) {
+				return false
+			}
+			continue
+		}
+		if !sliceLike(e) {
+			return false
+		}
+	}
+	return true
+}
+
 func (k *checker) conversionLen(t types.Type, x ast.Expr, depth int) (int, bool) {
 	to, ok := t.Underlying().(*types.Slice)
 	if !ok {
@@ -900,8 +970,13 @@ func (k *checker) intValue(e ast.Expr, depth int) (int, bool) {
 	}
 	e = ast.Unparen(e)
 	if c := k.pass.TypesInfo.Types[e].Value; c != nil {
+		// A value that doesn't fit in fipsy's int, as on a 32-bit host
+		// scanning a 64-bit target, isn't known.
 		n, exact := constant.Int64Val(constant.ToInt(c))
-		return int(n), exact
+		if !exact || int64(int(n)) != n {
+			return 0, false
+		}
+		return int(n), true
 	}
 	switch e := e.(type) {
 	case *ast.Ident:
@@ -1107,6 +1182,117 @@ func (k *checker) mldsaOpts(opts ast.Expr) bool {
 		return k.isZero(opts) || k.hashName(opts) == "MLDSAMu"
 	}
 	return false
+}
+
+// xofLength reports whether n bytes is an output length CAVP tested for
+// SHAKE and cSHAKE: 16 to 65,536 bits in steps of 8 (Security Policy 5581
+// and 5247 Table 6).
+func xofLength(n int) bool {
+	return 2 <= n && n <= 8192
+}
+
+// xofConstructors make a SHAKE or cSHAKE, whose output Read returns.
+var xofConstructors = []string{"crypto/sha3.NewSHAKE128", "crypto/sha3.NewSHAKE256", "crypto/sha3.NewCSHAKE128", "crypto/sha3.NewCSHAKE256"}
+
+// xofMethods are the methods of a SHAKE that leave Read's output the whole
+// output. MarshalBinary and UnmarshalBinary can copy or restore a state that
+// has already been read.
+var xofMethods = []string{"Write", "Read", "Reset", "BlockSize"}
+
+// xofRead reports whether the call of (*sha3.SHAKE).Read at c returns all
+// of its SHAKE's output, and that output is a length xofLength accepts. The
+// SHAKE comes from one of xofConstructors, directly or through a local
+// variable whose only uses are this Read and xofMethods. The Read can't
+// repeat on the same SHAKE: it isn't in a loop unless the loop's body
+// declares the variable, so each iteration has a new SHAKE, nor in a
+// function literal, a go statement, or a function with a goto. Several
+// Reads would make the output their total.
+func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
+	if n, ok := k.byteLen(p, 0); !ok || !xofLength(n) {
+		return false
+	}
+	switch x := ast.Unparen(recv).(type) {
+	case *ast.CallExpr:
+		return k.xofMade(x)
+	case *ast.Ident:
+		v := localVar(k.pass, x)
+		if v == nil || k.locals.escapes[v] || !k.xofMade(k.locals.value(v)) {
+			return false
+		}
+		reads := 0
+		for _, m := range k.locals.methods[v] {
+			if !slices.Contains(xofMethods, m) {
+				return false
+			}
+			if m == "Read" {
+				reads++
+			}
+		}
+		if reads != 1 {
+			return false
+		}
+		// A use in a function literal or a go statement, such as go
+		// h.Reset(), can run during the Read or repeat it.
+		for _, u := range k.locals.uses[v] {
+			for f := range u.Enclosing((*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
+				if f.Node().Pos() > v.Pos() {
+					return false
+				}
+			}
+		}
+		for f := range c.Enclosing((*ast.ForStmt)(nil), (*ast.RangeStmt)(nil), (*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
+			var body *ast.BlockStmt
+			switch l := f.Node().(type) {
+			case *ast.ForStmt:
+				body = l.Body
+			case *ast.RangeStmt:
+				body = l.Body
+			}
+			switch {
+			case body != nil && (v.Pos() < body.Pos() || body.End() <= v.Pos()):
+				// A loop whose header or enclosing code declares the SHAKE.
+				return false
+			case body == nil && f.Node().Pos() > v.Pos():
+				return false
+			}
+		}
+		return !hasGoto(c, v)
+	}
+	return false
+}
+
+// xofMade reports whether e is a call of one of xofConstructors.
+func (k *checker) xofMade(e ast.Expr) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
+	return ok && slices.Contains(xofConstructors, fn.FullName())
+}
+
+// hasGoto reports whether the function that declares v, enclosing c, has a
+// goto, which can run a statement more than once without a loop.
+func hasGoto(c inspector.Cursor, v *types.Var) bool {
+	for f := range c.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
+		if f.Node().Pos() > v.Pos() {
+			continue
+		}
+		for b := range f.Preorder((*ast.BranchStmt)(nil)) {
+			if b.Node().(*ast.BranchStmt).Tok != token.GOTO {
+				continue
+			}
+			// A goto in a function literal jumps within it.
+			for g := range b.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
+				if g.Node() == f.Node() {
+					return true
+				}
+				break
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // madeBy returns the full name of the function among fns, all without

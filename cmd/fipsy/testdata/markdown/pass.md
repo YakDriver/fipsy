@@ -11,8 +11,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | yes |
 | `outside-module` | Cryptography the module doesn't provide. | 2 | 2 | 0 | 0 | yes |
 | `unknown` | A value that decides the class isn't known statically. | 0 | 0 | 0 | 0 | yes |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | no |
-| `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | 0 | 0 | never |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 0 | 0 | 0 | 0 | no |
+| `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | never |
 
 Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
 
@@ -64,7 +64,7 @@ Packages:
 
 ## Criteria
 
-fipsy applied 12 build checks, 79 rules, and 21 approved services for module `v1.26.0`. Each cites its primary source.
+fipsy applied 12 build checks, 79 rules, and 23 approved services for module `v1.26.0`. Each cites its primary source.
 
 ### Approved services
 
@@ -76,6 +76,8 @@ A use is approved only when its function is listed here for the target's module,
 | `sha512-5581` | `crypto/sha512` | `New`, `New384`, `New512_224`, `New512_256`, `Sum384`, `Sum512`, `Sum512_224`, `Sum512_256` | SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `sha3-5581` | `crypto/sha3` | `New224`, `New256`, `New384`, `New512`, `Sum224`, `Sum256`, `Sum384`, `Sum512`, `(*SHA3).Write`, `(*SHA3).Sum`, `(*SHA3).Reset`, `(*SHA3).Size`, `(*SHA3).BlockSize` | SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `hmac-5581` | `crypto/hmac` | `New` | HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `shake-5581` | `crypto/sha3` | `SumSHAKE128`, `SumSHAKE256`, `(*SHAKE).Read` | SHAKE128, SHAKE256, cSHAKE128, and cSHAKE256 (FIPS 202, SP 800-185) with an output of 2 to 8,192 bytes, the lengths CAVP tested, from SumSHAKE128 or SumSHAKE256 or from a single Read of a SHAKE that nothing else reads or copies: the Extendable Output Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `x-shake-5581` | `golang.org/x/crypto/sha3` | `ShakeSum128`, `ShakeSum256` | SHAKE128 and SHAKE256 (FIPS 202) with an output of 2 to 8,192 bytes, the lengths CAVP tested: the Extendable Output Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `hkdf-5581` | `crypto/hkdf` | `Key`, `Extract`, `Expand` | HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `pbkdf2-5581` | `crypto/pbkdf2` | `Key` | PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `x-hkdf-5581` | `golang.org/x/crypto/hkdf` | `Extract` | HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
@@ -257,14 +259,11 @@ By package and function. The JSON report gives each use's position.
 |---|---|---|---|
 | `pass` | `hmac-5581` | `crypto/hmac.New` | 1 |
 | `pass` | `sha256-5581` | `crypto/sha256.New` | 1 |
+| `pass` | `shake-5581` | `crypto/sha3.SumSHAKE128` | 1 |
 
 ### Unassessed uses
 
-By package and function. The JSON report gives each use's position.
-
-| Package | Rule | Function | Uses |
-|---|---|---|---|
-| `pass` | `unassessed` | `crypto/sha3.SumSHAKE128` | 1 |
+None.
 
 ## Exceptions
 

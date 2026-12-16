@@ -637,6 +637,10 @@ var approvedRules = []Rule{
 	approved("sha256-5247", v10, "crypto/sha256", sha2v10, sha256Funcs...),
 	approved("sha512-5247", v10, "crypto/sha512", sha2v10, sha512Funcs...),
 	approved("sha3-5247", v10, "crypto/sha3", sha3v10, sha3Funcs...),
+	approved("shake-5581", v126, "crypto/sha3", shake+v126XOF, shakeFuncs...),
+	approved("shake-5247", v10, "crypto/sha3", shake+v10XOF, shakeFuncs...),
+	approved("x-shake-5581", v126, "golang.org/x/crypto/sha3", xShake+v126XOF+forwards, "ShakeSum128", "ShakeSum256"),
+	approved("x-shake-5247", v10, "golang.org/x/crypto/sha3", xShake+v10XOF+forwards, "ShakeSum128", "ShakeSum256"),
 	approved("hmac-5247", v10, "crypto/hmac", hmacv10, "New"),
 	approved("hkdf-5581", v126, "crypto/hkdf", hkdfv126, hkdfFuncs...),
 	approved("pbkdf2-5581", v126, "crypto/pbkdf2", pbkdf2v126, "Key"),
@@ -685,7 +689,11 @@ var (
 		"New224", "New256", "New384", "New512", "Sum224", "Sum256", "Sum384", "Sum512",
 		"(*SHA3).Write", "(*SHA3).Sum", "(*SHA3).Reset", "(*SHA3).Size", "(*SHA3).BlockSize",
 	}
-	hkdfFuncs = []string{"Key", "Extract", "Expand"}
+	// SHAKE and cSHAKE where the output length is known: the one-shot sums,
+	// and Read. A constructor, like aes.NewCipher, sets up the service
+	// without choosing the length, and neither do Write and Reset.
+	shakeFuncs = []string{"SumSHAKE128", "SumSHAKE256", "(*SHAKE).Read"}
+	hkdfFuncs  = []string{"Key", "Extract", "Expand"}
 	// PKCS #1 v1.5 signatures. PSS hashes with (crypto.Hash).New, which
 	// returns the implementation registered last.
 	rsaSigFuncs   = []string{"SignPKCS1v15", "VerifyPKCS1v15", "(*PrivateKey).Sign"}
@@ -739,6 +747,11 @@ const (
 	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
 	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
 	mldsaKeygen   = "ML-DSA key generation (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87: the ML-DSA Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+
+	shake   = "SHAKE128, SHAKE256, cSHAKE128, and cSHAKE256 (FIPS 202, SP 800-185) with an output of 2 to 8,192 bytes, the lengths CAVP tested, from SumSHAKE128 or SumSHAKE256 or from a single Read of a SHAKE that nothing else reads or copies"
+	xShake  = "SHAKE128 and SHAKE256 (FIPS 202) with an output of 2 to 8,192 bytes, the lengths CAVP tested"
+	v126XOF = ": the Extendable Output Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	v10XOF  = ": the Extendable Output Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
 	rsaSig     = "RSA signature generation and verification (FIPS 186-5) with PKCS #1 v1.5 padding, SHA2-224, SHA2-256, SHA2-384, or SHA2-512, and a key from RSA key generation with a 2,048-, 3,072-, or 4,096-bit modulus and two primes, the combinations CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registration for the module lists all four"
 	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, in a program with cryptocustomrand off, where signing ignores the caller's random source and uses the module's DRBG"

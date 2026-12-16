@@ -61,7 +61,8 @@ func TestApprovedRule(t *testing.T) {
 		{pkg: "crypto/hmac", fn: "New", module: "v1.0.0", want: "hmac-5247"},
 		// With the module unknown, nothing is approved.
 		{pkg: "crypto/sha256", fn: "Sum256", module: ""},
-		{pkg: "crypto/sha3", fn: "SumSHAKE128", module: "v1.26.0"},
+		{pkg: "crypto/sha3", fn: "SumSHAKE128", module: "v1.26.0", want: "shake-5581"},
+		{pkg: "crypto/sha3", fn: "(*SHAKE).MarshalBinary", module: "v1.26.0"},
 		{pkg: "crypto/sha3", fn: "(*SHA3).MarshalBinary", module: "v1.26.0"},
 		{pkg: "crypto/hmac", fn: "Equal", module: "v1.26.0"},
 		{pkg: "golang.org/x/crypto/sha3", fn: "New256", module: "v1.26.0"},
