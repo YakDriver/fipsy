@@ -45,6 +45,20 @@ var fixtures = []struct {
 		cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedtestrandom": false}},
 	},
 	{
+		name: "crypto/rand.Reader in programs that keep it", pkg: "approvedreader",
+		cfg: analyzer.Config{
+			Module: "v1.26.0", FailOn: policy.Classes,
+			CustomRand: map[string]bool{"approvedreader": false}, ReaderKept: map[string]bool{"approvedreader": true},
+		},
+	},
+	{
+		name: "crypto/rand.Reader in programs that keep it, with cryptocustomrand=1", pkg: "approvedreadercustom",
+		cfg: analyzer.Config{
+			Module: "v1.26.0", FailOn: policy.Classes,
+			CustomRand: map[string]bool{"approvedreadercustom": true}, ReaderKept: map[string]bool{"approvedreadercustom": true},
+		},
+	},
+	{
 		name: "testing/cryptotest with module v1.0.0", pkg: "approvedtestrandomv100",
 		cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedtestrandomv100": false}},
 	},

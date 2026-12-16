@@ -1172,11 +1172,11 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// A nil random source makes a deterministic signature, whose hash
 		// comes from (crypto.Hash).New: no basis for approval. Otherwise the
 		// options only check the digest's length. crypto/rand.Reader is a
-		// variable any code can set to nil, so only a value of a concrete
-		// type is surely not nil.
+		// variable any code can set to nil, so it's surely not nil only
+		// where every program keeps it, as is a value of a concrete type.
 		k.reader(&a, arg(0), false, true)
 		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
-		hedged := arg(0) != nil && k.readerKind(arg(0), 0) == readerOther
+		hedged := arg(0) != nil && (k.readerKind(arg(0), 0) == readerOther || k.readerKind(arg(0), 0) == readerDefault && k.cfg.ReaderKept[k.pass.Pkg.Path()])
 		pass = hedged && k.approvedECDSAKey(recv) && k.digest(arg(1), 0) && k.moduleRandom(arg(0), false)
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
@@ -1373,18 +1373,32 @@ func (k *checker) madeBy(e ast.Expr, fns []string, depth int) string {
 	return ""
 }
 
-// moduleRandom reports whether Go takes randomness from the module's DRBG
-// whatever crypto/rand.Reader holds, in a program where no test can replace
-// the DRBG's output (testRandom), a package-level variable any code can
-// replace. With cryptocustomrand off, Go ignores the caller's source, and an
-// Ed25519 key generation with a nil source uses the DRBG. Otherwise Go reads
-// the source, crypto/rand.Reader included, and approving that needs
-// evidence about the whole program. always is as for reader.
+// moduleRandom reports whether the randomness Go uses for e, a random
+// source, is the module's DRBG, in a program where no test can replace the
+// DRBG's output (testRandom). Go ignores the caller's source when
+// cryptocustomrand is off, unless always is set, as for reader. Otherwise
+// it reads the source, and crypto/rand.Reader is the DRBG only when every
+// program that links the package keeps it (Config.ReaderKept): it's a
+// variable any code can replace. A nil source is crypto/rand.Reader for
+// Ed25519, and with cryptocustomrand off, the DRBG itself.
 func (k *checker) moduleRandom(e ast.Expr, always bool) bool {
-	if custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]; !known || custom || k.testRandom() {
+	custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]
+	if !known || k.testRandom() {
 		return false
 	}
-	return !always || e != nil && k.readerKind(e, 0) == readerNil
+	if !custom && !always {
+		return true
+	}
+	if e == nil {
+		return false
+	}
+	switch k.readerKind(e, 0) {
+	case readerNil:
+		return always && (!custom || k.cfg.ReaderKept[k.pass.Pkg.Path()])
+	case readerDefault:
+		return k.cfg.ReaderKept[k.pass.Pkg.Path()]
+	}
+	return false
 }
 
 // mayBeNil reports whether the random source e may be nil at run time: nil,

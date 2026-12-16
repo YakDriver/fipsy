@@ -40,6 +40,12 @@ type Config struct {
 	// use a caller's random io.Reader instead of ignoring it. A package
 	// that isn't in the map may be in either kind of program.
 	CustomRand map[string]bool
+	// ReaderKept maps package paths to whether every program that links the
+	// package keeps crypto/rand.Reader as the standard library sets it, the
+	// module's DRBG: nothing in the program can assign to it or take its
+	// address. A package that isn't in the map may be in a program that
+	// replaces it.
+	ReaderKept map[string]bool
 	// TestRandom maps package paths to whether a test binary that links the
 	// package links testing/cryptotest, whose SetGlobalRandom replaces the
 	// randomness of every crypto API, the module's DRBG included, for the

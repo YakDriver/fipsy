@@ -626,9 +626,11 @@ func Classified(pkg string) bool {
 // Policy: the algorithm in Table 6 (Approved Algorithms) and the service in
 // Table 14 of 5581 or Table 12 of 5247 (Approved Services). A use gets one
 // only when the analyzer has no finding for it and every argument check that
-// covers its function passed. Services that depend on state the whole
-// program can change, such as crypto/rand.Reader or the hash that
-// crypto.RegisterHash registered last, aren't here.
+// covers its function passed. A service that depends on state the whole
+// program can change is approved only with evidence about every program
+// that links the use: crypto/rand.Reader that nothing replaces, for
+// example. The hash that crypto.RegisterHash registered last isn't
+// evidence yet.
 var approvedRules = []Rule{
 	approved("sha256-5581", v126, "crypto/sha256", sha2v126, sha256Funcs...),
 	approved("sha512-5581", v126, "crypto/sha512", sha2v126, sha512Funcs...),
@@ -741,11 +743,11 @@ const (
 	mlkemv10   = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): ML-KEM key generation, encapsulation, and decapsulation in modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and §2.10). 5247's approved services have no ML-KEM row of their own. Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	forwards   = " golang.org/x/crypto forwards to the standard library at this version."
 
-	rsaKeygen     = "RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, and two primes, in a program with cryptocustomrand off, where Go ignores the caller's random source and uses the module's DRBG"
-	ecdsaKeygen   = "ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, in a program with cryptocustomrand off, where Go ignores the caller's random source and uses the module's DRBG"
-	ed25519Keygen = "EdDSA key generation (FIPS 186-5) on Ed25519 with a nil random source, in a program with cryptocustomrand off, where Go then uses the module's DRBG"
-	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
-	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
+	rsaKeygen     = "RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, and two primes, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
+	ecdsaKeygen   = "ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
+	ed25519Keygen = "EdDSA key generation (FIPS 186-5) on Ed25519 with randomness from the module's DRBG: Go reads the caller's source, and nil is the DRBG with cryptocustomrand off, while crypto/rand.Reader, which nil means with cryptocustomrand=1, is the DRBG only in programs where nothing can replace that variable"
+	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	mldsaKeygen   = "ML-DSA key generation (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87: the ML-DSA Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 
 	shake   = "SHAKE128, SHAKE256, cSHAKE128, and cSHAKE256 (FIPS 202, SP 800-185) with an output of 2 to 8,192 bytes, the lengths CAVP tested, from SumSHAKE128 or SumSHAKE256 or from a single Read of a SHAKE that nothing else reads or copies"
@@ -754,14 +756,14 @@ const (
 	v10XOF  = ": the Extendable Output Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
 	rsaSig     = "RSA signature generation and verification (FIPS 186-5) with PKCS #1 v1.5 padding, SHA2-224, SHA2-256, SHA2-384, or SHA2-512, and a key from RSA key generation with a 2,048-, 3,072-, or 4,096-bit modulus and two primes, the combinations CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registration for the module lists all four"
-	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, in a program with cryptocustomrand off, where signing ignores the caller's random source and uses the module's DRBG"
+	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, and, for signing, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
 	ed25519Sig = "EdDSA signature generation and verification (FIPS 186-5) on Ed25519, pure or prehashed (Ed25519ph). Ed25519ctx isn't approved (Table 8)"
 	v126Sig    = ": the Digital Signature service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10Sig     = ": the Digital Signature service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	keyOrigin  = " fipsy doesn't check where the key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	mldsaSig   = "ML-DSA signature generation, hedged or deterministic, and verification (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87, of a message with a context or of an external μ: the ML-DSA Hedged Sign, Deterministic Sign, and Signature Verification services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Signing uses the module's DRBG whatever io.Reader it's given." + keyOrigin
 
-	ecdh       = "ECDH key generation and shared secret computation (KAS-ECC-SSC, SP 800-56A Rev. 3) on P-256, P-384, or P-521, with the curve traced to crypto/ecdh.P256, P384, or P521 and the private key from GenerateKey on it, in a program with cryptocustomrand off, where Go ignores the caller's random source and uses the module's DRBG"
+	ecdh       = "ECDH key generation and shared secret computation (KAS-ECC-SSC, SP 800-56A Rev. 3) on P-256, P-384, or P-521, with the curve traced to crypto/ecdh.P256, P384, or P521 and the private key from GenerateKey on it, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
 	v126ECDH   = ": the Key Generation and Key Agreement services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.10)." + ecdhLimits
 	v10ECDH    = ": the Key Generation and Key Agreement services of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 12, and §2.10)." + ecdhLimits
 	ecdhLimits = " Table 8 doesn't allow a shared secret from a key a non-approved DRBG made, so a key loaded with NewPrivateKey is unassessed. §2.10 leaves deriving keys from the shared secret to the application."

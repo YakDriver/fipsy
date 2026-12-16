@@ -1198,6 +1198,206 @@ func TestScan_testRandom(t *testing.T) {
 	}
 }
 
+// TestReplacesReader checks the ways a package's source can replace
+// crypto/rand.Reader, and some that look alike but can't.
+func TestReplacesReader(t *testing.T) {
+	t.Parallel()
+
+	const imp = "package p\n\nimport \"crypto/rand\"\n\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  bool
+	}{
+		{name: "assignment", files: map[string]string{"p.go": imp + "func init() { rand.Reader = nil }\n"}, want: true},
+		{name: "parenthesized", files: map[string]string{"p.go": imp + "func init() { (rand.Reader) = nil }\n"}, want: true},
+		{name: "one of several", files: map[string]string{"p.go": imp + "func init() { var x int; x, rand.Reader = 1, nil; _ = x }\n"}, want: true},
+		{name: "address", files: map[string]string{"p.go": imp + "var p = &rand.Reader\n"}, want: true},
+		{name: "range", files: map[string]string{"p.go": imp + "import \"io\"\n\nfunc init() { for _, rand.Reader = range []io.Reader{} {} }\n"}, want: true},
+		{name: "renamed import", files: map[string]string{"p.go": "package p\n\nimport crand \"crypto/rand\"\n\nfunc init() { crand.Reader = nil }\n"}, want: true},
+		{name: "dot import", files: map[string]string{"p.go": "package p\n\nimport . \"crypto/rand\"\n\nfunc init() { Reader = nil }\n"}, want: true},
+		{name: "linkname", files: map[string]string{"p.go": "package p\n\nimport (\n\t_ \"crypto/rand\"\n\t\"io\"\n\t_ \"unsafe\"\n)\n\n//go:linkname reader crypto/rand.Reader\nvar reader io.Reader\n"}, want: true},
+		{name: "assembly", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "TEXT ·f(SB),0,$0\n\tMOVQ crypto∕rand·Reader(SB), AX\n\tRET\n"}, want: true},
+		// The assembler reads included headers too, and fipsy can't check
+		// one it can't find, or a prebuilt object.
+		{name: "assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"textflag.h\"\n#include \"r.h\"\n\nTEXT ·f(SB),NOSPLIT,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "spaced assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "# include \"r.h\"\n#\tinclude /* a comment */ \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "commented assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "/* a\ncomment */ #include \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		// A comment marker in a string isn't a comment.
+		{name: "quoted comment marker", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#define UNUSED \"/*\"\n#include \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "commented-out include", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "// #include \"r.h\"\n/* #include \"r.h\" */\n\nTEXT ·f(SB),0,$0\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}},
+		{name: "missing assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"../elsewhere/r.h\"\n\nTEXT ·f(SB),0,$0\n\tRET\n"}, want: true},
+		{name: "syso", files: map[string]string{"p.go": "package p\n", "p_amd64.syso": "\x7fELF"}, want: true},
+		// An import path can be a raw string or use escapes.
+		{name: "raw import", files: map[string]string{"p.go": "package p\n\nimport \"io\"\nimport `crypto/rand`\n\nfunc init() { rand.Reader = io.Reader(nil) }\n"}, want: true},
+		{name: "escaped import", files: map[string]string{"p.go": "package p\n\nimport \"crypto\\x2frand\"\n\nfunc init() { rand.Reader = nil }\n"}, want: true},
+		{name: "standard header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"textflag.h\"\n\nTEXT ·f(SB),NOSPLIT,$0\n\tRET\n"}},
+		// Reading the variable can't change it.
+		{name: "read", files: map[string]string{"p.go": imp + "var r = rand.Reader\n"}},
+		{name: "blank import", files: map[string]string{"p.go": "package p\n\nimport _ \"crypto/rand\"\n\nvar rand struct{ Reader any }\n\nfunc init() { rand.Reader = nil }\n"}},
+		{name: "another package's Reader", files: map[string]string{"p.go": "package p\n\nimport \"strings\"\n\nvar r = &strings.Reader{}\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			p := listedPackage{ImportPath: "p", Dir: dir}
+			for name, src := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				switch filepath.Ext(name) {
+				case ".s":
+					p.SFiles = append(p.SFiles, name)
+				case ".syso":
+					p.SysoFiles = append(p.SysoFiles, name)
+				case ".go":
+					p.GoFiles = append(p.GoFiles, name)
+				}
+			}
+			got, err := replacesReader(p)
+			if err != nil || got != tt.want {
+				t.Errorf("replacesReader = %t, %v; want %t", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestScan_readerKept checks that a use that reads crypto/rand.Reader is
+// approved only when every program that links it keeps the variable.
+func TestScan_readerKept(t *testing.T) {
+	t.Parallel()
+
+	const lib = "package lib\n\nimport (\n\t\"crypto/ed25519\"\n\t\"crypto/rand\"\n)\n\nfunc Gen() { ed25519.GenerateKey(rand.Reader) }\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		args  []string
+		want  string
+	}{
+		{name: "kept", want: "ed25519-keygen-5581"},
+		// An importer of lib's exported API can replace it. With
+		// cryptocustomrand=1 in main, the setting is known, and only the
+		// variable's replacement keeps the use unassessed.
+		{name: "exported API", args: []string{"--entry-points", "both"}, want: "unassessed"},
+		{
+			name:  "exported API, cryptocustomrand=1",
+			files: map[string]string{"go.mod": "module c\n\ngo 1.27.5\n\ngodebug cryptocustomrand=1\n"},
+			args:  []string{"--entry-points", "both"},
+			want:  "unassessed",
+		},
+		{
+			name:  "cryptocustomrand=1",
+			files: map[string]string{"go.mod": "module c\n\ngo 1.27.5\n\ngodebug cryptocustomrand=1\n"},
+			want:  "ed25519-keygen-5581",
+		},
+		{
+			name:  "replaced by a linked package",
+			files: map[string]string{"seed/seed.go": "package seed\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n)\n\nfunc init() { rand.Reader = bytes.NewReader(make([]byte, 64)) }\n", "main.go": "package main\n\nimport (\n\t\"c/lib\"\n\t_ \"c/seed\"\n)\n\nfunc main() { lib.Gen() }\n"},
+			want:  "unassessed",
+		},
+		{
+			name:  "plugin",
+			files: map[string]string{"main.go": "package main\n\nimport (\n\t_ \"plugin\"\n\n\t\"c/lib\"\n)\n\nfunc main() { lib.Gen() }\n"},
+			want:  "unassessed",
+		},
+		{
+			name:  "replaced only in a test",
+			files: map[string]string{"lib/lib_test.go": "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n\t\"testing\"\n)\n\nfunc TestGen(t *testing.T) {\n\trand.Reader = bytes.NewReader(make([]byte, 64))\n\tGen()\n}\n"},
+			want:  "ed25519-keygen-5581",
+		},
+		{
+			name:  "replaced in a test, with tests",
+			files: map[string]string{"lib/lib_test.go": "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n\t\"testing\"\n)\n\nfunc TestGen(t *testing.T) {\n\trand.Reader = bytes.NewReader(make([]byte, 64))\n\tGen()\n}\n"},
+			args:  []string{"--include-tests"},
+			want:  "unassessed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{
+				"go.mod":     "module c\n\ngo 1.27.5\n",
+				"main.go":    "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
+				"lib/lib.go": lib,
+			}
+			maps.Copy(files, tt.files)
+			dir := writeTree(t, files)
+			args := slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget, tt.args)
+			r, _, stderr := scanJSON(t, args...)
+			var got []string
+			for _, u := range r.Uses {
+				if u.Function == "crypto/ed25519.GenerateKey" && !strings.HasSuffix(u.File, "_test.go") {
+					got = append(got, u.Rule)
+				}
+			}
+			if len(got) != 1 || got[0] != tt.want {
+				t.Errorf("crypto/ed25519.GenerateKey uses = %v; want one %s\n%s", got, tt.want, stderr)
+			}
+		})
+	}
+}
+
+// TestScan_readerKeptOverlay checks that with -overlay in GOFLAGS, nothing
+// shows that a program keeps crypto/rand.Reader: the overlay can replace a
+// file's source with one that replaces the variable.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_readerKeptOverlay(t *testing.T) {
+	testReaderKeptFlags(t, "-overlay=", true)
+}
+
+// TestScan_readerKeptAsmflags checks that with -asmflags in GOFLAGS,
+// nothing shows that a program keeps crypto/rand.Reader: -D can define a
+// macro that names it without the source doing so.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_readerKeptAsmflags(t *testing.T) {
+	testReaderKeptFlags(t, "-asmflags=-DCR=crypto∕rand·Reader", false)
+}
+
+// testReaderKeptFlags scans a program whose lib generates an Ed25519 key
+// with crypto/rand.Reader, with goflags in GOFLAGS, and checks that the use
+// is unassessed. With overlay set, goflags ends in -overlay= and the
+// overlay replaces an empty file of lib with one that replaces the
+// variable.
+func testReaderKeptFlags(t *testing.T, goflags string, overlay bool) {
+	t.Helper()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":      "module c\n\ngo 1.27.5\n",
+		"main.go":     "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
+		"lib/lib.go":  "package lib\n\nimport (\n\t\"crypto/ed25519\"\n\t\"crypto/rand\"\n)\n\nfunc Gen() { ed25519.GenerateKey(rand.Reader) }\n",
+		"lib/seed.go": "package lib\n",
+		"seed.txt":    "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n)\n\nfunc init() { rand.Reader = bytes.NewReader(make([]byte, 64)) }\n",
+	})
+	if overlay {
+		file := filepath.Join(dir, "overlay.json")
+		replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(dir, "lib", "seed.go"): filepath.Join(dir, "seed.txt")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, replace, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		goflags += file
+	}
+	t.Setenv("GOFLAGS", goflags)
+
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget)...)
+	var got []string
+	for _, u := range r.Uses {
+		if u.Function == "crypto/ed25519.GenerateKey" {
+			got = append(got, u.Rule)
+		}
+	}
+	if len(got) != 1 || got[0] != "unassessed" {
+		t.Errorf("crypto/ed25519.GenerateKey uses = %v; want one unassessed\n%s", got, stderr)
+	}
+}
+
 // configModule is a module whose main uses MD5 (outside-module), with a
 // test file that uses SHA-1 and a tagged file that uses DES.
 func configModule(t *testing.T, hcl string) string {
