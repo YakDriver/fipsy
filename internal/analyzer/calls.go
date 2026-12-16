@@ -834,6 +834,9 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 		return 0, true
 	}
 	if a, ok := tv.Type.Underlying().(*types.Array); ok {
+		if int64(int(a.Len())) != a.Len() {
+			return 0, false
+		}
 		return int(a.Len()), true
 	}
 	switch e := e.(type) {
@@ -912,8 +915,13 @@ func (k *checker) intValue(e ast.Expr, depth int) (int, bool) {
 	}
 	e = ast.Unparen(e)
 	if c := k.pass.TypesInfo.Types[e].Value; c != nil {
+		// A value that doesn't fit in fipsy's int, as on a 32-bit host
+		// scanning a 64-bit target, isn't known.
 		n, exact := constant.Int64Val(constant.ToInt(c))
-		return int(n), exact
+		if !exact || int64(int(n)) != n {
+			return 0, false
+		}
+		return int(n), true
 	}
 	switch e := e.(type) {
 	case *ast.Ident:
@@ -1139,8 +1147,11 @@ var xofMethods = []string{"Write", "Read", "Reset", "BlockSize"}
 // xofRead reports whether the call of (*sha3.SHAKE).Read at c returns all
 // of its SHAKE's output, and that output is a length xofLength accepts. The
 // SHAKE comes from one of xofConstructors, directly or through a local
-// variable whose only uses are this Read and xofMethods, outside a loop or
-// code that can run later. Several Reads would make the output their total.
+// variable whose only uses are this Read and xofMethods. The Read can't
+// repeat on the same SHAKE: it isn't in a loop unless the loop's body
+// declares the variable, so each iteration has a new SHAKE, nor in a
+// function literal, a go statement, or a function with a goto. Several
+// Reads would make the output their total.
 func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
 	if n, ok := k.byteLen(p, 0); !ok || !xofLength(n) {
 		return false
@@ -1166,7 +1177,18 @@ func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
 			return false
 		}
 		for f := range c.Enclosing((*ast.ForStmt)(nil), (*ast.RangeStmt)(nil), (*ast.FuncLit)(nil), (*ast.GoStmt)(nil)) {
-			if f.Node().Pos() > v.Pos() {
+			var body *ast.BlockStmt
+			switch l := f.Node().(type) {
+			case *ast.ForStmt:
+				body = l.Body
+			case *ast.RangeStmt:
+				body = l.Body
+			}
+			switch {
+			case body != nil && (v.Pos() < body.Pos() || body.End() <= v.Pos()):
+				// A loop whose header or enclosing code declares the SHAKE.
+				return false
+			case body == nil && f.Node().Pos() > v.Pos():
 				return false
 			}
 		}

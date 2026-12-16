@@ -371,4 +371,41 @@ func xofs(b []byte, n int, other *sha3.SHAKE) {
 	short.Read(make([]byte, 1)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
 }
 
+// xofRepeats reads one SHAKE more than once from a single Read: in a loop
+// whose header declares it, in a closure called twice, and after a goto.
+func xofRepeats() {
+	out := make([]byte, 8192)
+	for h := sha3.NewSHAKE256(); ; { // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+		h.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+		break
+	}
+	captured := sha3.NewSHAKE256()        // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	read := func() { captured.Read(out) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	read()
+	read()
+	// A loop that declares a new SHAKE each time reads each once.
+	for range 2 {
+		fresh := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+		fresh.Read(out)             // want `\(\*crypto/sha3.SHAKE\).Read \(approved\)`
+	}
+}
+
+// xofGoto repeats a Read with a goto.
+func xofGoto() {
+	out := make([]byte, 8192)
+	h := sha3.NewSHAKE256() // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	n := 0
+again:
+	h.Read(out) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+	if n++; n < 2 {
+		goto again
+	}
+}
+
+// xofLarge has a length past 32 bits. On a 32-bit host, fipsy doesn't
+// narrow it to 2.
+func xofLarge(b []byte) {
+	sha3.SumSHAKE128(b, 1<<32+2) // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+}
+
 func readMore(s *sha3.SHAKE) { s.Read(make([]byte, 64)) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
