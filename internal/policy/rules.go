@@ -739,7 +739,7 @@ const (
 
 	// The standard library registers its own SHA-2 and SHA-3, which are
 	// the module's.
-	hashNew    = "SHA-2 or SHA-3 from (crypto.Hash).New, which returns the implementation registered last, in programs that link the standard library package that registers the hash and where no package outside the standard library registers one for it or can change the registry otherwise"
+	hashNew    = "SHA-2 or SHA-3 from (crypto.Hash).New, which returns the implementation registered last, from a package that imports the standard library package that registers the hash, so it's registered first, in programs where no package outside the standard library registers one for it or can change the registry otherwise"
 	v126Digest = ": the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10Digest  = ": the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 

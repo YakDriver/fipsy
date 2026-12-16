@@ -274,8 +274,8 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 	default:
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
-	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, or -toolexec, which build more than the files on disk show, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
-	s.In = append(s.In, scopeItem{Item: "Registrations of crypto.Hash implementations", Reason: "(crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when it links the standard library package that registers it, such as crypto/sha256, without which (crypto.Hash).New panics, no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with -overlay, -asmflags, or -toolexec no program counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash."})
+	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, -toolexec, or -linkshared, which build more than the files on disk show, or with -buildmode=plugin or shared, whose host programs fipsy doesn't see, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
+	s.In = append(s.In, scopeItem{Item: "Registrations of crypto.Hash implementations", Reason: "(crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with the build flags that keep a program from counting as keeping crypto/rand.Reader, none counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash, and its package imports, directly or not, the standard library package that registers the hash, such as crypto/sha256, so that package initializes first. Until then (crypto.Hash).New panics."})
 	s.Out = append(s.Out, scopeItem{Item: "Other ways to replace crypto/rand.Reader or a registered hash", Reason: "C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan."})
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -1162,11 +1162,18 @@ func linkedIDs(byID map[string]listedPackage, id string) []string {
 // unreadFlags are build flags with which the go command builds more than
 // the files on disk show: -overlay replaces files with others, -asmflags
 // can define assembler macros with -D, and -toolexec runs another program in
-// place of each tool.
-var unreadFlags = []string{"overlay", "asmflags", "toolexec"}
+// place of each tool. With -linkshared, the program loads packages from
+// shared libraries built apart from it.
+var unreadFlags = []string{"overlay", "asmflags", "toolexec", "linkshared"}
+
+// unreadBuildModes are build modes whose main package isn't the whole
+// program: a plugin runs in a host program it doesn't import, and a shared
+// library in programs built apart from it.
+var unreadBuildModes = []string{"plugin", "shared"}
 
 // unreadSource reports whether the go command builds with one of
-// unreadFlags, from buildFlags or go env GOFLAGS.
+// unreadFlags or unreadBuildModes, from buildFlags or go env GOFLAGS, so
+// the listed packages may not be all the code in a program.
 func unreadSource(dir string, env goEnvOverrides, buildFlags []string) (bool, error) {
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
@@ -1176,10 +1183,20 @@ func unreadSource(dir string, env goEnvOverrides, buildFlags []string) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("go env GOFLAGS: %w", err)
 	}
-	return slices.ContainsFunc(slices.Concat(goflags, buildFlags), func(f string) bool {
-		name, _, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
-		return strings.HasPrefix(f, "-") && slices.Contains(unreadFlags, name)
-	}), nil
+	flags := slices.Concat(goflags, buildFlags)
+	for i, f := range flags {
+		if !strings.HasPrefix(f, "-") {
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimLeft(f, "-"), "=")
+		if name == "buildmode" && !hasValue && i+1 < len(flags) {
+			value = flags[i+1]
+		}
+		if slices.Contains(unreadFlags, name) || name == "buildmode" && slices.Contains(unreadBuildModes, value) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // replacesReader reports whether package p's source can replace
@@ -1388,11 +1405,13 @@ func importNames(f *ast.File, path string) (names []string, dot bool) {
 
 // hashKept maps each package that a program in pkgs links to the approved
 // hashes, by crypto.Hash constant name, for which every such program keeps
-// the standard library's registration: the program links the package that
-// registers it, such as crypto/sha256, without which (crypto.Hash).New
-// panics; no package in the program outside the standard library registers
-// an implementation for the hash (registersHashes); and the program doesn't
-// link plugin. Programs and keys are as for readerKept.
+// the standard library's registration: no package in the program outside
+// the standard library registers an implementation for the hash
+// (registersHashes), and the program doesn't link plugin. The package also
+// has to import the standard library package that registers the hash, such
+// as crypto/sha256, directly or not, so that it initializes first: before
+// then, (crypto.Hash).New panics, and Go may initialize a package that
+// doesn't import it earlier. Programs and keys are as for readerKept.
 func hashKept(pkgs []listedPackage) (map[string]map[string]bool, error) {
 	type registrations struct {
 		hashes []string
@@ -1415,22 +1434,32 @@ func hashKept(pkgs []listedPackage) (map[string]map[string]bool, error) {
 		}
 		registered[p.ImportPath] = registrations{hashes: hashes, all: all}
 	}
+	// imports reports whether the package at id imports the one at path,
+	// directly or not. Imports have no cycles.
+	memo := map[[2]string]bool{}
+	var imports func(id, path string) bool
+	imports = func(id, path string) bool {
+		key := [2]string{id, path}
+		if found, ok := memo[key]; ok {
+			return found
+		}
+		found := slices.ContainsFunc(byID[id].Imports, func(imp string) bool {
+			p, _, _ := strings.Cut(imp, " ")
+			return p == path || imports(imp, path)
+		})
+		memo[key] = found
+		return found
+	}
 	m := map[string]map[string]bool{}
 	for _, p := range pkgs {
 		if p.Name != "main" {
 			continue
 		}
 		ids := linkedIDs(byID, p.ImportPath)
-		links := map[string]bool{}
-		for _, id := range ids {
-			path, _, _ := strings.Cut(id, " ")
-			links[path] = true
-		}
 		kept := map[string]bool{}
 		for _, h := range policy.ApprovedHashes() {
-			kept[h] = links[policy.ApprovedHashRegistrar(h)]
+			kept[h] = true
 		}
-		maps.DeleteFunc(kept, func(_ string, k bool) bool { return !k })
 		for _, id := range ids {
 			r := registered[id]
 			if r.all {
@@ -1441,12 +1470,14 @@ func hashKept(pkgs []listedPackage) (map[string]map[string]bool, error) {
 			}
 		}
 		for _, id := range ids {
+			own := maps.Clone(kept)
+			maps.DeleteFunc(own, func(h string, _ bool) bool { return !imports(id, policy.ApprovedHashRegistrar(h)) })
 			path, _, _ := strings.Cut(id, " ")
 			if k, ok := m[path]; ok {
-				maps.DeleteFunc(k, func(h string, _ bool) bool { return !kept[h] })
+				maps.DeleteFunc(k, func(h string, _ bool) bool { return !own[h] })
 				continue
 			}
-			m[path] = maps.Clone(kept)
+			m[path] = own
 		}
 	}
 	return m, nil

@@ -1347,6 +1347,25 @@ func TestScan_hashKept(t *testing.T) {
 			files: map[string]string{"lib/lib.go": "package lib\n\nimport \"crypto\"\n\nfunc Hash() { crypto.SHA256.New() }\n"},
 			want:  "unassessed",
 		},
+		// main initializes crypto/sha256, but not before lib, which doesn't
+		// import it, so a call in lib's init could panic.
+		{
+			name: "registrar not imported",
+			files: map[string]string{
+				"main.go":    "package main\n\nimport (\n\t_ \"crypto/sha256\"\n\n\t\"c/lib\"\n)\n\nfunc main() { lib.Hash() }\n",
+				"lib/lib.go": "package lib\n\nimport \"crypto\"\n\nfunc init() { Hash() }\n\nfunc Hash() { crypto.SHA256.New() }\n",
+			},
+			want: "unassessed",
+		},
+		// lib imports crypto/sha256 through another package.
+		{
+			name: "registrar imported indirectly",
+			files: map[string]string{
+				"dep/dep.go": "package dep\n\nimport _ \"crypto/sha256\"\n",
+				"lib/lib.go": "package lib\n\nimport (\n\t\"crypto\"\n\n\t_ \"c/dep\"\n)\n\nfunc Hash() { crypto.SHA256.New() }\n",
+			},
+			want: "hash-new-5581",
+		},
 		{name: "another hash registered", files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA384"), "main.go": regMain}, want: "hash-new-5581"},
 		{name: "registered by a linked package", files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA256"), "main.go": regMain}, want: "unassessed"},
 		{
@@ -1490,6 +1509,44 @@ func TestScan_readerKept(t *testing.T) {
 // Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
 func TestScan_readerKeptOverlay(t *testing.T) {
 	testReaderKeptFlags(t, "-overlay=", true)
+}
+
+// TestScan_readerKeptPlugin checks that with -buildmode=plugin in GOFLAGS,
+// nothing shows that a program keeps crypto/rand.Reader or a hash: the
+// host that loads the plugin isn't among the plugin's imports.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_readerKeptPlugin(t *testing.T) {
+	t.Setenv("CGO_ENABLED", "1") // A plugin links externally.
+	testReaderKeptFlags(t, "-buildmode=plugin", false)
+}
+
+// TestUnreadSource checks the build flags with which the listed packages may
+// not be all a program's code.
+func TestUnreadSource(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		flags []string
+		want  bool
+	}{
+		{flags: nil},
+		{flags: []string{"-tags=x", "-trimpath"}},
+		{flags: []string{"-overlay=o.json"}, want: true},
+		{flags: []string{"--asmflags=-DX=1"}, want: true},
+		{flags: []string{"-toolexec", "x"}, want: true},
+		{flags: []string{"-linkshared"}, want: true},
+		{flags: []string{"-buildmode=plugin"}, want: true},
+		{flags: []string{"-buildmode", "shared"}, want: true},
+		{flags: []string{"-buildmode=pie"}},
+		{flags: []string{"-buildmode", "exe"}},
+	}
+	for _, tt := range tests {
+		got, err := unreadSource(t.TempDir(), nil, tt.flags)
+		if err != nil || got != tt.want {
+			t.Errorf("unreadSource(%q) = %t, %v; want %t", tt.flags, got, err, tt.want)
+		}
+	}
 }
 
 // TestScan_readerKeptAsmflags checks that with -asmflags in GOFLAGS,
