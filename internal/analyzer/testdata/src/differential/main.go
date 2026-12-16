@@ -718,7 +718,8 @@ func ecdsaSignDeterministic() error {
 	if err != nil {
 		return err
 	}
-	_, err = k.Sign(nil, make([]byte, 32), crypto.SHA256)
+	sum := sha256.Sum256([]byte("message"))
+	_, err = k.Sign(nil, sum[:], crypto.SHA256)
 	return err
 }
 

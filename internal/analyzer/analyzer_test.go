@@ -62,14 +62,16 @@ var fixtures = []struct {
 		name: "(crypto.Hash).New in programs that keep some hashes", pkg: "approvedhash",
 		cfg: analyzer.Config{
 			Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, Module: "v1.26.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedhash": false},
-			HashKept: map[string]map[string]bool{"approvedhash": {"SHA256": true, "SHA3_256": true, "SHA512": true}},
+			ReaderKept: map[string]bool{"approvedhash": true},
+			HashKept:   map[string]map[string]bool{"approvedhash": {"SHA256": true, "SHA3_256": true, "SHA512": true}},
 		},
 	},
 	{
 		name: "(crypto.Hash).New in programs that keep some hashes, with v1.0.0", pkg: "approvedhash",
 		cfg: analyzer.Config{
 			Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, Module: "v1.0.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedhash": false},
-			HashKept: map[string]map[string]bool{"approvedhash": {"SHA256": true, "SHA3_256": true, "SHA512": true}},
+			ReaderKept: map[string]bool{"approvedhash": true},
+			HashKept:   map[string]map[string]bool{"approvedhash": {"SHA256": true, "SHA3_256": true, "SHA512": true}},
 		},
 	},
 	{

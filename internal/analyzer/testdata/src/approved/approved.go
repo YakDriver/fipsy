@@ -187,7 +187,7 @@ func signatures(msg, digest, sig, seed []byte, parsed *rsa.PrivateKey, c ellipti
 	rsa.SignPKCS1v15(nil, priv, crypto.SHA3_256, digest)   // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
 	rsa.SignPKCS1v15(nil, priv, crypto.SHA512_256, digest) // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
 	// PSS hashes with (crypto.Hash).New, which returns the implementation
-	// registered last.
+	// registered last, and nothing shows what the programs register.
 	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) // want `crypto/rsa.VerifyPSS \(unassessed\)`
 	// A key of a size CAVP didn't test, or one fipsy can't trace.
 	untested, _ := rsa.GenerateKey(rand.Reader, 2560)           // want `crypto/rsa.GenerateKey \(unassessed\)`
@@ -208,7 +208,7 @@ func signatures(msg, digest, sig, seed []byte, parsed *rsa.PrivateKey, c ellipti
 	// signature deterministic.
 	ek.Sign(rand.Reader, d, crypto.SHA3_256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
 	ecdsa.Sign(rand.Reader, ek, d)           // want `crypto/ecdsa.Sign \(approved\)`
-	// A deterministic signature hashes with (crypto.Hash).New.
+	// A deterministic signature hashes with (crypto.Hash).New, as for PSS.
 	ek.Sign(nil, d, crypto.SHA256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
 	// A digest fipsy can't trace, part of one, one after a prefix, or one
 	// that's changed.
