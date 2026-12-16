@@ -739,7 +739,7 @@ const (
 
 	// The standard library registers its own SHA-2 and SHA-3, which are
 	// the module's.
-	hashNew    = "SHA-2 or SHA-3 from (crypto.Hash).New, which returns the implementation registered last, in programs where no package outside the standard library registers one for the hash or can change the registry otherwise"
+	hashNew    = "SHA-2 or SHA-3 from (crypto.Hash).New, which returns the implementation registered last, in programs that link the standard library package that registers the hash and where no package outside the standard library registers one for it or can change the registry otherwise"
 	v126Digest = ": the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10Digest  = ": the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
@@ -936,10 +936,26 @@ var approvedHashes = map[string]int{
 	"SHA512_224": 28, "SHA512_256": 32,
 }
 
+// approvedHashRegistrars map the approved hashes to the standard library
+// package whose init registers the module's implementation. Without it in
+// the program, (crypto.Hash).New panics.
+var approvedHashRegistrars = map[string]string{
+	"SHA224": "crypto/sha256", "SHA256": "crypto/sha256",
+	"SHA384": "crypto/sha512", "SHA512": "crypto/sha512", "SHA512_224": "crypto/sha512", "SHA512_256": "crypto/sha512",
+	"SHA3_224": "crypto/sha3", "SHA3_256": "crypto/sha3", "SHA3_384": "crypto/sha3", "SHA3_512": "crypto/sha3",
+}
+
 // ApprovedHashes returns the names of the crypto.Hash constants that
 // ApprovedHash accepts, sorted.
 func ApprovedHashes() []string {
 	return slices.Sorted(maps.Keys(approvedHashes))
+}
+
+// ApprovedHashRegistrar returns the standard library package that registers
+// the approved hash name, such as "crypto/sha256" for "SHA256", or "" for
+// another name.
+func ApprovedHashRegistrar(name string) string {
+	return approvedHashRegistrars[name]
 }
 
 // MinApprovedHashSize is the smallest output, in bytes, of an approved hash.

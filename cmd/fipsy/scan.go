@@ -275,7 +275,7 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
 	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, or -toolexec, which build more than the files on disk show, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
-	s.In = append(s.In, scopeItem{Item: "Registrations of crypto.Hash implementations", Reason: "(crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with -overlay, -asmflags, or -toolexec no program counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash."})
+	s.In = append(s.In, scopeItem{Item: "Registrations of crypto.Hash implementations", Reason: "(crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when it links the standard library package that registers it, such as crypto/sha256, without which (crypto.Hash).New panics, no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with -overlay, -asmflags, or -toolexec no program counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash."})
 	s.Out = append(s.Out, scopeItem{Item: "Other ways to replace crypto/rand.Reader or a registered hash", Reason: "C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan."})
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -1376,10 +1376,11 @@ func importNames(f *ast.File, path string) (names []string, dot bool) {
 
 // hashKept maps each package that a program in pkgs links to the approved
 // hashes, by crypto.Hash constant name, for which every such program keeps
-// the standard library's registration: no package in the program outside
-// the standard library registers an implementation for the hash
-// (registersHashes), and the program doesn't link plugin. Programs and keys
-// are as for readerKept.
+// the standard library's registration: the program links the package that
+// registers it, such as crypto/sha256, without which (crypto.Hash).New
+// panics; no package in the program outside the standard library registers
+// an implementation for the hash (registersHashes); and the program doesn't
+// link plugin. Programs and keys are as for readerKept.
 func hashKept(pkgs []listedPackage) (map[string]map[string]bool, error) {
 	type registrations struct {
 		hashes []string
@@ -1408,10 +1409,16 @@ func hashKept(pkgs []listedPackage) (map[string]map[string]bool, error) {
 			continue
 		}
 		ids := linkedIDs(byID, p.ImportPath)
+		links := map[string]bool{}
+		for _, id := range ids {
+			path, _, _ := strings.Cut(id, " ")
+			links[path] = true
+		}
 		kept := map[string]bool{}
 		for _, h := range policy.ApprovedHashes() {
-			kept[h] = true
+			kept[h] = links[policy.ApprovedHashRegistrar(h)]
 		}
+		maps.DeleteFunc(kept, func(_ string, k bool) bool { return !k })
 		for _, id := range ids {
 			r := registered[id]
 			if r.all {

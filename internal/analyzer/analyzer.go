@@ -48,9 +48,10 @@ type Config struct {
 	ReaderKept map[string]bool
 	// HashKept maps package paths to the crypto.Hash constants, by name
 	// such as "SHA256", for which every program that links the package
-	// keeps the standard library's registration: no package in the program
-	// outside the standard library registers an implementation for the
-	// hash, so (crypto.Hash).New returns the module's. A package that isn't
+	// keeps the standard library's registration: the program links the
+	// package that registers it, and no package in the program outside the
+	// standard library registers an implementation for the hash, so
+	// (crypto.Hash).New returns the module's. A package that isn't
 	// in the map, or a hash that isn't in its set, may be in a program that
 	// registers another.
 	HashKept map[string]map[string]bool

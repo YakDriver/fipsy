@@ -1339,6 +1339,12 @@ func TestScan_hashKept(t *testing.T) {
 		want  string
 	}{
 		{name: "kept", want: "hash-new-5581"},
+		// Without crypto/sha256, nothing registers SHA-256, and New panics.
+		{
+			name:  "registrar not linked",
+			files: map[string]string{"lib/lib.go": "package lib\n\nimport \"crypto\"\n\nfunc Hash() { crypto.SHA256.New() }\n"},
+			want:  "unassessed",
+		},
 		{name: "another hash registered", files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA384"), "main.go": regMain}, want: "hash-new-5581"},
 		{name: "registered by a linked package", files: map[string]string{"reg/reg.go": fmt.Sprintf(register, "SHA256"), "main.go": regMain}, want: "unassessed"},
 		{

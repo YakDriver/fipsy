@@ -1,9 +1,12 @@
 package policy_test
 
 import (
+	"go/build"
 	"go/importer"
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -257,6 +260,37 @@ func TestRuleFor(t *testing.T) {
 				t.Errorf("RuleFor(%q, %q) = %q, %t; want %q", tt.pkg, tt.fn, r.ID, ok, tt.want)
 			}
 		})
+	}
+}
+
+// TestApprovedHashRegistrar checks that the standard library package named
+// for each approved hash registers it, in the source this fipsy was built
+// with.
+func TestApprovedHashRegistrar(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range policy.ApprovedHashes() {
+		pkg := policy.ApprovedHashRegistrar(name)
+		if pkg == "" {
+			t.Errorf("%s: no registrar", name)
+			continue
+		}
+		bp, err := build.Import(pkg, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, file := range bp.GoFiles {
+			f := filepath.Join(bp.Dir, file)
+			src, err := os.ReadFile(f) //nolint:gosec // G304: a file of the standard library package.
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = found || strings.Contains(string(src), "crypto.RegisterHash(crypto."+name+",")
+		}
+		if !found {
+			t.Errorf("%s: %s doesn't register it", name, pkg)
+		}
 	}
 }
 
