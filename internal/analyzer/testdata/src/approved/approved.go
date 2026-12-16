@@ -314,3 +314,12 @@ func agreement(peer *ecdh.PublicKey, curve ecdh.Curve, raw, seed []byte) {
 }
 
 func keep(*ecdh.PrivateKey) {}
+
+// shared returns a key with a method value that computes a shared secret
+// with it. The caller can replace the key, such as with one from
+// NewPrivateKey, before calling the method value.
+func shared(peer *ecdh.PublicKey) (*ecdh.PrivateKey, func(*ecdh.PublicKey) ([]byte, error)) {
+	key, _ := ecdh.P256().GenerateKey(rand.Reader) // want `\(crypto/ecdh.Curve\).GenerateKey \(approved\)` `crypto/ecdh.P256 \(unassessed\)`
+	key.ECDH(peer)                                 // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+	return key, key.ECDH                           // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+}

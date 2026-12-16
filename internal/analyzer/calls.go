@@ -1069,6 +1069,8 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		k.reader(&a, arg(0), false, false)
 		pass = k.madeBy(recv, ecdhCurves, 0) != "" && k.moduleRandom(arg(0), false)
 	case "(*crypto/ecdh.PrivateKey).ECDH":
+		// keyKept rejects a key with a method value, such as key.ECDH,
+		// whose holder can replace the key before calling it.
 		pass = k.approvedECDHKey(recv)
 	default:
 		return argsUnchecked
@@ -1475,13 +1477,15 @@ climb:
 		if !ok || x.X != n || s.Kind() != types.MethodVal || !keyMethod(s.Obj().Pkg()) {
 			return false
 		}
-		if s.Obj().Name() == "Public" {
-			// Public returns the key's public half. Called, its result is
-			// followed. As a method value, it can't be.
-			if call, ok := p.Parent().Node().(*ast.CallExpr); ok && call.Fun == x {
-				return k.keyUseKept(p.Parent(), root, depth+1)
-			}
+		// A method value holds the key, and code it reaches can replace
+		// the key before calling it.
+		call, ok := p.Parent().Node().(*ast.CallExpr)
+		if !ok || call.Fun != x {
 			return false
+		}
+		// Public returns the key's public half, which is followed.
+		if s.Obj().Name() == "Public" {
+			return k.keyUseKept(p.Parent(), root, depth+1)
 		}
 		return true
 	case *ast.CallExpr:
