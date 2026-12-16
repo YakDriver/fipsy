@@ -6,6 +6,7 @@ package approvedcustomrand
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -27,4 +28,11 @@ func signatures(msg, sig []byte) {
 	sum := sha256.Sum256(msg)                                // want `crypto/sha256.Sum256 \(approved\)`
 	ecdsa.SignASN1(rand.Reader, ek, sum[:])                  // want `crypto/ecdsa.SignASN1 \(unassessed\)`
 	ecdsa.VerifyASN1(&ek.PublicKey, sum[:], sig)             // want `crypto/ecdsa.VerifyASN1 \(approved\)`
+}
+
+// With cryptocustomrand=1, ECDH key generation reads the caller's source,
+// and so does the shared secret from its key.
+func agreement(peer *ecdh.PublicKey) {
+	priv, _ := ecdh.P256().GenerateKey(rand.Reader) // want `crypto/ecdh.P256 \(unassessed\)`
+	priv.ECDH(peer)                                 // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
 }

@@ -1,5 +1,5 @@
 // Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
-// HKDF, PBKDF2, ML-KEM, AES modes, key generation, and signatures.
+// HKDF, PBKDF2, ML-KEM, AES modes, key generation, signatures, and ECDH.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
@@ -9,6 +9,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/des"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -290,3 +291,26 @@ func named(digest, sig []byte) (pub *rsa.PublicKey, epub *ecdsa.PublicKey, verif
 	}
 	return
 }
+
+func agreement(peer *ecdh.PublicKey, curve ecdh.Curve, raw, seed []byte) {
+	priv, _ := ecdh.P256().GenerateKey(rand.Reader) // want `\(crypto/ecdh.Curve\).GenerateKey \(approved\): ECDH key generation and shared secret computation` `crypto/ecdh.P256 \(unassessed\)`
+	priv.ECDH(peer)                                 // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(approved\)`
+	// With cryptocustomrand off, Go ignores the caller's source.
+	p521 := ecdh.P521()                                 // want `crypto/ecdh.P521 \(unassessed\)`
+	other, _ := p521.GenerateKey(bytes.NewReader(seed)) // want `\(crypto/ecdh.Curve\).GenerateKey \(approved\)`
+	other.ECDH(other.PublicKey())                       // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(approved\)` `\(\*crypto/ecdh.PrivateKey\).PublicKey \(unassessed\)`
+	// A curve fipsy can't trace, X25519, and a loaded key. A call through
+	// ecdh.Curve is a use only when it's approved.
+	untraced, _ := curve.GenerateKey(rand.Reader)
+	untraced.ECDH(peer)                            // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+	x, _ := ecdh.X25519().GenerateKey(rand.Reader) // want `crypto/ecdh.X25519 \(outside-module\)`
+	x.ECDH(peer)                                   // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+	loaded, _ := ecdh.P384().NewPrivateKey(raw)    // want `crypto/ecdh.P384 \(unassessed\)`
+	loaded.ECDH(peer)                              // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+	// A key passed to a function that can keep it.
+	kept, _ := ecdh.P256().GenerateKey(rand.Reader) // want `\(crypto/ecdh.Curve\).GenerateKey \(approved\)` `crypto/ecdh.P256 \(unassessed\)`
+	keep(kept)
+	kept.ECDH(peer) // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+}
+
+func keep(*ecdh.PrivateKey) {}

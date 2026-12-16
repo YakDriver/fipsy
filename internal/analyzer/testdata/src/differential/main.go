@@ -118,6 +118,7 @@ var cases = []struct {
 	{"ed25519GenerateCustomReader", ed25519GenerateCustomReader},
 	{"ecdhGenerate", ecdhGenerate},
 	{"ecdhGenerateCustomReader", ecdhGenerateCustomReader},
+	{"ecdhSharedSecret", ecdhSharedSecret},
 	{"sha512Sum", sha512Sum},
 	{"sha3Digest", sha3Digest},
 	{"hmacSHA3", hmacSHA3},
@@ -787,6 +788,20 @@ func ed25519GenerateCustomReader() error {
 
 func ecdhGenerate() error {
 	_, err := ecdh.P256().GenerateKey(rand.Reader)
+	return err
+}
+
+func ecdhSharedSecret() error {
+	c := ecdh.P384()
+	k, err := c.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	peer, err := c.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	_, err = k.ECDH(peer.PublicKey())
 	return err
 }
 
