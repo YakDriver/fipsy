@@ -40,6 +40,12 @@ type Config struct {
 	// use a caller's random io.Reader instead of ignoring it. A package
 	// that isn't in the map may be in either kind of program.
 	CustomRand map[string]bool
+	// TestRandom maps package paths to whether a program that links the
+	// package links testing/cryptotest, whose SetGlobalRandom replaces the
+	// randomness of every crypto API, the module's DRBG included, for the
+	// rest of a test. A package that imports testing/cryptotest is one even
+	// when it isn't in the map.
+	TestRandom map[string]bool
 	// FailOn lists the classes of use that get a diagnostic. nil means
 	// policy.DefaultFailOn. Every use is in the result either way.
 	FailOn []string

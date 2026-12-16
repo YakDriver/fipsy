@@ -1150,6 +1150,51 @@ func TestScan_customRand(t *testing.T) {
 	}
 }
 
+// TestScan_testRandom checks that a package a test binary links, when that
+// binary also links testing/cryptotest, gets no approval that relies on the
+// module's DRBG: SetGlobalRandom replaces its output for the rest of a test.
+func TestScan_testRandom(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"go.mod":     "module c\n\ngo 1.27.5\n",
+		"main.go":    "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
+		"lib/lib.go": "package lib\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc Gen() { rsa.GenerateKey(rand.Reader, 2048) }\n",
+		// check's test binary links lib and testing/cryptotest, but lib
+		// itself doesn't import testing/cryptotest.
+		"check/check.go":      "package check\n",
+		"check/check_test.go": "package check\n\nimport (\n\t\"testing\"\n\t\"testing/cryptotest\"\n\n\t\"c/lib\"\n)\n\nfunc TestGen(t *testing.T) {\n\tcryptotest.SetGlobalRandom(t, 1)\n\tlib.Gen()\n}\n",
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		// Without tests, only main links lib.
+		{name: "default", want: "rsa-keygen-5581"},
+		// check's test binary links lib and testing/cryptotest.
+		{name: "with tests", args: []string{"--include-tests"}, want: "unassessed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, files)
+			args := slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget, tt.args)
+			r, _, stderr := scanJSON(t, args...)
+			var got []string
+			for _, u := range r.Uses {
+				if u.Function == "crypto/rsa.GenerateKey" {
+					got = append(got, u.Rule)
+				}
+			}
+			if len(got) != 1 || got[0] != tt.want {
+				t.Errorf("crypto/rsa.GenerateKey uses = %v; want one %s\n%s", got, tt.want, stderr)
+			}
+		})
+	}
+}
+
 // configModule is a module whose main uses MD5 (outside-module), with a
 // test file that uses SHA-1 and a tagged file that uses DES.
 func configModule(t *testing.T, hcl string) string {

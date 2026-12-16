@@ -1056,7 +1056,7 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 	}
 	// The patterns can name standard library packages, such as crypto/cipher.
 	cfg = analyzer.Config{
-		Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs),
+		Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs), TestRandom: testRandom(pkgs),
 		Standard: func(pkg string) bool { return std[pkg] },
 	}
 	return mains, libs, pkgs, cfg, nil
@@ -1067,6 +1067,46 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 // path is internal.
 func importable(p listedPackage) bool {
 	return !p.Standard && !slices.Contains(strings.Split(p.ImportPath, "/"), "internal")
+}
+
+// testRandom returns the packages that a program in pkgs links when that
+// program also links testing/cryptotest, so a test can replace the
+// module's DRBG output with SetGlobalRandom. A program is a main package,
+// including a test binary in a -test listing. Keys are package paths
+// without a test variant's suffix.
+func testRandom(pkgs []listedPackage) map[string]bool {
+	byID := map[string]listedPackage{}
+	for _, p := range pkgs {
+		byID[p.ImportPath] = p
+	}
+	links := map[string]bool{}
+	var visit func(id string) bool
+	visit = func(id string) bool {
+		if done, ok := links[id]; ok {
+			return done
+		}
+		links[id] = false // A cycle doesn't link it by itself.
+		path, _, _ := strings.Cut(id, " ")
+		found := path == "testing/cryptotest"
+		for _, imp := range byID[id].Imports {
+			if visit(imp) {
+				found = true
+			}
+		}
+		links[id] = found
+		return found
+	}
+	var roots []string
+	for _, p := range pkgs {
+		if p.Name == "main" && visit(p.ImportPath) {
+			roots = append(roots, p.ImportPath)
+		}
+	}
+	m := map[string]bool{}
+	for _, path := range linked(byID, roots) {
+		m[path] = true
+	}
+	return m
 }
 
 // customRand maps each package that a program in pkgs links to whether one
