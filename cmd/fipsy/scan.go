@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -271,7 +272,7 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 	default:
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	}
-	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive or assembly, and it doesn't link plugin. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
+	s.In = append(s.In, scopeItem{Item: "Replacements of crypto/rand.Reader", Reason: "crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it."})
 	s.Out = append(s.Out, scopeItem{Item: "Other ways to replace crypto/rand.Reader", Reason: "C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan."})
 	s.Out = append(s.Out, buildLimits...)
 	return s
@@ -960,6 +961,7 @@ type listedPackage struct {
 	GoFiles        []string
 	CgoFiles       []string
 	SFiles         []string
+	SysoFiles      []string
 	Imports        []string
 	DefaultGODEBUG string
 	Module         *listedModule
@@ -983,7 +985,7 @@ type listError struct {
 // test packages too when test is set. A package that fails to load is an
 // error.
 func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,SFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,SFiles,SysoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}
@@ -1060,9 +1062,16 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 			deps[m.Path] = strings.TrimSpace("=> " + r.Path + " " + r.Version)
 		}
 	}
-	kept, err := readerKept(pkgs)
-	if err != nil {
+	kept := map[string]bool{}
+	// With an overlay, the files on disk aren't the source the go command
+	// builds, so nothing shows that a program keeps crypto/rand.Reader.
+	switch overlay, err := overlaid(dir, env, buildFlags); {
+	case err != nil:
 		return nil, nil, nil, cfg, err
+	case !overlay:
+		if kept, err = readerKept(pkgs); err != nil {
+			return nil, nil, nil, cfg, err
+		}
 	}
 	// The patterns can name standard library packages, such as crypto/cipher.
 	cfg = analyzer.Config{
@@ -1135,27 +1144,46 @@ func readerKept(pkgs []listedPackage) (map[string]bool, error) {
 	return m, nil
 }
 
+// overlaid reports whether the go command builds with -overlay, from
+// buildFlags or go env GOFLAGS, which replaces source files with others.
+func overlaid(dir string, env goEnvOverrides, buildFlags []string) (bool, error) {
+	out, err := goCommand(dir, env, "env", "GOFLAGS")
+	if err != nil {
+		return false, err
+	}
+	goflags, err := splitQuoted(strings.TrimSpace(string(out)))
+	if err != nil {
+		return false, fmt.Errorf("go env GOFLAGS: %w", err)
+	}
+	return slices.ContainsFunc(slices.Concat(goflags, buildFlags), func(f string) bool {
+		name, _, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
+		return strings.HasPrefix(f, "-") && name == "overlay"
+	}), nil
+}
+
 // replacesReader reports whether package p's source can replace
 // crypto/rand.Reader: an assignment to it, its address, a //go:linkname
-// directive that names it, or an assembly reference to it. A file that
-// doesn't contain the import path crypto/rand can't, so it isn't parsed.
-// A local variable or field named like the import is taken for it.
+// directive that names it, or an assembly reference to it, in an assembly
+// file or a header it includes. A .syso object, or an included header
+// fipsy can't find, counts, because fipsy can't read it. A Go file without
+// the identifier Reader can't, so it isn't parsed: Go has no escapes in
+// identifiers or directives. A local variable or field named like the
+// import is taken for it.
 func replacesReader(p listedPackage) (bool, error) {
+	if len(p.SysoFiles) > 0 {
+		return true, nil
+	}
 	file := func(name string) string {
 		if filepath.IsAbs(name) {
 			return name
 		}
 		return filepath.Join(p.Dir, name)
 	}
+	seen := map[string]bool{}
 	for _, name := range p.SFiles {
-		src, err := os.ReadFile(file(name))
-		if err != nil {
-			return false, fmt.Errorf("reading %s: %w", file(name), err)
-		}
-		// The assembler spells the import path's slash as U+2215 and its
-		// dot as U+00B7.
-		if bytes.Contains(src, []byte("crypto∕rand·Reader")) {
-			return true, nil
+		r, err := asmReplacesReader(p.Dir, file(name), seen)
+		if err != nil || r {
+			return r, err
 		}
 	}
 	fset := token.NewFileSet()
@@ -1164,7 +1192,7 @@ func replacesReader(p listedPackage) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("reading %s: %w", file(name), err)
 		}
-		if !bytes.Contains(src, []byte("crypto/rand")) {
+		if !bytes.Contains(src, []byte("Reader")) {
 			continue
 		}
 		f, err := parser.ParseFile(fset, file(name), src, parser.ParseComments|parser.SkipObjectResolution)
@@ -1173,6 +1201,56 @@ func replacesReader(p listedPackage) (bool, error) {
 		}
 		if fileReplacesReader(f) {
 			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// stdAsmIncludes are the headers in $GOROOT/pkg/include, and go_asm.h,
+// which the go command generates from the package's Go declarations. The
+// assembler finds them through -I when the package's directory has no file
+// of the name.
+var stdAsmIncludes = []string{"asm_amd64.h", "asm_ppc64x.h", "asm_riscv64.h", "funcdata.h", "textflag.h", "go_asm.h"}
+
+// asmReplacesReader reports whether the assembly file at path, or a header
+// it includes, names a symbol of crypto/rand, such as crypto∕rand·Reader:
+// the assembler spells the import path's slash as U+2215 and its dot as
+// U+00B7. The go command runs the assembler in the package's directory dir,
+// so an include is found there first, and otherwise among stdAsmIncludes.
+// One found nowhere counts.
+func asmReplacesReader(dir, path string, seen map[string]bool) (bool, error) {
+	if seen[path] {
+		return false, nil
+	}
+	seen[path] = true
+	src, err := os.ReadFile(path) //nolint:gosec // G304: a file the package's assembly includes, which the assembler reads too.
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if bytes.Contains(src, []byte("crypto∕rand")) {
+		return true, nil
+	}
+	for line := range strings.Lines(string(src)) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "#include")
+		if !ok {
+			continue
+		}
+		name, err := strconv.Unquote(strings.TrimSpace(rest))
+		if err != nil {
+			return true, nil // An include fipsy can't read.
+		}
+		inc := name
+		if !filepath.IsAbs(inc) {
+			inc = filepath.Join(dir, name)
+		}
+		if _, err := os.Stat(inc); err != nil {
+			if slices.Contains(stdAsmIncludes, name) {
+				continue
+			}
+			return true, nil
+		}
+		if r, err := asmReplacesReader(dir, inc, seen); err != nil || r {
+			return r, err
 		}
 	}
 	return false, nil
@@ -1191,7 +1269,8 @@ func fileReplacesReader(f *ast.File) bool {
 	var names []string
 	dot := false
 	for _, imp := range f.Imports {
-		if imp.Path.Value != `"crypto/rand"` {
+		// An import path can be a raw string or use escapes.
+		if path, err := strconv.Unquote(imp.Path.Value); err != nil || path != "crypto/rand" {
 			continue
 		}
 		switch {

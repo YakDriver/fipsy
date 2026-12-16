@@ -1218,6 +1218,15 @@ func TestReplacesReader(t *testing.T) {
 		{name: "dot import", files: map[string]string{"p.go": "package p\n\nimport . \"crypto/rand\"\n\nfunc init() { Reader = nil }\n"}, want: true},
 		{name: "linkname", files: map[string]string{"p.go": "package p\n\nimport (\n\t_ \"crypto/rand\"\n\t\"io\"\n\t_ \"unsafe\"\n)\n\n//go:linkname reader crypto/rand.Reader\nvar reader io.Reader\n"}, want: true},
 		{name: "assembly", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "TEXT ·f(SB),0,$0\n\tMOVQ crypto∕rand·Reader(SB), AX\n\tRET\n"}, want: true},
+		// The assembler reads included headers too, and fipsy can't check
+		// one it can't find, or a prebuilt object.
+		{name: "assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"textflag.h\"\n#include \"r.h\"\n\nTEXT ·f(SB),NOSPLIT,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "missing assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"../elsewhere/r.h\"\n\nTEXT ·f(SB),0,$0\n\tRET\n"}, want: true},
+		{name: "syso", files: map[string]string{"p.go": "package p\n", "p_amd64.syso": "\x7fELF"}, want: true},
+		// An import path can be a raw string or use escapes.
+		{name: "raw import", files: map[string]string{"p.go": "package p\n\nimport \"io\"\nimport `crypto/rand`\n\nfunc init() { rand.Reader = io.Reader(nil) }\n"}, want: true},
+		{name: "escaped import", files: map[string]string{"p.go": "package p\n\nimport \"crypto\\x2frand\"\n\nfunc init() { rand.Reader = nil }\n"}, want: true},
+		{name: "standard header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"textflag.h\"\n\nTEXT ·f(SB),NOSPLIT,$0\n\tRET\n"}},
 		// Reading the variable can't change it.
 		{name: "read", files: map[string]string{"p.go": imp + "var r = rand.Reader\n"}},
 		{name: "blank import", files: map[string]string{"p.go": "package p\n\nimport _ \"crypto/rand\"\n\nvar rand struct{ Reader any }\n\nfunc init() { rand.Reader = nil }\n"}},
@@ -1233,9 +1242,12 @@ func TestReplacesReader(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if strings.HasSuffix(name, ".s") {
+				switch filepath.Ext(name) {
+				case ".s":
 					p.SFiles = append(p.SFiles, name)
-				} else {
+				case ".syso":
+					p.SysoFiles = append(p.SysoFiles, name)
+				case ".go":
 					p.GoFiles = append(p.GoFiles, name)
 				}
 			}
@@ -1320,6 +1332,41 @@ func TestScan_readerKept(t *testing.T) {
 				t.Errorf("crypto/ed25519.GenerateKey uses = %v; want one %s\n%s", got, tt.want, stderr)
 			}
 		})
+	}
+}
+
+// TestScan_readerKeptOverlay checks that with -overlay in GOFLAGS, nothing
+// shows that a program keeps crypto/rand.Reader: the overlay can replace a
+// file's source with one that replaces the variable.
+//
+// Not parallel: t.Setenv sets GOFLAGS for the go command that scan runs.
+func TestScan_readerKeptOverlay(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":      "module c\n\ngo 1.27.5\n",
+		"main.go":     "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
+		"lib/lib.go":  "package lib\n\nimport (\n\t\"crypto/ed25519\"\n\t\"crypto/rand\"\n)\n\nfunc Gen() { ed25519.GenerateKey(rand.Reader) }\n",
+		"lib/seed.go": "package lib\n",
+		"seed.txt":    "package lib\n\nimport (\n\t\"bytes\"\n\t\"crypto/rand\"\n)\n\nfunc init() { rand.Reader = bytes.NewReader(make([]byte, 64)) }\n",
+	})
+	overlay := filepath.Join(dir, "overlay.json")
+	replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(dir, "lib", "seed.go"): filepath.Join(dir, "seed.txt")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, replace, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFLAGS", "-overlay="+overlay)
+
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--entry-points", "main"}, validatedTarget)...)
+	var got []string
+	for _, u := range r.Uses {
+		if u.Function == "crypto/ed25519.GenerateKey" {
+			got = append(got, u.Rule)
+		}
+	}
+	if len(got) != 1 || got[0] != "unassessed" {
+		t.Errorf("crypto/ed25519.GenerateKey uses = %v; want one unassessed\n%s", got, stderr)
 	}
 }
 
