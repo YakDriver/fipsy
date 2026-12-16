@@ -833,6 +833,12 @@ func (k *checker) byteLen(e ast.Expr, depth int) (int, bool) {
 	if tv.IsNil() {
 		return 0, true
 	}
+	// A map's or channel's len isn't the size make was given.
+	switch tv.Type.Underlying().(type) {
+	case *types.Slice, *types.Array:
+	default:
+		return 0, false
+	}
 	if a, ok := tv.Type.Underlying().(*types.Array); ok {
 		if int64(int(a.Len())) != a.Len() {
 			return 0, false
@@ -1215,8 +1221,15 @@ func hasGoto(c inspector.Cursor, v *types.Var) bool {
 			continue
 		}
 		for b := range f.Preorder((*ast.BranchStmt)(nil)) {
-			if b.Node().(*ast.BranchStmt).Tok == token.GOTO {
-				return true
+			if b.Node().(*ast.BranchStmt).Tok != token.GOTO {
+				continue
+			}
+			// A goto in a function literal jumps within it.
+			for g := range b.Enclosing((*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)) {
+				if g.Node() == f.Node() {
+					return true
+				}
+				break
 			}
 		}
 		return false

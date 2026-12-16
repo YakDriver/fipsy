@@ -402,10 +402,35 @@ again:
 	}
 }
 
-// xofLarge has a length past 32 bits. On a 32-bit host, fipsy doesn't
-// narrow it to 2.
-func xofLarge(b []byte) {
-	sha3.SumSHAKE128(b, 1<<32+2) // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+// xofLarge has a length past 32 bits, which fits in an int64 on any target.
+// On a 32-bit host, fipsy doesn't narrow it to 2.
+func xofLarge() {
+	var n int64 = 1<<32 + 2
+	h := sha3.NewSHAKE128() // want `crypto/sha3.NewSHAKE128 \(unassessed\)`
+	h.Read(make([]byte, n)) // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
+}
+
+// xofLengths has lengths of a map and a channel, which make's size doesn't
+// set.
+func xofLengths(b []byte) {
+	sha3.SumSHAKE128(b, len(make(map[string]int, 64))) // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+	sha3.SumSHAKE128(b, len(make(chan byte, 64)))      // want `crypto/sha3.SumSHAKE128 \(unassessed\)`
+	sha3.SumSHAKE128(b, len(make([]byte, 64)))         // want `crypto/sha3.SumSHAKE128 \(approved\)`
+}
+
+// xofNestedGoto reads once. The goto is in a function literal, so it can't
+// repeat the Read.
+func xofNestedGoto() {
+	h := sha3.NewSHAKE256()  // want `crypto/sha3.NewSHAKE256 \(unassessed\)`
+	h.Read(make([]byte, 64)) // want `\(\*crypto/sha3.SHAKE\).Read \(approved\)`
+	retry := func() {
+		n := 0
+	again:
+		if n++; n < 2 {
+			goto again
+		}
+	}
+	retry()
 }
 
 func readMore(s *sha3.SHAKE) { s.Read(make([]byte, 64)) } // want `\(\*crypto/sha3.SHAKE\).Read \(unassessed\)`
