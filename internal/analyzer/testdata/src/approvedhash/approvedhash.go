@@ -100,4 +100,22 @@ func deterministic(msg []byte, h crypto.Hash) {
 	k.Sign(nil, sum[:], h)              // want `\(\*crypto/ecdsa.PrivateKey\).Sign with hash: h \(unknown\)`
 	// A digest fipsy can't trace.
 	k.Sign(nil, msg, crypto.SHA256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	// A hash that's replaced, or that something else could replace, may
+	// not be the one its constructor made.
+	replaced := sha3.New256()         // want `crypto/sha3.New256 \(approved\)`
+	*replaced = *sha3.New512()        // want `crypto/sha3.New512 \(approved\)`
+	replaced.Write(msg)               // want `\(\*crypto/sha3.SHA3\).Write \(approved\)`
+	d := replaced.Sum(nil)            // want `\(\*crypto/sha3.SHA3\).Sum \(approved\)`
+	k.Sign(nil, d, crypto.SHA3_256)   // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	ecdsa.SignASN1(rand.Reader, k, d) // want `crypto/ecdsa.SignASN1 \(unassessed\)`
+	passed := sha3.New256()           // want `crypto/sha3.New256 \(approved\)`
+	replace(passed)
+	k.Sign(nil, passed.Sum(nil), crypto.SHA3_256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)` `\(\*crypto/sha3.SHA3\).Sum \(approved\)`
+	kept := sha3.New256()                         // want `crypto/sha3.New256 \(approved\)`
+	kept.Write(msg)                               // want `\(\*crypto/sha3.SHA3\).Write \(approved\)`
+	k.Sign(nil, kept.Sum(nil), crypto.SHA3_256)   // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\)` `\(\*crypto/sha3.SHA3\).Sum \(approved\)`
+}
+
+func replace(h *sha3.SHA3) {
+	*h = *sha3.New512() // want `crypto/sha3.New512 \(approved\)`
 }

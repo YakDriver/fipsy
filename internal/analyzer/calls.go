@@ -2158,10 +2158,7 @@ func (k *checker) digest(e ast.Expr, depth int) string {
 		if s, ok := k.pass.TypesInfo.Selections[sel]; !ok || s.Kind() != types.MethodVal {
 			return ""
 		}
-		if kind, name := k.hashValueKind(sel.X, depth+1); kind == hashApproved {
-			return name
-		}
-		return ""
+		return k.heldHash(sel.X, depth+1)
 	case *ast.Ident:
 		v := localVar(k.pass, x)
 		if v == nil || !k.digestKept(v) {
@@ -2170,6 +2167,65 @@ func (k *checker) digest(e ast.Expr, depth int) string {
 		return k.digest(k.locals.value(v), depth+1)
 	}
 	return ""
+}
+
+// heldHash returns the hash, by crypto.Hash constant name, of e, a
+// hash.Hash: a call of a constructor of SHA-2 or SHA-3 in the module, or a
+// local variable holding one that only hashMethods use. Anything else could
+// replace the hash, as by *h = *sha3.New512() or a function that's passed
+// it. Otherwise it returns "".
+func (k *checker) heldHash(e ast.Expr, depth int) string {
+	if depth > maxDepth {
+		return ""
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		if len(x.Args) == 0 {
+			if kind, name := k.hashKind(x.Fun, depth+1); kind == hashApproved {
+				return name
+			}
+		}
+	case *ast.Ident:
+		v := localVar(k.pass, x)
+		if v == nil || !k.hashHeld(v) {
+			return ""
+		}
+		if rhs := k.locals.value(v); rhs != nil {
+			return k.heldHash(rhs, depth+1)
+		}
+	}
+	return ""
+}
+
+// hashMethods are the hash.Hash methods, and io.ByteWriter's and
+// io.StringWriter's, which can't replace the hash.
+var hashMethods = []string{"Write", "WriteByte", "WriteString", "Sum", "Reset", "Size", "BlockSize"}
+
+// hashHeld reports whether every use of v, a local variable holding a hash,
+// calls one of hashMethods on it.
+func (k *checker) hashHeld(v *types.Var) bool {
+	for _, c := range k.locals.uses[v] {
+		n, p := c.Node(), c.Parent()
+		for {
+			paren, ok := p.Node().(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			n, p = paren, p.Parent()
+		}
+		sel, ok := p.Node().(*ast.SelectorExpr)
+		if !ok || sel.X != n || !slices.Contains(hashMethods, sel.Sel.Name) {
+			return false
+		}
+		if s, ok := k.pass.TypesInfo.Selections[sel]; !ok || s.Kind() != types.MethodVal {
+			return false
+		}
+		call, ok := p.Parent().Node().(*ast.CallExpr)
+		if !ok || call.Fun != sel {
+			return false
+		}
+	}
+	return true
 }
 
 // digestKept reports whether every use of v, a local variable holding a
