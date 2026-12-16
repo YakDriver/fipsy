@@ -18,7 +18,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/scanner"
 	"time"
+	"unicode"
 
 	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/config"
@@ -1236,21 +1238,11 @@ func asmReplacesReader(dir, path string, seen map[string]bool) (bool, error) {
 	if bytes.Contains(src, []byte("crypto∕rand")) {
 		return true, nil
 	}
-	// The assembler's tokenizer skips spaces and comments between # and
-	// the directive's name, and between the name and its argument.
-	for line := range strings.Lines(stripAsmComments(string(src))) {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "#")
-		if !ok {
-			continue
-		}
-		rest, ok = strings.CutPrefix(strings.TrimSpace(rest), "include")
-		if !ok {
-			continue
-		}
-		name, err := strconv.Unquote(strings.TrimSpace(rest))
-		if err != nil {
-			return true, nil // An include fipsy can't read.
-		}
+	includes, ok := asmIncludes(path, src)
+	if !ok {
+		return true, nil // An include fipsy can't read.
+	}
+	for _, name := range includes {
 		inc := name
 		if !filepath.IsAbs(inc) {
 			inc = filepath.Join(dir, name)
@@ -1268,33 +1260,49 @@ func asmReplacesReader(dir, path string, seen map[string]bool) (bool, error) {
 	return false, nil
 }
 
-// stripAsmComments replaces the // and /* */ comments in assembly source
-// with spaces, keeping line breaks.
-func stripAsmComments(src string) string {
-	var b strings.Builder
-	for i := 0; i < len(src); i++ {
-		switch {
-		case strings.HasPrefix(src[i:], "//"):
-			for i < len(src) && src[i] != '\n' {
-				i++
+// asmIncludes returns the files that the #include directives in src, the
+// assembly at path, name. It tokenizes src as the assembler does, with
+// text/scanner, so comments and quoted strings are read as they are there.
+// A directive starts a line, and spaces and comments can separate #,
+// include, and the name. ok is false for an include whose name isn't a
+// string fipsy can unquote.
+func asmIncludes(path string, src []byte) (names []string, ok bool) {
+	var s scanner.Scanner
+	s.Init(bytes.NewReader(src))
+	s.Filename = path
+	s.Whitespace = 1<<'\t' | 1<<'\r' | 1<<' '
+	s.Mode = scanner.ScanChars | scanner.ScanFloats | scanner.ScanIdents | scanner.ScanInts | scanner.ScanStrings | scanner.ScanComments
+	s.IsIdentRune = func(ch rune, i int) bool {
+		return unicode.IsLetter(ch) || ch == '_' || ch == '·' || ch == '∕' || i > 0 && unicode.IsDigit(ch)
+	}
+	s.Error = func(*scanner.Scanner, string) {}
+	next := func() rune {
+		for {
+			if tok := s.Scan(); tok != scanner.Comment {
+				return tok
 			}
-			if i < len(src) {
-				b.WriteByte('\n')
-			}
-		case strings.HasPrefix(src[i:], "/*"):
-			end := strings.Index(src[i+2:], "*/")
-			if end < 0 {
-				end = len(src) - i - 2
-			}
-			comment := src[i : i+2+end]
-			b.WriteString(strings.Repeat("\n", strings.Count(comment, "\n")))
-			b.WriteByte(' ')
-			i += 2 + end + 1
-		default:
-			b.WriteByte(src[i])
 		}
 	}
-	return b.String()
+	lineStart := true
+	for tok := next(); tok != scanner.EOF; tok = next() {
+		if tok != '#' || !lineStart {
+			lineStart = tok == '\n'
+			continue
+		}
+		lineStart = false
+		if next() != scanner.Ident || s.TokenText() != "include" {
+			continue
+		}
+		if next() != scanner.String {
+			return nil, false
+		}
+		name, err := strconv.Unquote(s.TokenText())
+		if err != nil {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	return names, true
 }
 
 // fileReplacesReader reports whether f can replace crypto/rand.Reader, as

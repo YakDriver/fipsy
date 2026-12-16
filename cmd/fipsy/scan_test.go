@@ -1223,6 +1223,9 @@ func TestReplacesReader(t *testing.T) {
 		{name: "assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"textflag.h\"\n#include \"r.h\"\n\nTEXT ·f(SB),NOSPLIT,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
 		{name: "spaced assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "# include \"r.h\"\n#\tinclude /* a comment */ \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
 		{name: "commented assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "/* a\ncomment */ #include \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		// A comment marker in a string isn't a comment.
+		{name: "quoted comment marker", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#define UNUSED \"/*\"\n#include \"r.h\"\n\nTEXT ·f(SB),0,$0\n\tLOAD\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}, want: true},
+		{name: "commented-out include", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "// #include \"r.h\"\n/* #include \"r.h\" */\n\nTEXT ·f(SB),0,$0\n\tRET\n", "r.h": "#define LOAD MOVQ crypto∕rand·Reader(SB), AX\n"}},
 		{name: "missing assembly header", files: map[string]string{"p.go": "package p\n\nfunc f()\n", "p_amd64.s": "#include \"../elsewhere/r.h\"\n\nTEXT ·f(SB),0,$0\n\tRET\n"}, want: true},
 		{name: "syso", files: map[string]string{"p.go": "package p\n", "p_amd64.syso": "\x7fELF"}, want: true},
 		// An import path can be a raw string or use escapes.
