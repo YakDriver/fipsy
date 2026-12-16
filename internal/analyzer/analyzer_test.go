@@ -45,6 +45,10 @@ var fixtures = []struct {
 		cfg: analyzer.Config{Module: "v1.26.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedtestrandom": false}},
 	},
 	{
+		name: "testing/cryptotest with module v1.0.0", pkg: "approvedtestrandomv100",
+		cfg: analyzer.Config{Module: "v1.0.0", FailOn: policy.Classes, CustomRand: map[string]bool{"approvedtestrandomv100": false}},
+	},
+	{
 		name: "services that rely on the DRBG in a program that links testing/cryptotest", pkg: "approvedtestlinked",
 		cfg: analyzer.Config{
 			Module: "v1.26.0", FailOn: policy.Classes,

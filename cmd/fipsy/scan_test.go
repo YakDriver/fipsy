@@ -1160,6 +1160,9 @@ func TestScan_testRandom(t *testing.T) {
 		"go.mod":     "module c\n\ngo 1.27.5\n",
 		"main.go":    "package main\n\nimport \"c/lib\"\n\nfunc main() { lib.Gen() }\n",
 		"lib/lib.go": "package lib\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc Gen() { rsa.GenerateKey(rand.Reader, 2048) }\n",
+		// tool links testing/cryptotest, but SetGlobalRandom panics outside
+		// a test binary.
+		"tool/main.go": "package main\n\nimport (\n\t_ \"testing/cryptotest\"\n\n\t\"c/lib\"\n)\n\nfunc main() { lib.Gen() }\n",
 		// check's test binary links lib and testing/cryptotest, but lib
 		// itself doesn't import testing/cryptotest.
 		"check/check.go":      "package check\n",
@@ -1170,7 +1173,7 @@ func TestScan_testRandom(t *testing.T) {
 		args []string
 		want string
 	}{
-		// Without tests, only main links lib.
+		// Without tests, main and tool link lib.
 		{name: "default", want: "rsa-keygen-5581"},
 		// check's test binary links lib and testing/cryptotest.
 		{name: "with tests", args: []string{"--include-tests"}, want: "unassessed"},

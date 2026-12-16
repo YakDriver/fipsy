@@ -1069,11 +1069,13 @@ func importable(p listedPackage) bool {
 	return !p.Standard && !slices.Contains(strings.Split(p.ImportPath, "/"), "internal")
 }
 
-// testRandom returns the packages that a program in pkgs links when that
-// program also links testing/cryptotest, so a test can replace the
-// module's DRBG output with SetGlobalRandom. A program is a main package,
-// including a test binary in a -test listing. Keys are package paths
-// without a test variant's suffix.
+// testRandom returns the packages that a test binary in pkgs links when
+// that binary also links testing/cryptotest, so a test can replace the
+// module's DRBG output with SetGlobalRandom. It panics in any other
+// program. A test binary is the main package the go command generates in a
+// -test listing, whose import path ends in .test. Keys are package paths
+// without a test variant's suffix. The map isn't nil, so the analyzer
+// trusts it.
 func testRandom(pkgs []listedPackage) map[string]bool {
 	byID := map[string]listedPackage{}
 	for _, p := range pkgs {
@@ -1098,7 +1100,7 @@ func testRandom(pkgs []listedPackage) map[string]bool {
 	}
 	var roots []string
 	for _, p := range pkgs {
-		if p.Name == "main" && visit(p.ImportPath) {
+		if p.Name == "main" && strings.HasSuffix(p.ImportPath, ".test") && visit(p.ImportPath) {
 			roots = append(roots, p.ImportPath)
 		}
 	}

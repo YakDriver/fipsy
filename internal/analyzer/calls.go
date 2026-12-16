@@ -238,12 +238,19 @@ var drbgServices = []string{
 	"crypto/cipher.NewGCMWithRandomNonce",
 }
 
-// testRandom reports whether a program that links the package can call
+// testRandom reports whether a test binary that links the package can call
 // testing/cryptotest.SetGlobalRandom, which replaces the module's DRBG output
-// with a deterministic stream for the rest of a test.
+// with a deterministic stream for the rest of a test. With module v1.0.0 or
+// v1.0.1, it panics first
+// (https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/rand/rand_fips140v1.0.go).
+// Without the scanner's programs, as in fipsy-vet, a package that imports
+// testing/cryptotest counts.
 func (k *checker) testRandom() bool {
-	if k.cfg.TestRandom[k.pass.Pkg.Path()] {
-		return true
+	if k.cfg.Module == "v1.0.0" || k.cfg.Module == "v1.0.1" {
+		return false
+	}
+	if k.cfg.TestRandom != nil {
+		return k.cfg.TestRandom[k.pass.Pkg.Path()]
 	}
 	return imports(k.pass.Pkg, "testing/cryptotest", map[*types.Package]bool{})
 }
