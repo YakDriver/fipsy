@@ -1,5 +1,5 @@
 // Package approved uses approved services: SHA-2 and SHA-3 digests, HMAC,
-// HKDF, PBKDF2, ML-KEM, AES modes, and key generation.
+// HKDF, PBKDF2, ML-KEM, AES modes, key generation, and signatures.
 // The fixture puts every class in fail_on, so each use gets a diagnostic.
 package approved
 
@@ -24,6 +24,8 @@ import (
 	"crypto/sha512"
 	"hash"
 	"hash/fnv"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func digests(b []byte) {
@@ -167,4 +169,124 @@ func keygen(bits int, c elliptic.Curve, seed []byte) {
 func replaceReader() {
 	rand.Reader = bytes.NewReader(make([]byte, 64))
 	ed25519.GenerateKey(rand.Reader) // want `crypto/ed25519.GenerateKey \(unassessed\)`
+}
+
+func signatures(msg, digest, sig, seed []byte, parsed *rsa.PrivateKey, c elliptic.Curve, pub ed25519.PublicKey, edk ed25519.PrivateKey) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 3072)                                  // want `crypto/rsa.GenerateKey \(approved\)`
+	rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest)                             // want `crypto/rsa.SignPKCS1v15 \(approved\): RSA signature generation and verification`
+	rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA512, digest, sig)                // want `crypto/rsa.VerifyPKCS1v15 \(approved\)`
+	rsa.VerifyPKCS1v15(priv.Public().(*rsa.PublicKey), crypto.SHA224, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 \(approved\)` `\(\*crypto/rsa.PrivateKey\).Public \(unassessed\)`
+	priv.Sign(rand.Reader, digest, crypto.SHA384)                                  // want `\(\*crypto/rsa.PrivateKey\).Sign \(approved\)`
+	// Hashes CAVP didn't test with RSA signatures break no rule, but they
+	// aren't approved.
+	rsa.SignPKCS1v15(nil, priv, crypto.SHA3_256, digest)   // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
+	rsa.SignPKCS1v15(nil, priv, crypto.SHA512_256, digest) // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
+	// PSS hashes with (crypto.Hash).New, which returns the implementation
+	// registered last.
+	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) // want `crypto/rsa.VerifyPSS \(unassessed\)`
+	// A key of a size CAVP didn't test, or one fipsy can't trace.
+	untested, _ := rsa.GenerateKey(rand.Reader, 2560)           // want `crypto/rsa.GenerateKey \(unassessed\)`
+	rsa.SignPKCS1v15(nil, untested, crypto.SHA256, digest)      // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
+	multi, _ := rsa.GenerateMultiPrimeKey(rand.Reader, 2, 2048) // want `crypto/rsa.GenerateMultiPrimeKey \(approved\)`
+	rsa.SignPKCS1v15(nil, multi, crypto.SHA256, digest)         // want `crypto/rsa.SignPKCS1v15 \(approved\)`
+	rsa.SignPKCS1v15(nil, parsed, crypto.SHA256, digest)        // want `crypto/rsa.SignPKCS1v15 with key: parsed \(unknown\)`
+
+	ek, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P384 \(unassessed\)`
+	sum := sha256.Sum256(msg)                                // want `crypto/sha256.Sum256 \(approved\)`
+	ecdsa.SignASN1(rand.Reader, ek, sum[:])                  // want `crypto/ecdsa.SignASN1 \(approved\): ECDSA signature generation and verification`
+	ecdsa.VerifyASN1(&ek.PublicKey, sum[:], sig)             // want `crypto/ecdsa.VerifyASN1 \(approved\)`
+	h := sha3.New256()                                       // want `crypto/sha3.New256 \(approved\)`
+	h.Write(msg)                                             // want `\(\*crypto/sha3.SHA3\).Write \(approved\)`
+	d := h.Sum(nil)                                          // want `\(\*crypto/sha3.SHA3\).Sum \(approved\)`
+	ek.Sign(bytes.NewReader(seed), d, crypto.SHA3_256)       // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(approved\)`
+	// Any code can set crypto/rand.Reader to nil, which makes the
+	// signature deterministic.
+	ek.Sign(rand.Reader, d, crypto.SHA3_256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	ecdsa.Sign(rand.Reader, ek, d)           // want `crypto/ecdsa.Sign \(approved\)`
+	// A deterministic signature hashes with (crypto.Hash).New.
+	ek.Sign(nil, d, crypto.SHA256) // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	// A digest fipsy can't trace, part of one, one after a prefix, or one
+	// that's changed.
+	ecdsa.SignASN1(rand.Reader, ek, digest)     // want `crypto/ecdsa.SignASN1 \(unassessed\)`
+	part := sha512.Sum512(msg)                  // want `crypto/sha512.Sum512 \(approved\)`
+	ecdsa.SignASN1(rand.Reader, ek, part[:32])  // want `crypto/ecdsa.SignASN1 \(unassessed\)`
+	ecdsa.SignASN1(rand.Reader, ek, h.Sum(msg)) // want `crypto/ecdsa.SignASN1 \(unassessed\)` `\(\*crypto/sha3.SHA3\).Sum \(approved\)`
+	changed := sha256.Sum256(msg)               // want `crypto/sha256.Sum256 \(approved\)`
+	changed[0] ^= 1
+	ecdsa.SignASN1(rand.Reader, ek, changed[:]) // want `crypto/ecdsa.SignASN1 \(unassessed\)`
+	// A key on a curve fipsy can't trace, or whose curve is changed.
+	other, _ := ecdsa.GenerateKey(c, rand.Reader)               // want `crypto/ecdsa.GenerateKey \(unassessed\)`
+	ecdsa.VerifyASN1(&other.PublicKey, sum[:], sig)             // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+	moved, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	moved.Curve = c
+	ecdsa.VerifyASN1(&moved.PublicKey, sum[:], sig) // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+
+	ed25519.Sign(edk, msg)                                                      // want `crypto/ed25519.Sign \(approved\): EdDSA signature generation and verification`
+	ed25519.Verify(pub, msg, sig)                                               // want `crypto/ed25519.Verify \(approved\)`
+	edk.Sign(nil, msg, crypto.Hash(0))                                          // want `\(crypto/ed25519.PrivateKey\).Sign \(approved\)`
+	edk.Sign(nil, digest, crypto.SHA512)                                        // want `\(crypto/ed25519.PrivateKey\).Sign \(approved\)`
+	edk.Sign(nil, digest, &ed25519.Options{Hash: crypto.SHA512, Context: "ph"}) // want `\(crypto/ed25519.PrivateKey\).Sign \(approved\)`
+	ed25519.VerifyWithOptions(pub, msg, sig, &ed25519.Options{})                // want `crypto/ed25519.VerifyWithOptions \(approved\)`
+	// Ed25519ctx, and a hash Sign rejects.
+	edk.Sign(nil, msg, &ed25519.Options{Context: "ctx"}) // want `\(crypto/ed25519.PrivateKey\).Sign with context: "ctx" \(not-allowed\)`
+	edk.Sign(nil, msg, crypto.SHA256)                    // want `\(crypto/ed25519.PrivateKey\).Sign \(unassessed\)`
+	// Nil options panic.
+	edk.Sign(nil, msg, nil) // want `\(crypto/ed25519.PrivateKey\).Sign \(unassessed\)`
+	var none *ed25519.Options = nil
+	ed25519.VerifyWithOptions(pub, msg, sig, none) // want `crypto/ed25519.VerifyWithOptions \(unassessed\)`
+}
+
+// signed returns the public half of a key it signs with.
+func signed(msg []byte) crypto.PublicKey {
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(msg)                                // want `crypto/sha256.Sum256 \(approved\)`
+	ecdsa.SignASN1(rand.Reader, ek, sum[:])                  // want `crypto/ecdsa.SignASN1 \(approved\)`
+	return ek.Public()                                       // want `\(\*crypto/ecdsa.PrivateKey\).Public \(unassessed\)`
+}
+
+// verifier returns public keys with a function that verifies with them.
+// The caller can replace a key, such as with a parsed one, before calling
+// the function.
+func verifier(digest, sig []byte) (*rsa.PublicKey, *ecdsa.PublicKey, func()) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)            // want `crypto/rsa.GenerateKey \(approved\)`
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	pub, epub := &priv.PublicKey, &ek.PublicKey
+	sum := sha256.Sum256(digest) // want `crypto/sha256.Sum256 \(approved\)`
+	return pub, epub, func() {
+		rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: pub \(unknown\)`
+		ecdsa.VerifyASN1(epub, sum[:], sig)                 // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+	}
+}
+
+// kept passes keys to functions that keep them, so code can change them
+// later, and returns keys from a function literal, whose caller can change
+// them and call it again.
+func kept(digest, sig []byte) func() (*rsa.PublicKey, *ecdsa.PublicKey) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)                   // want `crypto/rsa.GenerateKey \(approved\)`
+	ssh.NewPublicKey(&priv.PublicKey)                               // want `golang.org/x/crypto/ssh.NewPublicKey \(unassessed\)`
+	rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: &priv.PublicKey \(unknown\)`
+
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)             // want `crypto/rsa.GenerateKey \(approved\)`
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(digest)                             // want `crypto/sha256.Sum256 \(approved\)`
+	return func() (*rsa.PublicKey, *ecdsa.PublicKey) {
+		pub, epub := &key.PublicKey, &ek.PublicKey
+		rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: pub \(unknown\)`
+		ecdsa.VerifyASN1(epub, sum[:], sig)                 // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+		return pub, epub
+	}
+}
+
+// named returns keys through named results and a bare return, with a
+// function that verifies with them.
+func named(digest, sig []byte) (pub *rsa.PublicKey, epub *ecdsa.PublicKey, verify func()) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)            // want `crypto/rsa.GenerateKey \(approved\)`
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(approved\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(digest)                             // want `crypto/sha256.Sum256 \(approved\)`
+	pub, epub = &priv.PublicKey, &ek.PublicKey
+	verify = func() {
+		rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA256, digest, sig) // want `crypto/rsa.VerifyPKCS1v15 with key: &priv.PublicKey \(unknown\)`
+		ecdsa.VerifyASN1(&ek.PublicKey, sum[:], sig)                    // want `crypto/ecdsa.VerifyASN1 \(unassessed\)`
+	}
+	return
 }

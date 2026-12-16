@@ -118,6 +118,10 @@ func TestApprovedRule_functions(t *testing.T) {
 func declared(pkg *types.Package, fn string) bool {
 	recv, method, isMethod := strings.Cut(fn, ").")
 	if !isMethod {
+		// A method with a value receiver, such as "PrivateKey.Sign".
+		recv, method, isMethod = strings.Cut(fn, ".")
+	}
+	if !isMethod {
 		f, ok := pkg.Scope().Lookup(fn).(*types.Func)
 		return ok && f.Exported()
 	}

@@ -11,6 +11,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 )
 
 func keygen(seed []byte) {
@@ -18,4 +19,12 @@ func keygen(seed []byte) {
 	ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(unassessed\)` `crypto/elliptic.P256 \(unassessed\)`
 	ed25519.GenerateKey(nil)                        // want `crypto/ed25519.GenerateKey \(unassessed\)`
 	rsa.GenerateKey(bytes.NewReader(seed), 2048)    // want `crypto/rsa.GenerateKey with random: bytes.NewReader\(seed\) \(not-allowed\)`
+}
+
+// Signing reads the caller's source, but verifying reads none.
+func signatures(msg, sig []byte) {
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // want `crypto/ecdsa.GenerateKey \(unassessed\)` `crypto/elliptic.P256 \(unassessed\)`
+	sum := sha256.Sum256(msg)                                // want `crypto/sha256.Sum256 \(approved\)`
+	ecdsa.SignASN1(rand.Reader, ek, sum[:])                  // want `crypto/ecdsa.SignASN1 \(unassessed\)`
+	ecdsa.VerifyASN1(&ek.PublicKey, sum[:], sig)             // want `crypto/ecdsa.VerifyASN1 \(approved\)`
 }

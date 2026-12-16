@@ -660,6 +660,15 @@ var approvedRules = []Rule{
 	approved("ecdsa-keygen-5247", v10, "crypto/ecdsa", ecdsaKeygen+v10Keygen, "GenerateKey"),
 	approved("ed25519-keygen-5247", v10, "crypto/ed25519", ed25519Keygen+v10Keygen, "GenerateKey"),
 	approved("x-ed25519-keygen-5247", v10, "golang.org/x/crypto/ed25519", ed25519Keygen+v10Keygen+forwards, "GenerateKey"),
+	approved("rsa-sig-5581", v126, "crypto/rsa", rsaSig+v126Sig, rsaSigFuncs...),
+	approved("ecdsa-sig-5581", v126, "crypto/ecdsa", ecdsaSig+v126Sig, ecdsaSigFuncs...),
+	approved("ed25519-sig-5581", v126, "crypto/ed25519", ed25519Sig+v126Sig+keyOrigin, ed25519SigFuncs...),
+	approved("x-ed25519-sig-5581", v126, "golang.org/x/crypto/ed25519", ed25519Sig+v126Sig+keyOrigin+forwards, "Sign", "Verify"),
+	approved("mldsa-sig-5581", v126, "crypto/mldsa", mldsaSig, mldsaSigFuncs...),
+	approved("rsa-sig-5247", v10, "crypto/rsa", rsaSig+v10Sig, rsaSigFuncs...),
+	approved("ecdsa-sig-5247", v10, "crypto/ecdsa", ecdsaSig+v10Sig, ecdsaSigFuncs...),
+	approved("ed25519-sig-5247", v10, "crypto/ed25519", ed25519Sig+v10Sig+keyOrigin, ed25519SigFuncs...),
+	approved("x-ed25519-sig-5247", v10, "golang.org/x/crypto/ed25519", ed25519Sig+v10Sig+keyOrigin+forwards, "Sign", "Verify"),
 	approved("mlkem-5581", v126, "crypto/mlkem", mlkemv126, mlkemFuncs...),
 	approved("mlkem-5247", v10, "crypto/mlkem", mlkemv10, mlkemFuncs...),
 }
@@ -675,6 +684,15 @@ var (
 		"(*SHA3).Write", "(*SHA3).Sum", "(*SHA3).Reset", "(*SHA3).Size", "(*SHA3).BlockSize",
 	}
 	hkdfFuncs = []string{"Key", "Extract", "Expand"}
+	// PKCS #1 v1.5 signatures. PSS hashes with (crypto.Hash).New, which
+	// returns the implementation registered last.
+	rsaSigFuncs   = []string{"SignPKCS1v15", "VerifyPKCS1v15", "(*PrivateKey).Sign"}
+	ecdsaSigFuncs = []string{"SignASN1", "Sign", "VerifyASN1", "Verify", "(*PrivateKey).Sign"}
+	// Sign and Verify are pure Ed25519. PrivateKey.Sign and
+	// VerifyWithOptions are approved only with options for pure Ed25519 or
+	// Ed25519ph, not Ed25519ctx (Security Policy Table 8).
+	ed25519SigFuncs = []string{"Sign", "Verify", "VerifyWithOptions", "PrivateKey.Sign"}
+	mldsaSigFuncs   = []string{"(*PrivateKey).Sign", "(*PrivateKey).SignDeterministic", "Verify"}
 	// Modes over a block from crypto/aes.NewCipher, and NewGCM only when
 	// the AEAD only decrypts. The block's own Encrypt and Decrypt are ECB,
 	// and aes.NewCipher makes a key schedule, not the service.
@@ -716,6 +734,14 @@ const (
 	v126Keygen    = ": the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
 	v10Keygen     = ": the Key Generation service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Where Go reads the caller's source, even crypto/rand.Reader, a variable any code can replace, the use is unassessed."
 	mldsaKeygen   = "ML-DSA key generation (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87: the ML-DSA Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+
+	rsaSig     = "RSA signature generation and verification (FIPS 186-5) with PKCS #1 v1.5 padding, SHA2-224, SHA2-256, SHA2-384, or SHA2-512, and a key from RSA key generation with a 2,048-, 3,072-, or 4,096-bit modulus and two primes, the combinations CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registration for the module lists all four"
+	ecdsaSig   = "ECDSA signature generation and verification (FIPS 186-5) with a key from ECDSA key generation on P-224, P-256, P-384, or P-521 and a digest from SHA-2 or SHA-3 in the module, in a program with cryptocustomrand off, where signing ignores the caller's random source and uses the module's DRBG"
+	ed25519Sig = "EdDSA signature generation and verification (FIPS 186-5) on Ed25519, pure or prehashed (Ed25519ph). Ed25519ctx isn't approved (Table 8)"
+	v126Sig    = ": the Digital Signature service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	v10Sig     = ": the Digital Signature service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+	keyOrigin  = " fipsy doesn't check where the key comes from, and the certificate gives no assurance for keys loaded from outside the module."
+	mldsaSig   = "ML-DSA signature generation, hedged or deterministic, and verification (FIPS 204) with ML-DSA-44, ML-DSA-65, or ML-DSA-87, of a message with a context or of an external μ: the ML-DSA Hedged Sign, Deterministic Sign, and Signature Verification services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Signing uses the module's DRBG whatever io.Reader it's given." + keyOrigin
 
 	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
 	aesv10  = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
@@ -1054,6 +1080,22 @@ var notApprovedHashFuncs = []string{
 	"hash/adler32.New",
 	"hash/crc32.NewIEEE",
 	"hash/fnv.New32", "hash/fnv.New32a", "hash/fnv.New64", "hash/fnv.New64a", "hash/fnv.New128", "hash/fnv.New128a",
+}
+
+// approvedSumFuncs return a digest of SHA-2 or SHA-3 as an array.
+// golang.org/x/crypto/sha3 forwards to crypto/sha3 at the versions where
+// RuleFor doesn't report it.
+var approvedSumFuncs = []string{
+	"crypto/sha256.Sum224", "crypto/sha256.Sum256",
+	"crypto/sha512.Sum384", "crypto/sha512.Sum512", "crypto/sha512.Sum512_224", "crypto/sha512.Sum512_256",
+	"crypto/sha3.Sum224", "crypto/sha3.Sum256", "crypto/sha3.Sum384", "crypto/sha3.Sum512",
+	"golang.org/x/crypto/sha3.Sum224", "golang.org/x/crypto/sha3.Sum256", "golang.org/x/crypto/sha3.Sum384", "golang.org/x/crypto/sha3.Sum512",
+}
+
+// ApprovedSumFunc reports whether function, by full name, returns a digest
+// of an approved hash as an array, such as crypto/sha256.Sum256.
+func ApprovedSumFunc(function string) bool {
+	return slices.Contains(approvedSumFuncs, function)
 }
 
 // NotApprovedHashFunc reports whether function, by full name, is a standard

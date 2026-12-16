@@ -105,6 +105,7 @@ var cases = []struct {
 	{"rsaEncryptPKCS1v15", rsaEncryptPKCS1v15},
 	{"rsaDecryptPKCS1v15", rsaDecryptPKCS1v15},
 	{"ecdsaSign", ecdsaSign},
+	{"ecdsaSignDigest", ecdsaSignDigest},
 	{"ecdsaSignDeterministic", ecdsaSignDeterministic},
 	{"ecdsaSignDeterministicSHA1", ecdsaSignDeterministicSHA1},
 	{"ecdsaSignRandomSHA1", ecdsaSignRandomSHA1},
@@ -680,6 +681,22 @@ func ecdsaSign() error {
 	}
 	_, err = ecdsa.SignASN1(rand.Reader, k, make([]byte, 32))
 	return err
+}
+
+func ecdsaSignDigest() error {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256([]byte("message"))
+	sig, err := ecdsa.SignASN1(rand.Reader, k, digest[:])
+	if err != nil {
+		return err
+	}
+	if !ecdsa.VerifyASN1(&k.PublicKey, digest[:], sig) {
+		return errors.New("ecdsa: signature doesn't verify")
+	}
+	return nil
 }
 
 func ecdsaSignDeterministic() error {
