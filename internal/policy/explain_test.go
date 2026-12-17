@@ -182,6 +182,15 @@ func TestExplain_services(t *testing.T) {
 			t.Errorf("%s: HPKE ID check fails %q", id, c.Fails)
 		}
 	}
+	// A loop is allowed around the SHAKE's declaration, not between it and
+	// the Read.
+	if c := check("shake-5581", "(*crypto/sha3.SHAKE).Read", "p, and the SHAKE"); !strings.Contains(c.Requires, "in no loop whose body doesn't declare the variable") {
+		t.Errorf("shake-5581 Read = %q", c.Requires)
+	}
+	// cryptoHash reports hash-registered for the hashes these run.
+	if e, _ := policy.Explain("hash-registered"); !strings.Contains(e.Covers, "RSA-PSS, RSA-OAEP, or a deterministic ECDSA signature") {
+		t.Errorf("hash-registered covers %q", e.Covers)
+	}
 	// (*rsa.PrivateKey).Decrypt's options choose PKCS #1 v1.5 decryption.
 	if c := check("rsa-pkcs1v15-encryption", "(*crypto/rsa.PrivateKey).Decrypt", "opts"); !slices.Equal(c.Fails, []string{"rsa-pkcs1v15-encryption"}) {
 		t.Errorf("rsa-pkcs1v15-encryption: Decrypt opts check fails %q", c.Fails)

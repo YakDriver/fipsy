@@ -32,8 +32,9 @@ type Check struct {
 	// Requires says what passes the check.
 	Requires string `json:"requires"`
 	// Fails are the rules for a value that fails the check, and Unknown the
-	// rule for a value fipsy can't resolve. Either is empty when such a
-	// use gets no finding, which leaves it unassessed.
+	// rule for a value fipsy can't resolve, as every argument of a function
+	// value is. Either is empty when such a use gets no finding, which
+	// leaves it unassessed.
 	Fails   []string `json:"fails,omitempty"`
 	Unknown string   `json:"unknown,omitempty"`
 }
@@ -471,7 +472,7 @@ var checks = []Check{
 	{
 		Functions: []string{"(*crypto/sha3.SHAKE).Read"},
 		Argument:  "p, and the SHAKE",
-		Requires:  fmt.Sprintf("p is %d to %s bytes long, and this Read is the SHAKE's only one: the SHAKE is a call of %s, or a local variable assigned one that nothing but Write, Reset, BlockSize, and this Read uses, and the Read can't repeat, as in a loop around the variable's declaration, a function literal, a go statement, or a function with a goto.", XOFMinBytes, number(XOFMaxBytes), list(XOFConstructors, "or")),
+		Requires:  fmt.Sprintf("p is %d to %s bytes long, and this Read is the SHAKE's only one. The SHAKE is a call of %s, or a local variable assigned one that nothing but Write, Reset, BlockSize, and this Read uses. For a variable, the Read can't repeat: it's in no loop whose body doesn't declare the variable, and in no function literal or go statement that starts after the declaration, no use of the variable is in one, and the function that declares it has no goto.", XOFMinBytes, number(XOFMaxBytes), list(XOFConstructors, "or")),
 	},
 	{
 		Functions: []string{"(crypto.Hash).New"},
@@ -597,7 +598,7 @@ var explanations = func() map[string]Explanation {
 			Fix:    "Don't register a hash: call its constructor, such as crypto/sha256.New, where it's needed. If the registration is right, waive the use as accepted-risk.",
 		},
 		"hash-registered": {
-			Covers: "(crypto.Hash).New on SHA-3 when golang.org/x/crypto/sha3 before v0.44.0, whose init registers its own SHA-3, may be in the build.",
+			Covers: "(crypto.Hash).New on a SHA-3 constant, and a SHA-3 crypto.Hash that RSA-PSS, RSA-OAEP, or a deterministic ECDSA signature runs through it, when golang.org/x/crypto/sha3 before v0.44.0, whose init registers its own SHA-3, may be in the build.",
 			Fix:    "Update golang.org/x/crypto to v0.44.0 or later, or call crypto/sha3's constructors.",
 		},
 		"gcm-nonce": {

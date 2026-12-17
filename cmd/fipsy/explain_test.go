@@ -95,6 +95,7 @@ func TestExplain(t *testing.T) {
 			id:       "hmac-5581",
 			evidence: []string{"referenced"},
 			want: []string{
+				"Checks, where every argument of a function value, such as f := hmac.New, is unresolved:\n  - hash (crypto/hmac.New): A constructor of SHA-2 or SHA-3",
 				"  - key (crypto/hmac.New): At least 14 bytes (112 bits)",
 				"    Fails: hmac-key. Unresolved: hmac-unknown.\n",
 				"Not approved, even when every check passes, if:\n  - fipsy doesn't know the target's module.",

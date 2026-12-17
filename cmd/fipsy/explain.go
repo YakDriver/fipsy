@@ -211,7 +211,7 @@ func (r explainReport) text(w io.Writer) error {
 	}
 	fmt.Fprintf(&b, "\nCovers: %s\n", r.Covers)
 	if len(r.Checks) > 0 {
-		b.WriteString("\nChecks:\n")
+		b.WriteString("\nChecks, where every argument of a function value, such as f := hmac.New, is unresolved:\n")
 		for _, c := range r.Checks {
 			fmt.Fprintf(&b, "  - %s (%s): %s\n", c.Argument, strings.Join(c.Functions, ", "), c.Requires)
 			if len(c.Fails) == 0 && c.Unknown == "" {
