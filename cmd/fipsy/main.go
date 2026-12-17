@@ -135,6 +135,7 @@ const (
 	formatJSON     format = "json"
 	formatText     format = "text"
 	formatMarkdown format = "markdown"
+	formatSARIF    format = "sarif"
 )
 
 // formatFlag is the --format flag. Set rejects a format the command doesn't

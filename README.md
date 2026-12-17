@@ -13,7 +13,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for CI and editors. |
 | `fipsy rules [--module v]` | Lists the build checks and rules, with their module versions and sources. |
 
-`fipsy scan` and `fipsy binary` print JSON by default, text with `--format text`, or an audit summary with `--format markdown`. They exit 0 when clean, 1 for findings, and 2 on error.
+`fipsy scan` and `fipsy binary` print JSON by default, text with `--format text`, or an audit summary with `--format markdown`. `fipsy scan --format sarif` writes SARIF for GitHub code scanning. They exit 0 when clean, 1 for findings, and 2 on error.
 
 The audit summary is for readers outside engineering. It gives the result and why, the scope, the criteria with their citations, the findings and the approved and unassessed uses, the waivers, the limitations of each kind of evidence, and a command that repeats the scan. It's written from the same data as the JSON, so the two always agree.
 
@@ -108,10 +108,42 @@ A GitHub Actions job:
 fips:
   runs-on: ubuntu-latest
   steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-go@v5
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
     - run: go install github.com/YakDriver/fipsy/cmd/fipsy-vet@latest
     - run: fipsy-vet ./...
 ```
+
+## Code scanning
+
+`fipsy scan --format sarif` writes SARIF 2.1.0 for GitHub code scanning. A result is something the scan fails on, so the scan exits 1 exactly when the SARIF has a result at level `error`:
+
+- a failing build check, at the `godebug` line that decides it, or else at `go.work` or `go.mod`, once for all the main packages it fails, and a build check's warning at level `warning`;
+- an unwaived use whose class is in `fail_on` and that runs in the target. A dependency's use is in the module cache, which code scanning can't show, so its location is the last step of its call path in the repository, and the path's steps in the repository are a code flow;
+- a waiver problem, at the waiver.
+
+A waived use isn't a result: code scanning doesn't read SARIF suppressions, so it would show the use as an open alert. The JSON and Markdown reports record waivers. Paths are relative to the root of the repository that holds the scanned directory, the nearest directory with a `.git` entry, as code scanning resolves them, so a scan can start in a subdirectory. `fipsy binary` doesn't write SARIF: a built program's findings have no place in the source.
+
+```yaml
+fips-code-scanning:
+  runs-on: ubuntu-latest
+  permissions:
+    contents: read
+    security-events: write
+  steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - run: go install github.com/YakDriver/fipsy/cmd/fipsy@latest
+    - run: fipsy scan --format sarif ./... > fipsy.sarif
+    - uses: github/codeql-action/upload-sarif@v4
+      if: always()
+      with:
+        sarif_file: fipsy.sarif
+        category: fipsy
+```
+
+The scan step fails the job on findings, and `if: always()` uploads the results anyway. `upload-sarif` adds the fingerprints that code scanning uses to track an alert across commits.
