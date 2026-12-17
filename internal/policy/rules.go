@@ -828,7 +828,7 @@ var unassessed = Rule{
 	Source: classification,
 }
 
-const classification = "https://github.com/YakDriver/fipsy/blob/main/docs/design/initial.md#classification"
+const classification = "https://yakdriver.github.io/fipsy/uses.html#classes"
 
 // UnassessedRule returns the rule for a use of a function in a package that
 // Inventoried accepts, when no other rule covers it.

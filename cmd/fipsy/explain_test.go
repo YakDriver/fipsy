@@ -114,7 +114,7 @@ func TestExplain(t *testing.T) {
 		{
 			id:       "waiver-unused",
 			evidence: []string{"referenced"},
-			want:     []string{"waiver-unused (waiver problem, fails a scan): ", "  Source: https://github.com/YakDriver/fipsy#waivers\n"},
+			want:     []string{"waiver-unused (waiver problem, fails a scan): ", "  Source: https://yakdriver.github.io/fipsy/waivers.html#waiver-problems\n"},
 		},
 		{
 			id:       "gcm-nonce",

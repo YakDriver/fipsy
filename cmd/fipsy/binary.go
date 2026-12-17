@@ -67,7 +67,7 @@ var binaryScopeItems = binaryScope{
 
 // linkedNotes explain what linked evidence can show.
 var linkedNotes = []string{
-	"crypto/tls and crypto/x509 link several of these for protocols and certificates that FIPS 140-3 mode rejects. A call graph (milestone 3) separates the program's own uses.",
+	"crypto/tls and crypto/x509 link several of these for protocols and certificates that FIPS 140-3 mode rejects. fipsy scan's reachability separates the program's own uses.",
 }
 
 func cmdBinary(args []string, stdout, stderr io.Writer) (err error) {

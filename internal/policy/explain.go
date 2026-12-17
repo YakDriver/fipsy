@@ -48,7 +48,7 @@ type WaiverRule struct {
 	Source string `json:"source"`
 }
 
-const waiversDoc = "https://github.com/YakDriver/fipsy#waivers"
+const waiversDoc = "https://yakdriver.github.io/fipsy/waivers.html#waiver-problems"
 
 // WaiverRules are the problems with waivers. Each always fails a scan.
 var WaiverRules = []WaiverRule{
@@ -210,9 +210,9 @@ func paramRequires(p Param) string {
 	case ParamHash:
 		return hashConstructor
 	case ParamBytes:
-		return fmt.Sprintf("At least %s bytes (%s bits), with a length fipsy can resolve: an array, make with a constant size, a conversion of a constant string, a slice literal, or a local variable assigned one of these once.", number(p.Min), number(8*p.Min))
+		return fmt.Sprintf("At least %s bytes (%s bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once.", number(p.Min), number(8*p.Min))
 	}
-	return fmt.Sprintf("At least %s, as a constant or a local variable assigned one once.", number(p.Min))
+	return fmt.Sprintf("At least %s, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once.", number(p.Min))
 }
 
 // number writes n with commas, as in 8,192.
@@ -462,7 +462,7 @@ var checks = []Check{
 	{
 		Functions: []string{"crypto/sha3.SumSHAKE128", "crypto/sha3.SumSHAKE256"},
 		Argument:  "length",
-		Requires:  fmt.Sprintf("%d to %s bytes, the lengths CAVP tested, as a constant or a local variable assigned one once.", XOFMinBytes, number(XOFMaxBytes)),
+		Requires:  fmt.Sprintf("%d to %s bytes, the lengths CAVP tested, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once.", XOFMinBytes, number(XOFMaxBytes)),
 	},
 	{
 		Functions: []string{"golang.org/x/crypto/sha3.ShakeSum128", "golang.org/x/crypto/sha3.ShakeSum256"},

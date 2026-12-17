@@ -243,7 +243,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 }
 
 const (
-	waiverDoc      = "https://github.com/YakDriver/fipsy/blob/main/docs/design/initial.md#waivers"
+	waiverDoc      = "https://yakdriver.github.io/fipsy/waivers.html#waiver-problems"
 	waiveDirective = "//fipsy:waive"
 )
 
