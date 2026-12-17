@@ -6,6 +6,7 @@
 package approvedtestrandom
 
 import (
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -34,6 +35,9 @@ func TestKeys(t *testing.T) {
 	cipher.NewGCMWithRandomNonce(block)                      // want `crypto/cipher.NewGCMWithRandomNonce \(unassessed\)`
 	sum := sha256.Sum256(nil)                                // want `crypto/sha256.Sum256 \(approved\)`
 	ecdsa.SignASN1(rand.Reader, ek, sum[:])                  // want `crypto/ecdsa.SignASN1 \(unassessed\)`
+	// PKCS #1 v1.5 uses no randomness, but its key's generation did.
+	rk, _ := rsa.GenerateKey(rand.Reader, 2048)      // want `crypto/rsa.GenerateKey \(unassessed\)`
+	rsa.SignPKCS1v15(nil, rk, crypto.SHA256, sum[:]) // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
 	// Services that use no randomness stay approved.
 	ecdsa.VerifyASN1(&ek.PublicKey, sum[:], nil) // want `crypto/ecdsa.VerifyASN1 \(approved\)`
 	dk.Decapsulate(nil)                          // want `\(\*crypto/mlkem.DecapsulationKey768\).Decapsulate \(approved\)`

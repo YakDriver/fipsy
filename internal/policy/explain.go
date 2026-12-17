@@ -359,7 +359,7 @@ var checks = []Check{
 	{
 		Functions: rsaKeyUsers,
 		Argument:  "the key",
-		Requires:  "A key from crypto/rsa.GenerateKey, or GenerateMultiPrimeKey with two primes, with a size in the bits check" + tracedKey + ", or its PublicKey field or Public method. fipsy can't see the size of a key parsed or loaded at run time.",
+		Requires:  "A key from crypto/rsa.GenerateKey, or GenerateMultiPrimeKey with two primes, with a size in the bits check" + tracedKey + ", or its PublicKey field or Public method. To sign, the key generation's random source must also pass its random check, because Table 8 doesn't allow a signature with a key a non-approved DRBG made. fipsy can't see the size of a key parsed or loaded at run time.",
 		Unknown:   "rsa-unknown",
 	},
 	{
@@ -425,7 +425,7 @@ var checks = []Check{
 	{
 		Functions: ecdsaSigners,
 		Argument:  "the key",
-		Requires:  "A key from crypto/ecdsa.GenerateKey on a curve the curve check accepts" + tracedKey + ", or its PublicKey field or Public method.",
+		Requires:  "A key from crypto/ecdsa.GenerateKey on a curve the curve check accepts" + tracedKey + ", or its PublicKey field or Public method. To sign, the key generation's random source must also pass its random check, because Table 8 doesn't allow a signature with a key a non-approved DRBG made.",
 	},
 	{
 		Functions: ecdsaSigners,

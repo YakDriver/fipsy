@@ -1162,7 +1162,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// The random source is ignored.
 		key := k.rsaKey(&a, arg(1))
 		k.cryptoHash(&a, arg(2), "hash", "rsa-hash", "rsa-unknown", false)
-		pass = key && slices.Contains(policy.RSASignatureHashes, k.hashName(arg(2)))
+		pass = key && slices.Contains(policy.RSASignatureHashes, k.hashName(arg(2))) && k.keyRandom(arg(1))
 	case "crypto/rsa.VerifyPKCS1v15":
 		key := k.rsaKey(&a, arg(0))
 		k.cryptoHash(&a, arg(1), "hash", "rsa-hash", "rsa-unknown", false)
@@ -1171,7 +1171,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// PSS uses the caller's random source whatever cryptocustomrand is.
 		k.reader(&a, arg(0), true, false)
 		key := k.rsaKey(&a, arg(1))
-		pass = k.pss(&a, arg(2), arg(4), pssSign) && key && k.pssRandom(arg(0))
+		pass = k.pss(&a, arg(2), arg(4), pssSign) && key && k.pssRandom(arg(0)) && k.keyRandom(arg(1))
 	case "crypto/rsa.VerifyPSS":
 		key := k.rsaKey(&a, arg(0))
 		pass = k.pss(&a, arg(1), arg(4), pssVerify) && key
@@ -1190,7 +1190,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		a.notAllowed("rsa-pkcs1v15-encryption", "")
 	case "(*crypto/rsa.PrivateKey).Sign":
 		key := k.rsaKey(&a, recv)
-		pass = k.rsaSignerOpts(&a, arg(0), arg(2)) && key
+		pass = k.rsaSignerOpts(&a, arg(0), arg(2)) && key && k.keyRandom(recv)
 	case "(*crypto/rsa.PrivateKey).Decrypt":
 		k.rsaKey(&a, recv)
 		k.rsaDecrypterOpts(&a, arg(2))
@@ -1199,7 +1199,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		pass = k.madeBy(arg(0), policy.ECDSACurves, 0) != "" && k.moduleRandom(arg(1), false)
 	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
 		k.reader(&a, arg(0), false, false)
-		pass = k.approvedECDSAKey(arg(1)) && k.digest(arg(2), 0) != "" && k.moduleRandom(arg(0), false)
+		pass = k.approvedECDSAKey(arg(1)) && k.digest(arg(2), 0) != "" && k.moduleRandom(arg(0), false) && k.keyRandom(arg(1))
 	case "crypto/ecdsa.VerifyASN1", "crypto/ecdsa.Verify":
 		pass = k.approvedECDSAKey(arg(0)) && k.digest(arg(1), 0) != ""
 	case "(*crypto/ecdsa.PrivateKey).Sign":
@@ -1218,7 +1218,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// A deterministic signature needs the options to name the hash
 		// that made the digest.
 		made := k.digest(arg(1), 0)
-		pass = k.approvedECDSAKey(recv) && made != "" &&
+		pass = k.approvedECDSAKey(recv) && k.keyRandom(recv) && made != "" &&
 			(hedged && k.moduleRandom(arg(0), false) || deterministic && made == name && approvedHash && k.hashNewApproved(name))
 	case "crypto/ed25519.GenerateKey":
 		// Ed25519 uses the caller's random source whatever cryptocustomrand
@@ -1590,6 +1590,35 @@ func (k *checker) approvedRSAKey(gen *ast.CallExpr) bool {
 	}
 	n, ok := k.intValue(gen.Args[bits], 0)
 	return ok && slices.Contains(policy.RSAKeyBits, n)
+}
+
+// keyRandom reports whether e, a private key that signs, comes from an RSA
+// or ECDSA key generation whose randomness is the module's DRBG
+// (moduleRandom), as its own use requires. Table 8 doesn't allow a
+// signature with a key a non-approved DRBG made. Verification reads only
+// the public key, which needs no such origin, as for a key from outside
+// the module.
+func (k *checker) keyRandom(e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	gen, _ := k.keyOrigin(e, 0)
+	if gen == nil {
+		return false
+	}
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, gen).(*types.Func)
+	if !ok {
+		return false
+	}
+	i := 0
+	switch fn.FullName() {
+	case "crypto/rsa.GenerateKey", "crypto/rsa.GenerateMultiPrimeKey":
+	case "crypto/ecdsa.GenerateKey":
+		i = 1
+	default:
+		return false
+	}
+	return i < len(gen.Args) && k.moduleRandom(gen.Args[i], false)
 }
 
 // approvedECDSAKey reports whether e is an ECDSA key from crypto/ecdsa.GenerateKey
