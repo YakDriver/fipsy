@@ -330,6 +330,7 @@ func applyBlocks(pass *analysis.Pass, cfg Config, uses []policy.Use, diags []ana
 					Rule:    policy.RuleWaiverExpired,
 					Message: fmt.Sprintf("Waiver %q expired on %s, so it doesn't waive %s.", b.Name, b.Expires, u.Function),
 					Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
+					WaiverFile: b.File, WaiverLine: b.Line,
 					pos: diags[i].Pos,
 				})
 				continue

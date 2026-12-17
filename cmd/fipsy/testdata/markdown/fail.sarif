@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "fipsy",
+          "version": "FIPSY",
+          "informationUri": "https://github.com/YakDriver/fipsy",
+          "rules": [
+            {
+              "id": "hmac-unknown",
+              "name": "hmac-unknown",
+              "shortDescription": {
+                "text": "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3)."
+              },
+              "fullDescription": {
+                "text": "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3)."
+              },
+              "help": {
+                "text": "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3).\n\nSource: https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf Table 8",
+                "markdown": "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3).\n\nSource: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)"
+              },
+              "helpUri": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "fips-140-3",
+                  "unknown"
+                ],
+                "problem.severity": "error"
+              }
+            },
+            {
+              "id": "md5",
+              "name": "md5",
+              "shortDescription": {
+                "text": "MD5: not an approved algorithm of the module"
+              },
+              "fullDescription": {
+                "text": "MD5: not an approved algorithm of the module"
+              },
+              "help": {
+                "text": "MD5: not an approved algorithm of the module\n\nSource: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go",
+                "markdown": "MD5: not an approved algorithm of the module\n\nSource: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go)"
+              },
+              "helpUri": "https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "fips-140-3",
+                  "outside-module"
+                ],
+                "problem.severity": "error"
+              }
+            },
+            {
+              "id": "waiver-expired",
+              "name": "waiver-expired",
+              "shortDescription": {
+                "text": "A use that an expired waiver block matches."
+              },
+              "fullDescription": {
+                "text": "A use that an expired waiver block matches. A block waives nothing after its expires day."
+              },
+              "help": {
+                "text": "A use that an expired waiver block matches. A block waives nothing after its expires day.\n\nSource: https://github.com/YakDriver/fipsy#waivers",
+                "markdown": "A use that an expired waiver block matches. A block waives nothing after its expires day.\n\nSource: [source](https://github.com/YakDriver/fipsy#waivers)"
+              },
+              "helpUri": "https://github.com/YakDriver/fipsy#waivers",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "fips-140-3",
+                  "waiver"
+                ],
+                "problem.severity": "error"
+              }
+            },
+            {
+              "id": "waiver-unused",
+              "name": "waiver-unused",
+              "shortDescription": {
+                "text": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use."
+              },
+              "fullDescription": {
+                "text": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use."
+              },
+              "help": {
+                "text": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.\n\nSource: https://github.com/YakDriver/fipsy#waivers",
+                "markdown": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.\n\nSource: [source](https://github.com/YakDriver/fipsy#waivers)"
+              },
+              "helpUri": "https://github.com/YakDriver/fipsy#waivers",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "fips-140-3",
+                  "waiver"
+                ],
+                "problem.severity": "error"
+              }
+            }
+          ]
+        }
+      },
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The root of the repository that holds the scanned directory, or that directory when it's in no repository."
+          }
+        }
+      },
+      "columnKind": "unicodeCodePoints",
+      "results": [
+        {
+          "ruleId": "hmac-unknown",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": {
+            "text": "crypto/hmac.New with key: key (unknown). A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3)."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "cmd/fipsy/testdata/markdown/fail/main.go",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 21,
+                  "startColumn": 7,
+                  "endLine": 21,
+                  "endColumn": 10
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "md5",
+          "ruleIndex": 1,
+          "level": "error",
+          "message": {
+            "text": "crypto/md5.Sum (outside-module). MD5: not an approved algorithm of the module"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "cmd/fipsy/testdata/markdown/fail/main.go",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 22,
+                  "startColumn": 6,
+                  "endLine": 22,
+                  "endColumn": 9
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "md5",
+          "ruleIndex": 1,
+          "level": "error",
+          "message": {
+            "text": "crypto/md5.Sum (outside-module) in example.com/dep@v0.1.0 =\u003e ./dep, at example.com/dep@v0.1.0/dep.go:13:47, which this code reaches. MD5: not an approved algorithm of the module"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "cmd/fipsy/testdata/markdown/fail/main.go",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 19,
+                  "startColumn": 6,
+                  "endLine": 19,
+                  "endColumn": 10
+                }
+              },
+              "message": {
+                "text": "Reaches crypto/md5.Sum at example.com/dep@v0.1.0/dep.go:13:47."
+              }
+            }
+          ],
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "cmd/fipsy/testdata/markdown/fail/main.go",
+                            "uriBaseId": "%SRCROOT%"
+                          },
+                          "region": {
+                            "startLine": 19,
+                            "startColumn": 6,
+                            "endLine": 19,
+                            "endColumn": 10
+                          }
+                        },
+                        "message": {
+                          "text": "entry point fail.main"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "ruleId": "waiver-expired",
+          "ruleIndex": 2,
+          "level": "error",
+          "message": {
+            "text": "Waiver \"old-md5\" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum. It matches the uses at example.com/dep@v0.1.0/dep.go:13:47, main.go:22:6."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "cmd/fipsy/testdata/markdown/fail/fipsy.hcl",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 10,
+                  "startColumn": 1,
+                  "endLine": 10,
+                  "endColumn": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "waiver-unused",
+          "ruleIndex": 3,
+          "level": "error",
+          "message": {
+            "text": "Waiver \"dependency-checksums\" matches no use in the scanned packages or their dependencies. Its package, github.com/aws/aws-sdk-go-v2/service/internal/checksum, isn't in the build."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "cmd/fipsy/testdata/markdown/fail/fipsy.hcl",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 3,
+                  "startColumn": 1,
+                  "endLine": 3,
+                  "endColumn": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "waiver-unused",
+          "ruleIndex": 3,
+          "level": "error",
+          "message": {
+            "text": "The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "cmd/fipsy/testdata/markdown/fail/main.go",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 24,
+                  "startColumn": 2,
+                  "endLine": 24,
+                  "endColumn": 3
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

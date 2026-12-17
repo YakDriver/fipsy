@@ -236,6 +236,7 @@ func applyBlocks(uses []policy.Use, blocks []policy.WaiverBlock, date string) ([
 					Rule:    policy.RuleWaiverExpired,
 					Message: fmt.Sprintf("Waiver %q expired on %s, so it doesn't waive %s.", b.Name, b.Expires, u.Function),
 					Package: u.Package, File: u.File, Line: u.Line, Column: u.Column,
+					WaiverFile: b.File, WaiverLine: b.Line,
 				})
 				continue
 			}

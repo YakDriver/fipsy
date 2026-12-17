@@ -283,7 +283,7 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	f := addFormat(fs, formatMarkdown)
+	f := addFormat(fs, formatMarkdown, formatSARIF)
 	dir := fs.String("C", "", "change to `dir` before scanning")
 	gofips140 := fs.String("gofips140", "", "GOFIPS140 of the target build (default: go env GOFIPS140)")
 	goos := fs.String("goos", "", "GOOS of the target build (default: go env GOOS)")
@@ -542,9 +542,30 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// Sorted once every path is relative, so the order doesn't depend on
 	// where the tree is.
 	r.Waivers = append(r.Waivers, staleBlocks(root, conf.Waivers, src.matched, slices.Concat(src.packages, deps.packages))...)
+	for i := range r.Waivers {
+		// An expired block is beside fipsy.hcl, which can be above the
+		// scanned directory.
+		if f := r.Waivers[i].WaiverFile; f != "" {
+			r.Waivers[i].WaiverFile = rootPath(root, f)
+		}
+	}
 	slices.SortFunc(r.Waivers, compareWaivers)
 
-	if err := emit(stdout, *f, r, r.text, r.markdown); err != nil {
+	out := func(w io.Writer) error {
+		// A result needs a location, and go.work or go.mod is where the
+		// build checks' settings are chosen.
+		mains := map[string]string{}
+		for _, p := range listing {
+			if m := p.Module; m != nil && m.Main {
+				mains[m.Path] = m.Dir
+			}
+		}
+		return r.sarif(w, newSarifTree(root, mains, rootPath(root, goDebugFile), r.Inputs.Config))
+	}
+	if *f != formatSARIF {
+		out = func(w io.Writer) error { return emit(w, *f, r, r.text, r.markdown) }
+	}
+	if err := out(stdout); err != nil {
 		return err
 	}
 	if r.failed() {
@@ -1001,6 +1022,8 @@ type listedPackage struct {
 type listedModule struct {
 	Path    string
 	Version string
+	Main    bool
+	Dir     string
 	Replace *listedModule
 }
 
