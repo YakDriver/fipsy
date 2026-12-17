@@ -168,8 +168,23 @@ func TestExplain_services(t *testing.T) {
 	if c := check("pbkdf2-5581", "crypto/pbkdf2.Key", "key length"); !slices.Equal(c.Fails, []string{"pbkdf2-key"}) || !strings.Contains(c.Requires, "At least 14,") {
 		t.Errorf("pbkdf2-5581 key length = %+v, want pbkdf2-key and at least 14", c)
 	}
-	if c := check("pbkdf2-5247", "crypto/pbkdf2.Key", "key length"); len(c.Fails) != 0 || c.Unknown != "pbkdf2-unknown" {
-		t.Errorf("pbkdf2-5247 key length = %+v, want no fails rule", c)
+	// With v1.0.x, params reports neither a short nor an unresolved key
+	// length.
+	if c := check("pbkdf2-5247", "crypto/pbkdf2.Key", "key length"); len(c.Fails) != 0 || c.Unknown != "" {
+		t.Errorf("pbkdf2-5247 key length = %+v, want no rules", c)
+	}
+	if c := check("pbkdf2-5247", "crypto/pbkdf2.Key", "salt"); !slices.Equal(c.Fails, []string{"pbkdf2-salt"}) || c.Unknown != "pbkdf2-unknown" {
+		t.Errorf("pbkdf2-5247 salt = %+v, want pbkdf2-salt and pbkdf2-unknown", c)
+	}
+	// hpkeID reports these for the IDs that select them.
+	for _, id := range []string{"ecdh-x25519", "hpke-chacha20poly1305"} {
+		if c := check(id, "crypto/hpke.NewKEM", "id"); !slices.Contains(c.Fails, id) {
+			t.Errorf("%s: HPKE ID check fails %q", id, c.Fails)
+		}
+	}
+	// Ed25519 options pass with a SHA-512 or zero hash only.
+	if c := check("ed25519-sig-5581", "crypto/ed25519.VerifyWithOptions", "opts"); !strings.Contains(c.Requires, "whose Hash is zero or crypto.SHA512 with an omitted or empty Context, or crypto.SHA512 with a constant Context") {
+		t.Errorf("ed25519-sig-5581 opts = %q", c.Requires)
 	}
 	if c := check("rsa-keygen-5581", "crypto/rsa.GenerateKey", "bits"); !strings.Contains(c.Requires, "2,048, 3,072, or 4,096") {
 		t.Errorf("rsa-keygen-5581 bits = %q, want the sizes from policy.RSAKeyBits", c.Requires)
@@ -189,6 +204,13 @@ func TestExplain_services(t *testing.T) {
 	}
 	if e, _ := policy.Explain("hash-new-5581"); !strings.Contains(e.Covers, "(crypto.Hash).New") {
 		t.Errorf("hash-new-5581 covers %q, want (crypto.Hash).New", e.Covers)
+	}
+	// A condition that only some functions depend on says which.
+	rsa, _ := policy.Explain("rsa-sig-5581")
+	ecdsa, _ := policy.Explain("ecdsa-sig-5581")
+	if !slices.ContainsFunc(rsa.NotApproved, func(s string) bool { return strings.HasPrefix(s, "For RSA-PSS,") }) ||
+		!slices.ContainsFunc(ecdsa.NotApproved, func(s string) bool { return strings.HasPrefix(s, "For a deterministic ECDSA signature,") }) {
+		t.Errorf("hash registry conditions: RSA %q, ECDSA %q, want them scoped to PSS and deterministic signatures", rsa.NotApproved, ecdsa.NotApproved)
 	}
 	// The DRBG of module v1.0.x can't be replaced by a test.
 	e26, _ := policy.Explain("rsa-keygen-5581")

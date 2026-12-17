@@ -134,8 +134,8 @@ func covers(r Rule, checks []Check) string {
 }
 
 // serviceChecks returns the checks of the approved service r's functions,
-// each limited to them. A check whose rule doesn't cover all of r's
-// modules leaves a use that fails it unassessed with them.
+// each limited to them. A rule that doesn't cover all of r's modules is
+// dropped: with them, a use it would report is unassessed.
 func serviceChecks(r Rule) []Check {
 	var fns []string
 	for _, f := range r.Functions {
@@ -147,8 +147,15 @@ func serviceChecks(r Rule) []Check {
 		if len(c.Functions) == 0 {
 			continue
 		}
+		// A check whose every rule for a failing value is dropped decides
+		// only approval, as for PBKDF2's key length with v1.0.x, so an
+		// unresolved value gets no finding either.
+		had := len(c.Fails) > 0
 		c.Fails = slices.DeleteFunc(slices.Clone(c.Fails), func(id string) bool { return coveringAll(id, r.Modules) == "" })
 		c.Unknown = coveringAll(c.Unknown, r.Modules)
+		if had && len(c.Fails) == 0 {
+			c.Unknown = ""
+		}
 		out = append(out, c)
 	}
 	return out
@@ -319,6 +326,7 @@ var checks = []Check{
 		Functions: []string{"crypto/hpke.NewAEAD", "crypto/hpke.NewKEM"},
 		Argument:  "id",
 		Requires:  "A constant fipsy can resolve. NewKEM with DHKEM(X25519) (0x0020) gets ecdh-x25519, NewAEAD with ChaCha20-Poly1305 (0x0003) gets hpke-chacha20poly1305, and NewAEAD with AES-GCM is checked as crypto/hpke.AES128GCM is.",
+		Fails:     []string{"ecdh-x25519", "hpke-chacha20poly1305"},
 		Unknown:   "hpke-id-unknown",
 	},
 	{
@@ -417,7 +425,7 @@ var checks = []Check{
 	{
 		Functions: []string{"(crypto/ed25519.PrivateKey).Sign", "crypto/ed25519.VerifyWithOptions"},
 		Argument:  "opts",
-		Requires:  "Pure Ed25519 or Ed25519ph: a crypto.Hash that's zero or crypto.SHA512, or an *ed25519.Options literal whose Context is empty or whose Hash is crypto.SHA512. A context without a hash is Ed25519ctx. nil options panic.",
+		Requires:  "Pure Ed25519 or Ed25519ph. PrivateKey.Sign takes a crypto.Hash that's zero or crypto.SHA512. Either function takes an *ed25519.Options literal whose Hash is zero or crypto.SHA512 with an omitted or empty Context, or crypto.SHA512 with a constant Context. A Context without a Hash is Ed25519ctx. Another hash isn't approved, and nil options panic.",
 		Fails:     []string{"ed25519ctx"}, Unknown: "ed25519-unknown",
 	},
 	{
@@ -468,11 +476,14 @@ var checks = []Check{
 // beyond its checks.
 const (
 	naModule   = moduleUnknown
-	naValue    = "The function is used as a value, such as f := hmac.New, so fipsy doesn't see its arguments. A call through an interface is approved only when the checks trace the value that chose the algorithm."
-	naPrograms = "fipsy doesn't know every program that links the package. fipsy-vet doesn't see programs, and an importer of a library's exported API can set cryptocustomrand=1, replace crypto/rand.Reader, or register a hash."
-	naReader   = "A package outside the standard library that a program links assigns to crypto/rand.Reader, takes its address, or names it in a //go:linkname directive or assembly."
-	naHash     = "(crypto.Hash).New may not return the module's implementation: a package outside the standard library that a program links registers the hash, or may (hash-registered), or can change the registry through a //go:linkname directive or assembly naming crypto, a .syso file, or the plugin package. The package must also import the standard library package that registers the hash (crypto/sha256, crypto/sha512, or crypto/sha3), directly or not, so that it registers first."
-	naUnread   = "The build has -overlay, -asmflags, -toolexec, -linkshared, or -buildmode=plugin or shared, so fipsy can't read all of a program's source."
+	naValue    = "A function with argument checks is used as a value, such as f := hmac.New, so fipsy doesn't see its arguments. A call through an interface is approved only when the checks trace the value that chose the algorithm."
+	naPrograms = "For a check that depends on cryptocustomrand, crypto/rand.Reader, or the hash registry, fipsy doesn't know every program that links the package. fipsy-vet doesn't see programs, and an importer of a library's exported API can set cryptocustomrand=1, replace crypto/rand.Reader, or register a hash."
+	naReader   = "Where Go reads the random source, as the random check says, a package outside the standard library that a program links assigns to crypto/rand.Reader, takes its address, or names it in a //go:linkname directive or assembly."
+	naHash     = "(crypto.Hash).New may not return the module's implementation: " + registry
+	naHashPSS  = "For RSA-PSS, which takes its hash from (crypto.Hash).New, that may not be the module's implementation: " + registry
+	naHashDet  = "For a deterministic ECDSA signature, which takes its hash from (crypto.Hash).New, that may not be the module's implementation: " + registry
+	registry   = "a package outside the standard library that a program links registers the hash, or may (hash-registered), or can change the registry through a //go:linkname directive or assembly naming crypto, a .syso file, or the plugin package. The package must also import the standard library package that registers the hash (crypto/sha256, crypto/sha512, or crypto/sha3), directly or not, so that it registers first."
+	naUnread   = "For a check that depends on crypto/rand.Reader or the hash registry, the build has -overlay, -asmflags, -toolexec, -linkshared, or -buildmode=plugin or shared, so fipsy can't read all of a program's source."
 	naTest     = "For a function that uses the module's DRBG, a test binary that links the package also links testing/cryptotest, whose SetGlobalRandom can replace the DRBG's output. Only module v1.26.0 allows that."
 	naXHKDF    = "golang.org/x/crypto is older than v0.51.0, or its version isn't known, so x-hkdf reports the use."
 	naXPBKDF2  = "golang.org/x/crypto is older than v0.51.0, or its version isn't known, so x-pbkdf2 reports the use."
@@ -752,6 +763,7 @@ var explanations = func() map[string]Explanation {
 	random := []string{naModule, naValue, naReader, naPrograms, naUnread, naTest}
 	service(Explanation{NotApproved: random}, "rsa-keygen-5581", "rsa-keygen-5247", "ecdsa-keygen-5581", "ecdsa-keygen-5247", "ed25519-keygen-5581", "ed25519-keygen-5247", "ecdh-5581", "ecdh-5247")
 	service(Explanation{NotApproved: append(slices.Clone(random), naXEd25519)}, "x-ed25519-keygen-5581", "x-ed25519-keygen-5247")
-	service(Explanation{NotApproved: []string{naModule, naValue, naReader, naHash, naPrograms, naUnread, naTest}}, "rsa-sig-5581", "rsa-sig-5247", "ecdsa-sig-5581", "ecdsa-sig-5247")
+	service(Explanation{NotApproved: []string{naModule, naValue, naReader, naHashPSS, naPrograms, naUnread, naTest}}, "rsa-sig-5581", "rsa-sig-5247")
+	service(Explanation{NotApproved: []string{naModule, naValue, naReader, naHashDet, naPrograms, naUnread, naTest}}, "ecdsa-sig-5581", "ecdsa-sig-5247")
 	return m
 }()

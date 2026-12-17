@@ -103,7 +103,7 @@ func TestExplain(t *testing.T) {
 		{
 			id:       "pbkdf2-5247",
 			evidence: []string{"referenced"},
-			want:     []string{"  - key length (crypto/pbkdf2.Key): At least 14,", "    Fails: unassessed. Unresolved: pbkdf2-unknown.\n"},
+			want:     []string{"  - key length (crypto/pbkdf2.Key): At least 14,", "    Otherwise: unassessed.\n"},
 		},
 		{
 			id:       "fips-mode-off",
