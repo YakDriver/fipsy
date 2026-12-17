@@ -25,12 +25,13 @@ Usage:
   fipsy binary [flags] <file>    Check a built program's build settings.
   fipsy scan [flags] [packages]  Check declared build settings and crypto uses in source.
   fipsy rules [flags]            List the rules, with their module versions and sources.
+  fipsy explain [flags] <rule>   Explain one rule: its checks, how to fix, and how to waive.
   fipsy version [flags]          Show fipsy's version.
   fipsy help                     Show this help.
 
 Common flags:
-  --format fmt    Output format: json (default) or text, and for binary and
-                  scan, markdown: an audit summary
+  --format fmt    Output format: json or text, with json the default but for
+                  explain, and for binary and scan, markdown: an audit summary
 
 Exit codes: 0 clean, 1 findings, 2 error.
 
@@ -78,6 +79,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdScan(args[1:], stdout, stderr)
 	case "rules":
 		return cmdRules(args[1:], stdout, stderr)
+	case "explain":
+		return cmdExplain(args[1:], stdout, stderr)
 	case "version":
 		return cmdVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

@@ -327,14 +327,6 @@ func (s *sarifRules) add(r sarifRule) {
 	s.rules = append(s.rules, r)
 }
 
-// waiverRules describe the waiver problems, which have no rule in
-// package policy.
-var waiverRules = []struct{ id, description string }{
-	{policy.RuleWaiverInvalid, "A //fipsy:waive comment fipsy can't read, such as one with an unknown category or no reason. It waives nothing."},
-	{policy.RuleWaiverUnused, "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use."},
-	{policy.RuleWaiverExpired, "A use that an expired waiver block matches. A block waives nothing after its expires day."},
-}
-
 // sarif writes the report as SARIF. A result's level is error for a fail
 // and warning for a build check's warning. Locations are in the repository
 // that holds the scanned directory (t). The rules are those of the results,
@@ -351,8 +343,8 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 		}
 		descriptors[u.ID] = sarifDescriptor(u.ID, u.Reason, u.Source, level, u.Class)
 	}
-	for _, wr := range waiverRules {
-		descriptors[wr.id] = sarifDescriptor(wr.id, wr.description, waiversHelpURI, "error", "waiver")
+	for _, wr := range policy.WaiverRules {
+		descriptors[wr.ID] = sarifDescriptor(wr.ID, wr.Description, waiversHelpURI, "error", "waiver")
 	}
 
 	var rules sarifRules
