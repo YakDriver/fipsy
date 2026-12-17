@@ -310,7 +310,7 @@ func (k *checker) checkUse(c inspector.Cursor, fn *types.Func) int {
 	// With module v1.0.0 or v1.0.1, mldsa-unavailable reports it, so it
 	// isn't approved whatever this returns.
 	case "crypto/mldsa.GenerateKey":
-		if isCall && k.madeBy(arg(0), mldsaParams, 0) != "" {
+		if isCall && k.madeBy(arg(0), policy.MLDSAParameters, 0) != "" {
 			return argsPassed
 		}
 	// Signing reads the module's DRBG, ignoring any io.Reader.
@@ -323,11 +323,11 @@ func (k *checker) checkUse(c inspector.Cursor, fn *types.Func) int {
 			return argsPassed
 		}
 	case "crypto/sha3.SumSHAKE128", "crypto/sha3.SumSHAKE256":
-		if n, ok := k.intValue(arg(1), 0); isCall && ok && xofLength(n) {
+		if n, ok := k.intValue(arg(1), 0); isCall && ok && policy.XOFLength(n) {
 			return argsPassed
 		}
 	case "golang.org/x/crypto/sha3.ShakeSum128", "golang.org/x/crypto/sha3.ShakeSum256":
-		if n, ok := k.byteLen(arg(0), 0); isCall && ok && xofLength(n) {
+		if n, ok := k.byteLen(arg(0), 0); isCall && ok && policy.XOFLength(n) {
 			return argsPassed
 		}
 	case "(*crypto/sha3.SHAKE).Read":
@@ -1129,11 +1129,6 @@ func (k *checker) report(pos token.Pos, fn *types.Func, a argFindings) {
 	}
 }
 
-// approvedRSABits are the RSA key sizes CAVP tested for key generation
-// (Security Policy 5581 and 5247 Table 6). Other sizes of at least 2,048
-// bits break no rule, but they're no basis for approval.
-var approvedRSABits = []int{2048, 3072, 4096}
-
 // publicKey checks the deciding arguments of RSA, ECDSA, Ed25519, and ECDH
 // functions (Security Policy Table 8). It returns argsUnchecked when fn
 // isn't one, argsPassed for a key generation or signature whose every
@@ -1152,7 +1147,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	case "crypto/rsa.GenerateKey":
 		k.reader(&a, arg(0), false, false)
 		bits, ok := k.rsaBits(&a, arg(1))
-		pass = ok && slices.Contains(approvedRSABits, bits) && k.moduleRandom(arg(0), false)
+		pass = ok && slices.Contains(policy.RSAKeyBits, bits) && k.moduleRandom(arg(0), false)
 	case "crypto/rsa.GenerateMultiPrimeKey":
 		k.reader(&a, arg(0), false, false)
 		if k.rsaPrimes(&a, arg(1)) {
@@ -1161,17 +1156,17 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 			if arg(1) != nil {
 				primes, known = k.intValue(arg(1), 0)
 			}
-			pass = ok && known && primes == 2 && slices.Contains(approvedRSABits, bits) && k.moduleRandom(arg(0), false)
+			pass = ok && known && primes == 2 && slices.Contains(policy.RSAKeyBits, bits) && k.moduleRandom(arg(0), false)
 		}
 	case "crypto/rsa.SignPKCS1v15":
 		// The random source is ignored.
 		key := k.rsaKey(&a, arg(1))
 		k.cryptoHash(&a, arg(2), "hash", "rsa-hash", "rsa-unknown", false)
-		pass = key && slices.Contains(rsaSignatureHashes, k.hashName(arg(2)))
+		pass = key && slices.Contains(policy.RSASignatureHashes, k.hashName(arg(2)))
 	case "crypto/rsa.VerifyPKCS1v15":
 		key := k.rsaKey(&a, arg(0))
 		k.cryptoHash(&a, arg(1), "hash", "rsa-hash", "rsa-unknown", false)
-		pass = key && slices.Contains(rsaSignatureHashes, k.hashName(arg(1)))
+		pass = key && slices.Contains(policy.RSASignatureHashes, k.hashName(arg(1)))
 	case "crypto/rsa.SignPSS":
 		// PSS uses the caller's random source whatever cryptocustomrand is.
 		k.reader(&a, arg(0), true, false)
@@ -1201,7 +1196,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		k.rsaDecrypterOpts(&a, arg(2))
 	case "crypto/ecdsa.GenerateKey":
 		k.reader(&a, arg(1), false, false)
-		pass = k.madeBy(arg(0), approvedCurves, 0) != "" && k.moduleRandom(arg(1), false)
+		pass = k.madeBy(arg(0), policy.ECDSACurves, 0) != "" && k.moduleRandom(arg(1), false)
 	case "crypto/ecdsa.SignASN1", "crypto/ecdsa.Sign":
 		k.reader(&a, arg(0), false, false)
 		pass = k.approvedECDSAKey(arg(1)) && k.digest(arg(2), 0) != "" && k.moduleRandom(arg(0), false)
@@ -1245,7 +1240,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 			return argsNotPassed // A curve outside the module, such as X25519.
 		}
 		k.reader(&a, arg(0), false, false)
-		pass = k.madeBy(recv, ecdhCurves, 0) != "" && k.moduleRandom(arg(0), false)
+		pass = k.madeBy(recv, policy.ECDHCurves, 0) != "" && k.moduleRandom(arg(0), false)
 	case "(*crypto/ecdh.PrivateKey).ECDH":
 		// keyKept rejects a key with a method value, such as key.ECDH,
 		// whose holder can replace the key before calling it.
@@ -1259,15 +1254,6 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 	}
 	return argsPassed
 }
-
-// approvedCurves are the crypto/elliptic curves of ECDSA key generation
-// (Security Policy 5581 and 5247 Table 6).
-var approvedCurves = []string{"crypto/elliptic.P224", "crypto/elliptic.P256", "crypto/elliptic.P384", "crypto/elliptic.P521"}
-
-// mldsaParams are ML-DSA's parameter sets, all of which ML-DSA key
-// generation covers (Security Policy 5581 Table 6). A zero Parameters isn't
-// one.
-var mldsaParams = []string{"crypto/mldsa.MLDSA44", "crypto/mldsa.MLDSA65", "crypto/mldsa.MLDSA87"}
 
 // mldsaOpts reports whether opts, the crypto.SignerOpts of an ML-DSA
 // signature, resolves to a message, with nil, crypto.Hash(0), or any
@@ -1287,31 +1273,21 @@ func (k *checker) mldsaOpts(opts ast.Expr) bool {
 	return false
 }
 
-// xofLength reports whether n bytes is an output length CAVP tested for
-// SHAKE and cSHAKE: 16 to 65,536 bits in steps of 8 (Security Policy 5581
-// and 5247 Table 6).
-func xofLength(n int) bool {
-	return 2 <= n && n <= 8192
-}
-
-// xofConstructors make a SHAKE or cSHAKE, whose output Read returns.
-var xofConstructors = []string{"crypto/sha3.NewSHAKE128", "crypto/sha3.NewSHAKE256", "crypto/sha3.NewCSHAKE128", "crypto/sha3.NewCSHAKE256"}
-
 // xofMethods are the methods of a SHAKE that leave Read's output the whole
 // output. MarshalBinary and UnmarshalBinary can copy or restore a state that
 // has already been read.
 var xofMethods = []string{"Write", "Read", "Reset", "BlockSize"}
 
 // xofRead reports whether the call of (*sha3.SHAKE).Read at c returns all
-// of its SHAKE's output, and that output is a length xofLength accepts. The
-// SHAKE comes from one of xofConstructors, directly or through a local
-// variable whose only uses are this Read and xofMethods. The Read can't
+// of its SHAKE's output, and that output is a length policy.XOFLength
+// accepts. The SHAKE comes from one of policy.XOFConstructors, directly or
+// through a local variable whose only uses are this Read and xofMethods. The Read can't
 // repeat on the same SHAKE: it isn't in a loop unless the loop's body
 // declares the variable, so each iteration has a new SHAKE, nor in a
 // function literal, a go statement, or a function with a goto. Several
 // Reads would make the output their total.
 func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
-	if n, ok := k.byteLen(p, 0); !ok || !xofLength(n) {
+	if n, ok := k.byteLen(p, 0); !ok || !policy.XOFLength(n) {
 		return false
 	}
 	switch x := ast.Unparen(recv).(type) {
@@ -1364,14 +1340,14 @@ func (k *checker) xofRead(c inspector.Cursor, recv, p ast.Expr) bool {
 	return false
 }
 
-// xofMade reports whether e is a call of one of xofConstructors.
+// xofMade reports whether e is a call of one of policy.XOFConstructors.
 func (k *checker) xofMade(e ast.Expr) bool {
 	call, ok := ast.Unparen(e).(*ast.CallExpr)
 	if !ok {
 		return false
 	}
 	fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
-	return ok && slices.Contains(xofConstructors, fn.FullName())
+	return ok && slices.Contains(policy.XOFConstructors, fn.FullName())
 }
 
 // hasGoto reports whether the function that declares v, enclosing c, has a
@@ -1587,7 +1563,7 @@ func (k *checker) rsaKey(a *argFindings, e ast.Expr) bool {
 }
 
 // approvedRSAKey reports whether gen, a call of crypto/rsa.GenerateKey or
-// GenerateMultiPrimeKey, makes a key of a size in approvedRSABits with two
+// GenerateMultiPrimeKey, makes a key of a size in policy.RSAKeyBits with two
 // primes. GenerateKey's public exponent is always 65,537, the one CAVP
 // tested for verification.
 func (k *checker) approvedRSAKey(gen *ast.CallExpr) bool {
@@ -1613,11 +1589,11 @@ func (k *checker) approvedRSAKey(gen *ast.CallExpr) bool {
 		return false
 	}
 	n, ok := k.intValue(gen.Args[bits], 0)
-	return ok && slices.Contains(approvedRSABits, n)
+	return ok && slices.Contains(policy.RSAKeyBits, n)
 }
 
 // approvedECDSAKey reports whether e is an ECDSA key from crypto/ecdsa.GenerateKey
-// on a curve in approvedCurves.
+// on a curve in policy.ECDSACurves.
 func (k *checker) approvedECDSAKey(e ast.Expr) bool {
 	if e == nil {
 		return false
@@ -1627,11 +1603,11 @@ func (k *checker) approvedECDSAKey(e ast.Expr) bool {
 		return false
 	}
 	fn, ok := typeutil.Callee(k.pass.TypesInfo, gen).(*types.Func)
-	return ok && fn.FullName() == "crypto/ecdsa.GenerateKey" && k.madeBy(gen.Args[0], approvedCurves, 0) != ""
+	return ok && fn.FullName() == "crypto/ecdsa.GenerateKey" && k.madeBy(gen.Args[0], policy.ECDSACurves, 0) != ""
 }
 
 // approvedECDHKey reports whether e is an ECDH private key from
-// (ecdh.Curve).GenerateKey on a curve in ecdhCurves, from the module's DRBG.
+// (ecdh.Curve).GenerateKey on a curve in policy.ECDHCurves, from the module's DRBG.
 // Table 8 doesn't allow a shared secret from a key that a non-approved DRBG
 // made, so a key from NewPrivateKey, whose origin fipsy can't see, isn't
 // approved.
@@ -1660,13 +1636,8 @@ func (k *checker) approvedECDHKey(e ast.Expr) bool {
 	if len(args) != 1 {
 		return false
 	}
-	return k.madeBy(curve, ecdhCurves, 0) != "" && k.moduleRandom(args[0], false)
+	return k.madeBy(curve, policy.ECDHCurves, 0) != "" && k.moduleRandom(args[0], false)
 }
-
-// ecdhCurves are crypto/ecdh's curves in the module, all of which
-// KAS-ECC-SSC covers (Security Policy 5581 and 5247 Table 6). crypto/ecdh
-// has no P-224.
-var ecdhCurves = []string{"crypto/ecdh.P256", "crypto/ecdh.P384", "crypto/ecdh.P521"}
 
 // keyGenerators are the key generations keyOrigin follows a key to.
 var keyGenerators = []string{
@@ -1994,7 +1965,7 @@ const (
 )
 
 // pss checks an RSA-PSS hash and the salt length in opts, a *rsa.PSSOptions.
-// It reports whether they're what CAVP tested: a hash in rsaSignatureHashes,
+// It reports whether they're what CAVP tested: a hash in policy.RSASignatureHashes,
 // which (crypto.Hash).New returns the module's implementation of
 // (hashNewApproved), and a salt as long as the hash. rsa.PSSSaltLengthAuto,
 // also nil options, isn't: with FIPS 140-3 mode off, signing uses the
@@ -2047,7 +2018,7 @@ func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) bool {
 		a.notKnown("rsa-unknown", "salt length: "+strconv.Itoa(n))
 	}
 	name := k.hashName(used)
-	return ok && size > 0 && (n == size || n == pssSaltLengthEqualsHash) && slices.Contains(rsaSignatureHashes, name) && k.hashNewApproved(name)
+	return ok && size > 0 && (n == size || n == pssSaltLengthEqualsHash) && slices.Contains(policy.RSASignatureHashes, name) && k.hashNewApproved(name)
 }
 
 // pssSaltLengthEqualsHash is rsa.PSSSaltLengthEqualsHash.
@@ -2094,7 +2065,7 @@ func (k *checker) oaep(a *argFindings, opts ast.Expr) {
 // rsaSignerOpts checks the crypto.SignerOpts of (*rsa.PrivateKey).Sign: a
 // crypto.Hash for PKCS #1 v1.5, which ignores the random source, or a
 // *rsa.PSSOptions for PSS, which uses it. It reports whether the options
-// are PKCS #1 v1.5 with a hash in rsaSignatureHashes, or PSS that pss and
+// are PKCS #1 v1.5 with a hash in policy.RSASignatureHashes, or PSS that pss and
 // pssRandom accept.
 func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 	if opts == nil {
@@ -2104,7 +2075,7 @@ func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 	switch t := k.pass.TypesInfo.TypeOf(opts); {
 	case isNamed(t, "crypto.Hash"):
 		k.cryptoHash(a, opts, "hash", "rsa-hash", "rsa-unknown", false)
-		return slices.Contains(rsaSignatureHashes, k.hashName(opts))
+		return slices.Contains(policy.RSASignatureHashes, k.hashName(opts))
 	case isNamed(t, "crypto/rsa.PSSOptions"):
 		k.reader(a, random, true, false)
 		return k.pss(a, nil, opts, pssSigner) && k.pssRandom(random)
@@ -2113,13 +2084,6 @@ func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 	}
 	return false
 }
-
-// rsaSignatureHashes are the hashes CAVP tested for RSA signatures with
-// each modulus in approvedRSABits. Security Policy 5581 and 5247 Table 6
-// show only SHA2-224 in the hash-pair cell, and Go's ACVP registration for
-// both modules (crypto/internal/fips140test/acvp_capabilities_fips140v1.0.json
-// and acvp_capabilities_fips140v1.26.json) lists these four.
-var rsaSignatureHashes = []string{"SHA224", "SHA256", "SHA384", "SHA512"}
 
 // hashName returns the name of the crypto.Hash constant e resolves to, such
 // as "SHA256", or "" when it doesn't resolve to one.

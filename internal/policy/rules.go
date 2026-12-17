@@ -973,6 +973,49 @@ func ApprovedHashRegistrar(name string) string {
 // MinApprovedHashSize is the smallest output, in bytes, of an approved hash.
 const MinApprovedHashSize = 28
 
+// RSAKeyBits are the RSA key sizes CAVP tested for key generation
+// (Security Policy 5581 and 5247 Table 6). Other sizes of at least 2,048
+// bits break no rule, but they're no basis for approval.
+var RSAKeyBits = []int{2048, 3072, 4096}
+
+// RSASignatureHashes are the hashes, by crypto.Hash constant name, that
+// CAVP tested for RSA signatures with each modulus in RSAKeyBits. Security
+// Policy 5581 and 5247 Table 6 show only SHA2-224 in the hash-pair cell,
+// and Go's ACVP registration for both modules
+// (crypto/internal/fips140test/acvp_capabilities_fips140v1.0.json and
+// acvp_capabilities_fips140v1.26.json) lists these four.
+var RSASignatureHashes = []string{"SHA224", "SHA256", "SHA384", "SHA512"}
+
+// ECDSACurves are the crypto/elliptic curves of ECDSA key generation
+// (Security Policy 5581 and 5247 Table 6), by full function name.
+var ECDSACurves = []string{"crypto/elliptic.P224", "crypto/elliptic.P256", "crypto/elliptic.P384", "crypto/elliptic.P521"}
+
+// ECDHCurves are crypto/ecdh's curves in the module, all of which
+// KAS-ECC-SSC covers (Security Policy 5581 and 5247 Table 6), by full
+// function name. crypto/ecdh has no P-224.
+var ECDHCurves = []string{"crypto/ecdh.P256", "crypto/ecdh.P384", "crypto/ecdh.P521"}
+
+// MLDSAParameters are ML-DSA's parameter sets, all of which ML-DSA key
+// generation covers (Security Policy 5581 Table 6), by full function name.
+// A zero Parameters isn't one.
+var MLDSAParameters = []string{"crypto/mldsa.MLDSA44", "crypto/mldsa.MLDSA65", "crypto/mldsa.MLDSA87"}
+
+// XOFConstructors make a SHAKE or cSHAKE, whose output Read returns.
+var XOFConstructors = []string{"crypto/sha3.NewSHAKE128", "crypto/sha3.NewSHAKE256", "crypto/sha3.NewCSHAKE128", "crypto/sha3.NewCSHAKE256"}
+
+// The output lengths, in bytes, that CAVP tested for SHAKE and cSHAKE: 16
+// to 65,536 bits in steps of 8 (Security Policy 5581 and 5247 Table 6).
+const (
+	XOFMinBytes = 2
+	XOFMaxBytes = 8192
+)
+
+// XOFLength reports whether n bytes is an output length CAVP tested for
+// SHAKE and cSHAKE.
+func XOFLength(n int) bool {
+	return XOFMinBytes <= n && n <= XOFMaxBytes
+}
+
 // ApprovedHash reports whether name, a crypto.Hash constant's name such as
 // "SHA256", is SHA-2 or SHA-3, and returns its output size in bytes.
 func ApprovedHash(name string) (size int, ok bool) {
