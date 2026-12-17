@@ -207,20 +207,24 @@ func newSarifTree(root string, mains map[string]string, candidates ...string) sa
 
 // file returns the absolute path of file, a report path: relative to root,
 // absolute for a scanned file outside root, or path/file in a main module.
-// It's "" for any other path, such as a dependency's path@version/file, or
-// a file that isn't there.
+// Symlinks are resolved: code scanning can't show a result at a symlink's
+// path, and the target may be outside the repository. It's "" for any other
+// path, such as a dependency's path@version/file, or a file that isn't
+// there.
 func (t sarifTree) file(file string) string {
 	if file == "" {
 		return ""
 	}
-	if filepath.IsAbs(file) {
-		if resolved, err := filepath.EvalSymlinks(file); err == nil {
+	resolve := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
 			return resolved
 		}
 		return ""
 	}
-	abs := filepath.Join(t.root, filepath.FromSlash(file))
-	if _, err := os.Stat(abs); err == nil {
+	if filepath.IsAbs(file) {
+		return resolve(file)
+	}
+	if abs := resolve(filepath.Join(t.root, filepath.FromSlash(file))); abs != "" {
 		return abs
 	}
 	// The longest module path that file is in, since modules nest.
@@ -233,11 +237,7 @@ func (t sarifTree) file(file string) string {
 	if best == "" {
 		return ""
 	}
-	abs = filepath.Join(t.mains[best], filepath.FromSlash(file[len(best)+1:]))
-	if _, err := os.Stat(abs); err != nil {
-		return ""
-	}
-	return abs
+	return resolve(filepath.Join(t.mains[best], filepath.FromSlash(file[len(best)+1:])))
 }
 
 // uri returns file, a report path, as a URI relative to the repository

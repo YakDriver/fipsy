@@ -331,6 +331,17 @@ func TestSARIFTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A symlink to a file in the repository is its target, and one to a
+	// file outside it isn't in the repository.
+	outsideFile := filepath.Join(t.TempDir(), "out.go")
+	if err := os.WriteFile(outsideFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"in.go": filepath.Join(repo, "top.go"), "out.go": outsideFile} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tree := newSarifTree(root, map[string]string{"app": repo, "app/a/b": root})
 	if want, _ := filepath.EvalSymlinks(repo); tree.repo != want {
 		t.Errorf("repo = %q, want %q", tree.repo, want)
@@ -344,6 +355,8 @@ func TestSARIFTree(t *testing.T) {
 		want string
 	}{
 		{file: "x.go", want: "a/b/x.go"},
+		{file: "in.go", want: "top.go"},
+		{file: "out.go"},
 		{file: "sp ace%.go", want: "a/b/sp%20ace%25.go"},
 		{file: "../up.go", want: "a/up.go"},
 		{file: "../../top.go", want: "top.go"},
