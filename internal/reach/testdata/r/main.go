@@ -29,4 +29,5 @@ func main() {
 	_, _ = json.Marshal([]lib.Ptr{{}})
 	lib.Wrap(lib.Generic{})
 	_ = lib.Factory()
+	lib.Declared()
 }

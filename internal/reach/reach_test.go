@@ -41,7 +41,18 @@ func loadPackages(t *testing.T, fold bool) (*reach.Graph, reach.Owners, []*packa
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := reach.Graph{FoldFIPS: fold}
+	// Steps name files relative to the test module.
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := reach.Graph{FoldFIPS: fold, FileName: func(_ *packages.Package, file string) string {
+		rel, err := filepath.Rel(dir, file)
+		if err != nil {
+			return ""
+		}
+		return filepath.ToSlash(rel)
+	}}
 	owners := reach.Owners{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
@@ -234,11 +245,60 @@ func TestReach_fold(t *testing.T) {
 	}
 	want := []policy.Step{
 		{Name: "r/lib.init", Kind: reach.KindFunction, Edge: reach.EdgeRoot},
-		{Name: "r/lib.fips140.Enabled@guard.go:11:5", Kind: reach.KindBranch, Edge: reach.EdgeGuarded},
-		{Name: "r/lib.legacyMode", Kind: reach.KindFunction, Edge: reach.EdgeRefers},
+		{Name: "r/lib.fips140.Enabled@guard.go:11:5", Kind: reach.KindBranch, Edge: reach.EdgeGuarded, File: "lib/guard.go", Line: 11, Column: 5},
+		{Name: "r/lib.legacyMode", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/guard.go", Line: 19, Column: 6},
 	}
 	if got := fres.Path("r/lib.legacyMode"); !slices.Equal(got, want) {
 		t.Errorf("Path(legacyMode) = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestReach_pathPositions checks that a path's steps give where each
+// function, function literal, and package-level variable is declared, and
+// that the initialization of a package, which has no one declaration,
+// gives none.
+func TestReach_pathPositions(t *testing.T) {
+	t.Parallel()
+
+	g, _ := load(t)
+	res := g.Reach([]string{"r.main", reach.InitID("r"), reach.InitID("r/lib")})
+	tests := map[string][]policy.Step{
+		"r/lib.inTable": {
+			{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
+			{Name: "r/lib.Lookup", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/lib.go", Line: 33, Column: 6},
+			{Name: "r/lib.table", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/lib.go", Line: 28, Column: 5},
+			{Name: "r/lib.inTable", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/lib.go", Line: 30, Column: 6},
+		},
+		"r/lib.inCalledLit": {
+			{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
+			{Name: "r/lib.Run", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/lib.go", Line: 81, Column: 6},
+			{Name: "r/lib.func@lib.go:81:14", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/lib.go", Line: 81, Column: 14},
+			{Name: "r/lib.inCalledLit", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/lib.go", Line: 83, Column: 6},
+		},
+	}
+	// A //line directive doesn't move a declaration out of its file.
+	tests["r/lib.inLineA"] = []policy.Step{
+		{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
+		{Name: "r/lib.LineA", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/line.go", Line: 14, Column: 6},
+		{Name: "r/lib.lineA", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/line.go", Line: 4, Column: 6},
+		{Name: "r/lib.inLineA", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/line.go", Line: 9, Column: 6},
+	}
+	// A variable whose initializer calls something, or that has none.
+	for name, line := range map[string]int{"r/lib.called": 5, "r/lib.uninitialized": 7} {
+		tests[name] = []policy.Step{
+			{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
+			{Name: "r/lib.Declared", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/decl.go", Line: 10, Column: 6},
+			{Name: name, Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/decl.go", Line: line, Column: 5},
+		}
+	}
+	for fn, want := range tests {
+		if got := res.Path(fn); !slices.Equal(got, want) {
+			t.Errorf("Path(%s) = %+v\nwant %+v", fn, got, want)
+		}
+	}
+	init := g.Reach([]string{reach.InitID("r/lib")}).Path(reach.InitID("r/lib"))
+	if len(init) != 1 || init[0].File != "" || init[0].Line != 0 {
+		t.Errorf("Path(init) = %+v, want one step without a position", init)
 	}
 }
 
@@ -249,10 +309,10 @@ func TestReach_path(t *testing.T) {
 	res := g.Reach([]string{"r.main"})
 	got := res.Path("(r/lib.inner).String")
 	want := []policy.Step{
-		{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot},
+		{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
 		{Name: "r/lib.Outer", Kind: reach.KindType, Edge: reach.EdgeUsesType},
 		{Name: "r/lib.inner", Kind: reach.KindType, Edge: reach.EdgeContains},
-		{Name: "(r/lib.inner).String", Kind: reach.KindFunction, Edge: reach.EdgeMethod},
+		{Name: "(r/lib.inner).String", Kind: reach.KindFunction, Edge: reach.EdgeMethod, File: "lib/lib.go", Line: 14, Column: 14},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Path = %+v\nwant %+v", got, want)
@@ -327,7 +387,7 @@ func TestExported(t *testing.T) {
 	}
 	want := []policy.Step{
 		{Name: "r/lib.APIType", Kind: reach.KindType, Edge: reach.EdgeRoot},
-		{Name: "(r/lib.APIType).method", Kind: reach.KindFunction, Edge: reach.EdgeMethod},
+		{Name: "(r/lib.APIType).method", Kind: reach.KindFunction, Edge: reach.EdgeMethod, File: "lib/api.go", Line: 17, Column: 16},
 	}
 	if got := open.Path("(r/lib.APIType).method"); !slices.Equal(got, want) {
 		t.Errorf("path = %+v, want %+v", got, want)

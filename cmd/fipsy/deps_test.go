@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,9 +152,9 @@ func TestScan_dependencyPath(t *testing.T) {
 		t.Fatalf("no MD5 use\n%s", stderr)
 	}
 	want := []policy.Step{
-		{Name: "app.main", Kind: "function", Edge: "entry point"},
+		{Name: "app.main", Kind: "function", Edge: "entry point", File: "main.go", Line: 9, Column: 6},
 		{Name: "example.com/dep.Sum", Kind: "type", Edge: "uses type"},
-		{Name: "(example.com/dep.Sum).String", Kind: "function", Edge: "has method"},
+		{Name: "(example.com/dep.Sum).String", Kind: "function", Edge: "has method", File: "example.com/dep@v0.1.0/dep.go", Line: 10, Column: 12},
 	}
 	if got := r.Uses[i].Path; !slices.Equal(got, want) {
 		t.Errorf("path = %+v\nwant %+v", got, want)
@@ -207,6 +208,67 @@ func TestModuleFile(t *testing.T) {
 
 			if got := moduleFile(tt.m, tt.file); got != tt.want {
 				t.Errorf("moduleFile = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestScan_stepFilesFromSubdirectory checks a path's step files when the
+// scan starts below the module root: a file in the scanned directory is
+// relative to it, and the main module's other files are named within the
+// module, as a dependency's are, rather than losing their positions.
+func TestScan_stepFilesFromSubdirectory(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"main.go":          "package main\n\nfunc main() {}\n",
+		"cmd/tool/main.go": "package main\n\nimport \"app/lib\"\n\nfunc main() { lib.F() }\n",
+		"lib/lib.go":       "package lib\n\nimport \"example.com/dep\"\n\nfunc F() { _ = dep.Sum{}.String() }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", filepath.Join(dir, "cmd", "tool"), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+	if i < 0 {
+		t.Fatalf("no MD5 use\n%s", stderr)
+	}
+	want := []policy.Step{
+		{Name: "app/cmd/tool.main", Kind: "function", Edge: "entry point", File: "main.go", Line: 5, Column: 6},
+		{Name: "app/lib.F", Kind: "function", Edge: "calls", File: "app/lib/lib.go", Line: 5, Column: 6},
+		{Name: "(example.com/dep.Sum).String", Kind: "function", Edge: "calls", File: "example.com/dep@v0.1.0/dep.go", Line: 10, Column: 12},
+	}
+	if got := r.Uses[i].Path; !slices.Equal(got, want) {
+		t.Errorf("path = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestStepFile checks how a path step names a file: relative to the
+// scanned directory for a main module's file inside it, by module for any
+// other, and not at all for a file outside every module, such as the
+// standard library's.
+func TestStepFile(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.FromSlash("/src/app")
+	dep := &packages.Module{Path: "example.com/m", Version: "v1.2.3", Dir: filepath.FromSlash("/cache/example.com/m@v1.2.3")}
+	main := &packages.Module{Path: "app", Dir: root, Main: true}
+	tests := []struct {
+		name string
+		m    *packages.Module
+		file string
+		want string
+	}{
+		{name: "main module", m: main, file: "/src/app/lib/lib.go", want: "lib/lib.go"},
+		{name: "main module outside the root", m: &packages.Module{Path: "other", Dir: "/src/other", Main: true}, file: "/src/other/x.go", want: "other/x.go"},
+		{name: "main module above the root", m: &packages.Module{Path: "app", Dir: "/src", Main: true}, file: "/src/lib/lib.go", want: "app/lib/lib.go"},
+		{name: "dependency", m: dep, file: "/cache/example.com/m@v1.2.3/sub/x.go", want: "example.com/m@v1.2.3/sub/x.go"},
+		{name: "outside the dependency", m: dep, file: "/elsewhere/x.go"},
+		{name: "standard library", file: "/goroot/src/crypto/md5/md5.go"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := stepFile(root, &packages.Package{Module: tt.m}, filepath.FromSlash(tt.file)); got != tt.want {
+				t.Errorf("stepFile = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -586,9 +648,9 @@ func TestScan_dependencyInterface(t *testing.T) {
 		t.Fatalf("uses = %+v\nwant %+v", uses, want)
 	}
 	wantPath := []policy.Step{
-		{Name: "app.main", Kind: "function", Edge: "entry point"},
+		{Name: "app.main", Kind: "function", Edge: "entry point", File: "main.go", Line: 9, Column: 6},
 		{Name: "example.com/dep.Digest", Kind: "type", Edge: "uses type"},
-		{Name: "(*example.com/dep.Digest).Sum", Kind: "function", Edge: "has method"},
+		{Name: "(*example.com/dep.Digest).Sum", Kind: "function", Edge: "has method", File: "example.com/dep@v0.1.0/dep.go", Line: 6, Column: 18},
 	}
 	if !slices.Equal(r.Uses[0].Path, wantPath) {
 		t.Errorf("path = %+v\nwant %+v", r.Uses[0].Path, wantPath)
@@ -768,8 +830,8 @@ func TestScan_entryPath(t *testing.T) {
 		t.Fatalf("no MD5 use\n%s", stderr)
 	}
 	want := []policy.Step{
-		{Name: "app/lib.Exported", Kind: "function", Edge: "entry point"},
-		{Name: "example.com/dep.B", Kind: "function", Edge: "calls"},
+		{Name: "app/lib.Exported", Kind: "function", Edge: "entry point", File: "lib/lib.go", Line: 5, Column: 6},
+		{Name: "example.com/dep.B", Kind: "function", Edge: "calls", File: "example.com/dep@v0.1.0/dep.go", Line: 12, Column: 6},
 	}
 	if got := r.Uses[i].Path; !slices.Equal(got, want) {
 		t.Errorf("path = %+v\nwant %+v", got, want)
