@@ -1,6 +1,6 @@
 # Dependencies and reachability
 
-`fipsy scan` applies the same rules to a program's dependencies as to the scanned packages. A use in a scanned package counts whether or not anything reaches it. A dependency's use counts only when an entry point can reach it, and its [reach state](evidence.md#reach-states) records the result. `fipsy-vet` and `fipsy binary` don't decide reachability.
+`fipsy scan` applies the same rules to a program's dependencies as to the scanned packages. A use in a scanned package counts whether or not anything reaches it. A dependency's use gets a [reach state](evidence.md#reach-states). It can fail the scan when it's `reachable` or `unproven`: an entry point reaches it, or code fipsy can't follow may. An `unreachable` or `guarded` use doesn't fail. `fipsy-vet` and `fipsy binary` don't decide reachability.
 
 For why fipsy decides reachability from source summaries rather than from a call graph, see [the design](design/initial.md#reachability).
 

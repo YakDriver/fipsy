@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -98,7 +99,11 @@ func writeExplanation(b *strings.Builder, r explainReport, source string) {
 			if c.Unknown != "" {
 				unknown = ruleLinks([]string{c.Unknown})
 			}
-			rows = append(rows, []string{md(c.Argument), strings.Join(fns, ", "), mdProse(c.Requires), fails, unknown})
+			requires := mdProse(c.Requires)
+			for _, src := range c.Sources {
+				requires += " [" + md(path.Base(src)) + "](" + src + ")"
+			}
+			rows = append(rows, []string{md(c.Argument), strings.Join(fns, ", "), requires, fails, unknown})
 		}
 		mdTable(b, []string{"Argument", "Functions", "Requires", "Fails", "Unresolved"}, rows)
 	}
@@ -186,12 +191,14 @@ func referenceServices(t *testing.T) string {
 		{"Module v1.26.0 (CMVP 5581)", []string{"v1.26.0"}},
 		{"Modules v1.0.0 and v1.0.1 (CMVP 5247)", []string{"v1.0.1", "v1.0.0"}},
 	}
+	rendered := map[string]bool{}
 	for _, g := range groups {
 		fmt.Fprintf(&b, "## %s\n\n", g.title)
 		for _, rule := range policy.Rules() {
 			if rule.Class != policy.ClassApproved || !slices.Equal(rule.Modules, g.modules) {
 				continue
 			}
+			rendered[rule.ID] = true
 			r := mustExplain(t, rule.ID)
 			fns := make([]string, len(rule.Functions))
 			for i, f := range rule.Functions {
@@ -199,6 +206,12 @@ func referenceServices(t *testing.T) string {
 			}
 			fmt.Fprintf(&b, "### %s\n\n%s\n\n- Package: %s\n- Functions: %s\n", rule.ID, mdProse(rule.Reason), mdCode(rule.Package), strings.Join(fns, ", "))
 			writeExplanation(&b, r, mdSource(rule.Source))
+		}
+	}
+	// A rule for another set of modules needs a group of its own.
+	for _, rule := range policy.Rules() {
+		if rule.Class == policy.ClassApproved && !rendered[rule.ID] {
+			t.Errorf("approved service %s, for modules %q, is in no group of approved-services.md", rule.ID, rule.Modules)
 		}
 	}
 	return b.String()

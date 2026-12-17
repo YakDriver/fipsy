@@ -14,7 +14,7 @@ Every build check finding, use, and linked package in a report has an `evidence`
 Which results carry which kind:
 
 - Build check findings carry `declared`, in `fipsy scan` and `fipsy binary`.
-- Every use from `fipsy scan` carries `referenced`. A dependency's use whose [reach state](#reach-states) is `reachable` also carries `reachable`. A use in the scanned packages never does, because fipsy doesn't check whether anything reaches it. Neither does an `unproven`, `guarded`, or `unreachable` use.
+- Every use from `fipsy scan` that is a reference in source carries `referenced`. A dependency's implementation use, which stands for a package that a rule classifies in full ([Implementations](reachability.md#implementations)), points at the implementation's code rather than at a reference, so it carries only `reachable`, or no kind when it isn't reachable. A dependency's use whose [reach state](#reach-states) is `reachable` carries `reachable`. A use in the scanned packages never does, because fipsy doesn't check whether anything reaches it. Neither does an `unproven`, `guarded`, or `unreachable` use.
 - Each `fipsy-vet` diagnostic is a `referenced` use. fipsy-vet has no reachability.
 - `fipsy binary`'s `linked` entries carry `linked`. Only [outside-module](uses.md#classes) rules and [c-crypto](reference/rules.md#c-crypto) apply to linked functions, because every other class depends on how a function is called.
 
@@ -22,7 +22,7 @@ No report combines kinds from both commands. `fipsy scan` reads source and `fips
 
 ## Build checks
 
-A build check reads the target's build settings and has a level: a `fail` means the program can't use the module in approved mode as built, and a `warn` needs a decision but doesn't block.
+A build check reads the target's build settings and has a level: a `fail` means fipsy rejects the build under the selected policy, and a `warn` needs a decision but doesn't block. Most fails mean the program can't use the module in approved mode as built. [module-required](reference/rules.md#module-required) means only that the build selects another module than the policy requires.
 
 How they run:
 

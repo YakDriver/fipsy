@@ -146,7 +146,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `file`, `line`, `column` | Where the use is, with `//line` adjustments. The file is relative to the scanned directory, or `path@version/file` within a dependency's Go module. The column counts bytes from 1. |
 | `message` | Reason from the rule. |
 | `source` | Primary source of the rule, a URL with a section after a space where it has one. |
-| `evidence` | `["referenced"]`, plus `reachable` for a dependency's use that an entry point reaches ([Evidence](evidence.md#kinds)). |
+| `evidence` | `["referenced"]` for a reference in source, plus `reachable` for a dependency's use that an entry point reaches. A dependency's implementation use has `["reachable"]`, or `[]` when it isn't reachable ([Evidence](evidence.md#kinds)). |
 | `reach` | Optional. A dependency's [reach state](evidence.md#reach-states). A use in the scanned packages has none. |
 | `path` | Optional. A shortest path to the owner, each step with `name`, `kind`, `edge`, and optionally `file`, `line`, and `column` ([Paths](reachability.md#paths)). |
 | `entry_points` | Optional. For a reachable or guarded dependency use, the kinds of entry point that reach it in that state. |
@@ -278,7 +278,7 @@ A binary's audit summary has the same sections. Its Summary says that linked pac
 `fipsy scan --format sarif` writes SARIF 2.1.0 for GitHub code scanning. A result is something the scan fails on, so the scan exits 1 exactly when the SARIF has a result at level `error`:
 
 - a failing build check, at the `godebug` line that decides it, or else at `go.work` or `go.mod`, once for all the main packages it fails, and a build check's warning at level `warning`;
-- an unwaived use whose class is in `fail_on` and that runs in the target. A dependency's use is in the module cache, which code scanning can't show, so its location is the last step of its call path in the repository, and the path's steps in the repository are a code flow;
+- an unwaived use whose class is in `fail_on` and that fails the scan: a use in the scanned packages, or a dependency's use that is `reachable` or `unproven`. A result doesn't show that the use runs. A use is at its own position when that's in the repository. Otherwise, as for a dependency's use in the module cache, which code scanning can't show, it's at the last step of its call path in the repository, or else at a fallback file, and the path's steps in the repository are a code flow;
 - a waiver problem, at the waiver, and an expired waiver block once, at the block, with the uses it no longer waives.
 
 A waived use isn't a result: code scanning doesn't read SARIF suppressions, so it would show the use as an open alert. The JSON and Markdown reports record waivers. Unreachable and guarded dependency uses aren't results either, and neither are uses whose class `fail_on` doesn't name, such as `approved` uses and, by default, `unassessed` ones.
@@ -335,7 +335,7 @@ fipsy runs the go command offline, so `go mod download` fetches the modules firs
 
 ## Reproducing a scan
 
-The Markdown report's Reproduce section ends with a shell command that repeats the scan. Every setting that chose the source is explicit, even when it's off or empty, so neither the shell's environment nor `fipsy.hcl` can change it:
+The Markdown report's Reproduce section ends with a shell command that repeats the scan. Every setting that chose the source is explicit, even when it's off or empty, so neither the shell's environment nor `fipsy.hcl` can change those settings:
 
 ```sh
 GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --entry-points auto --fail-on not-allowed,outside-module,unknown --date 2026-12-17 -- ./...
@@ -352,4 +352,4 @@ GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy scan --form
 | `--date` | Day expiry was checked against, so waivers expire as they did. |
 | `--` and the patterns | Patterns of the scan. |
 
-The command doesn't set the config. `policy.module` and the waiver blocks come from `fipsy.hcl`, so run the command in the directory the scan ran in, its `-C` directory if it had one, with the same source, config, and module cache. The section lists the config files' SHA-256 to compare. The scan runs the go command offline, so the same inputs give the same report.
+The command doesn't set the config. `policy.module` and the waiver blocks come from `fipsy.hcl`, so run the command in the directory the scan ran in, its `-C` directory if it had one, with the same source, config, and module cache. The section lists the config files' SHA-256 to compare. It also needs the same Go toolchain, which the section names, and any setting the command doesn't pin, such as `GO111MODULE` and `GOPATH`. The scan runs the go command offline, so with all of these the same, it gives the same report.

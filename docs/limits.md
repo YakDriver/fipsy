@@ -38,7 +38,7 @@ fipsy reports evidence, never a certification, validation, or proof that a progr
 
 - A call through an interface is a use only when a rule covers it, such as `Encrypt` on a `cipher.Block`, or when it's an approved service whose value fipsy traced. Other calls through interfaces aren't listed. See [What counts as a use](uses.md#what-counts-as-a-use).
 - Argument checks resolve constants, local variables assigned once with `=` or `:=` (followed through at most 8 variables), and the lengths of some byte expressions. They don't resolve package-level variables, struct fields, parameters, function results, or values from other functions. Every argument of a function value, such as `f := hmac.New`, is unresolved. See [Argument checks](uses.md#argument-checks).
-- A deciding value that fipsy can't resolve gives the rule's unknown rule, such as [hmac-unknown](reference/rules.md#hmac-unknown). It's never approved. A key's size, when the key is parsed or loaded at run time, is one such value ([rsa-unknown](reference/rules.md#rsa-unknown)).
+- A deciding value that fipsy can't resolve is never approved. Where the check reports, the use gets the rule's unknown rule, such as [hmac-unknown](reference/rules.md#hmac-unknown). Where it only decides approval, such as a SHAKE output length, the use is `unassessed` and doesn't fail by default. A key's size, when the key is parsed or loaded at run time, is one such value ([rsa-unknown](reference/rules.md#rsa-unknown)).
 - With `GOFIPS140` unset or naming no module fipsy knows, no use is approved, and rules whose class depends on the module are unknown. See [Unknown module](uses.md#unknown-module).
 
 ## Application requirements
@@ -81,7 +81,7 @@ See [fipsy-vet](commands.md#fipsy-vet).
 
 - `fipsy-vet` analyzes one package at a time, and only the packages the patterns match. It doesn't scan dependencies or compute reachability.
 - It has no build checks.
-- It doesn't know which programs link a package. So it never knows `cryptocustomrand`, whether `crypto/rand.Reader` is kept, or whether a hash's registration is kept. So services that read Go's random source or use `(crypto.Hash).New` are never `approved` under `fipsy-vet`, such as key generation, ECDH, ECDSA signing, RSA-PSS, and `(crypto.Hash).New` itself, and a random source other than `crypto/rand.Reader` is unknown.
+- It doesn't know which programs link a package. So it never knows `cryptocustomrand`, whether `crypto/rand.Reader` is kept, or whether a hash's registration is kept. So services that read a caller's random source or use `(crypto.Hash).New` are never `approved` under `fipsy-vet`, such as RSA, ECDSA, Ed25519, and ECDH key generation, ECDSA signing, RSA-PSS, and `(crypto.Hash).New` itself. ML-DSA, which reads the module's DRBG directly, can be. A random source other than `crypto/rand.Reader` is `rand-unknown` where Go reads it only with `cryptocustomrand=1`. See [Program-wide state](uses.md#program-wide-state).
 - It doesn't report waiver blocks that match no use.
 - It doesn't pin the go command's environment. It runs `go env GOROOT` and `go list -m`, and loads packages, with your environment, so it isn't held offline the way `fipsy scan` is.
 - Under `go vet`, results are cached by source, tool, and flags, not by `fipsy.hcl` or the day. Pass `-fipsy.date`, and clear the cache after changing `fipsy.hcl`.

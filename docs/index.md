@@ -6,7 +6,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 - Checks a build's settings, such as `GOFIPS140` and the `fips140` setting in `DefaultGODEBUG`, against the module's data. See [Build checks](evidence.md#build-checks).
 - Lists every use of cryptography in the scanned packages' source and gives each use a class: `approved`, `not-allowed`, `outside-module`, `unknown`, or `unassessed`. See [Uses and classes](uses.md).
-- Scans dependencies with the same rules, and counts a dependency's use only when an entry point can reach it. See [Dependencies and reachability](reachability.md).
+- Scans dependencies with the same rules. A dependency's use fails a scan only when an entry point reaches it or code fipsy can't follow may. See [Dependencies and reachability](reachability.md).
 - Reads a built binary's build info and the cryptography linked into it. See [fipsy binary](commands.md#fipsy-binary).
 - Cites a primary source for every rule and every approved service: a Security Policy table or section, Go source at a release tag, or a NIST publication.
 - Records waivers, the decisions a program's owner makes about uses, with a category, a reason, and an owner. See [Waivers](waivers.md).
@@ -16,7 +16,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 - fipsy never certifies, validates, or proves that a program runs in FIPS 140-3 mode. Modules are validated. Only a program's owner can claim that the program uses a validated module correctly.
 - It doesn't run the program. A runtime `GODEBUG` can turn FIPS 140-3 mode off, and fipsy can't see it.
 - It doesn't check the requirements a Security Policy puts on the calling application, such as how many messages one AES-GCM key encrypts.
-- It doesn't use the network. Modules and the Go toolchain must already be local.
+- `fipsy scan` doesn't use the network: modules and the Go toolchain must already be local. `fipsy-vet` runs the go command with your environment, which can fetch modules. See [The go command](commands.md#the-go-command).
 
 [Limits](limits.md) lists every limit.
 

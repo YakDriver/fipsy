@@ -1,6 +1,6 @@
 # Uses and classes
 
-A use is one reference in Go source to a cryptography function. fipsy gives each use a class and the rule that decided it. `fipsy scan` lists every use in the scanned packages and in the dependencies, and `fipsy-vet` reports uses as diagnostics. Each use has [`referenced` evidence](evidence.md#kinds).
+A use is one reference in Go source to a cryptography function. fipsy gives each use a class and the rule that decided it. `fipsy scan` lists every use in the scanned packages and in the dependencies, and `fipsy-vet` reports uses as diagnostics. A use that is a reference in source has [`referenced` evidence](evidence.md#kinds). A dependency's implementation use has none of its own ([Evidence](evidence.md#kinds)).
 
 ## What counts as a use
 
@@ -19,7 +19,7 @@ These references are uses:
 
 One reference can be several uses, one for each rule that flags it, such as `hmac.New` with a short key and a hash that isn't SHA-2 or SHA-3.
 
-A use in the scanned packages counts whether or not the program reaches it. A dependency's use gets a [reach state](evidence.md#reach-states), and counts only when an entry point can reach it. A dependency's `//fipsy:waive` comments don't apply ([waivers](waivers.md#dependencies)).
+A use in the scanned packages counts whether or not the program reaches it. A dependency's use gets a [reach state](evidence.md#reach-states), and can fail the scan only when it's `reachable` or `unproven`. A dependency's `//fipsy:waive` comments don't apply ([waivers](waivers.md#dependencies)).
 
 Test files aren't scanned unless `include_tests` or `--include-tests` is set ([configuration](configuration.md#policy)). fipsy tells a test file by its own name, ending in `_test.go`, not by a name a `//line` directive gives it. A dependency's test files are never scanned.
 
@@ -74,7 +74,7 @@ fipsy doesn't resolve:
 - arguments of a function value, such as `f := hmac.New`, whose argument is shown as `arguments: function value`;
 - local variables assigned more than once, even to the same value.
 
-A value fipsy can't resolve makes the use the rule's unknown rule, such as [`hmac-unknown`](reference/rules.md#hmac-unknown), with the unresolved expressions in the use's `argument`. When a resolved value breaks a rule, the use gets that rule instead, such as [`hmac-key`](reference/rules.md#hmac-key), and no unknown rule. A use with any unresolved deciding argument is never approved. An approval can need a minimum that no rule enforces for the module: below it the use is `unassessed`, not a finding, as for PBKDF2 with modules v1.0.0 and v1.0.1 ([`pbkdf2-5247`](reference/approved-services.md#pbkdf2-5247)).
+A check either reports or only decides approval, and the reference says which for each: its Unresolved column names a rule or says `unassessed`. For a check that reports, a value fipsy can't resolve makes the use the rule's unknown rule, such as [`hmac-unknown`](reference/rules.md#hmac-unknown), with the unresolved expressions in the use's `argument`. For a check that only decides approval, such as the output length of `sha3.SumSHAKE128`, an unresolved value leaves the use `unassessed`, which doesn't fail by default. When a resolved value breaks a rule, the use gets that rule instead, such as [`hmac-key`](reference/rules.md#hmac-key), and no unknown rule. A use with any unresolved deciding argument is never approved. An approval can need a minimum that no rule enforces for the module: below it the use is `unassessed`, not a finding, as for PBKDF2 with modules v1.0.0 and v1.0.1 ([`pbkdf2-5247`](reference/approved-services.md#pbkdf2-5247)).
 
 ## Keys and digests
 
@@ -110,7 +110,7 @@ Some approvals depend on state that any code in the program can change. `fipsy s
 - **Build flags.** With `-overlay`, `-asmflags`, `-toolexec`, or `-linkshared`, the go command builds more than the files on disk show. With `-buildmode=plugin` or `-buildmode=shared`, the main package isn't the whole program. With any of these, from the flags or `go env GOFLAGS`, no program counts as keeping `crypto/rand.Reader` or any hash.
 - **The exported API.** When the exported API is an entry point, an importer can set `cryptocustomrand=1`, replace `crypto/rand.Reader`, or register a hash. For the packages the API links, fipsy keeps only the fact that some program sets `cryptocustomrand=1`, and drops the others.
 
-`fipsy-vet` sees one package at a time and no programs, so it has none of these facts. It never approves a service whose approval depends on `crypto/rand.Reader`, `cryptocustomrand`, or the hash registry, such as key generation, ECDSA signing, ECDH, RSA-PSS, and `(crypto.Hash).New`. A random source other than `crypto/rand.Reader`, passed where Go reads it only with `cryptocustomrand=1`, is `rand-unknown`. A package counts as linked with `testing/cryptotest` when it imports it, directly or not. fipsy-vet doesn't see the build's packages either, so `(crypto.Hash).New` on a SHA-3 constant gets [`hash-registered`](reference/rules.md#hash-registered) unless the module requires `golang.org/x/crypto` v0.44.0 or later, even when nothing in the build imports `golang.org/x/crypto/sha3`. Each service's conditions are listed under it in the [approved services reference](reference/approved-services.md).
+`fipsy-vet` sees one package at a time and no programs, so it has none of these facts. It never approves a service whose approval depends on `crypto/rand.Reader`, `cryptocustomrand`, or the hash registry, such as RSA, ECDSA, Ed25519, and ECDH key generation, ECDSA signing, RSA-PSS, and `(crypto.Hash).New`. Services that read the module's DRBG directly, such as ML-DSA key generation and signing, can still be approved. A random source other than `crypto/rand.Reader` is `rand-unknown` where Go reads it only with `cryptocustomrand=1`, and `rand-custom` where Go always reads it, as in `rsa.SignPSS`. A package counts as linked with `testing/cryptotest` when it imports it, directly or not. fipsy-vet doesn't see the build's packages either, so `(crypto.Hash).New` on a SHA-3 constant gets [`hash-registered`](reference/rules.md#hash-registered) unless the module requires `golang.org/x/crypto` v0.44.0 or later, even when nothing in the build imports `golang.org/x/crypto/sha3`. Each service's conditions are listed under it in the [approved services reference](reference/approved-services.md).
 
 C code and code that a plugin loads aren't read ([limits](limits.md)).
 

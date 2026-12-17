@@ -216,13 +216,16 @@ func (r explainReport) text(w io.Writer) error {
 			fmt.Fprintf(&b, "  - %s (%s): %s\n", c.Argument, strings.Join(c.Functions, ", "), c.Requires)
 			if len(c.Fails) == 0 && c.Unknown == "" {
 				b.WriteString("    Otherwise: unassessed.\n")
-				continue
+			} else {
+				fails := "unassessed"
+				if len(c.Fails) > 0 {
+					fails = strings.Join(c.Fails, ", ")
+				}
+				fmt.Fprintf(&b, "    Fails: %s. Unresolved: %s.\n", fails, cmp.Or(c.Unknown, "unassessed"))
 			}
-			fails := "unassessed"
-			if len(c.Fails) > 0 {
-				fails = strings.Join(c.Fails, ", ")
+			if len(c.Sources) > 0 {
+				fmt.Fprintf(&b, "    Sources: %s\n", strings.Join(c.Sources, ", "))
 			}
-			fmt.Fprintf(&b, "    Fails: %s. Unresolved: %s.\n", fails, cmp.Or(c.Unknown, "unassessed"))
 		}
 	}
 	if len(r.NotApproved) > 0 {

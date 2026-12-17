@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,7 +16,10 @@ import (
 const repoRoot = "../.."
 
 var (
-	mdLink    = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	// mdLink matches an inline link's target, with or without a title,
+	// and mdRefDef a reference-style link's definition.
+	mdLink    = regexp.MustCompile(`\]\(<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)`)
+	mdRefDef  = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$`)
 	mdHeading = regexp.MustCompile("(?m)^#{1,6} +(.+?) *#*$")
 	mdFenced  = regexp.MustCompile("(?ms)^```.*?^```")
 	mdInline  = regexp.MustCompile("`[^`\n]*`")
@@ -71,7 +75,7 @@ func TestDocs_links(t *testing.T) {
 			t.Errorf("%s: has {{ or {%%, which Jekyll would render as Liquid", f)
 		}
 		text := mdInline.ReplaceAllString(mdFenced.ReplaceAllString(string(b), ""), "")
-		for _, m := range mdLink.FindAllStringSubmatch(text, -1) {
+		for _, m := range slices.Concat(mdLink.FindAllStringSubmatch(text, -1), mdRefDef.FindAllStringSubmatch(text, -1)) {
 			link := m[1]
 			if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
 				continue
@@ -96,7 +100,13 @@ func TestDocs_links(t *testing.T) {
 // page.html.
 const siteURL = "https://yakdriver.github.io/fipsy/"
 
-var siteLink = regexp.MustCompile(regexp.QuoteMeta(siteURL) + `([a-z0-9/_-]+)\.html(?:#([a-z0-9_-]+))?`)
+var (
+	// siteURLs matches a whole URL on the site, up to a quote, space, or
+	// closing parenthesis, and sitePage what a link must be: a page and
+	// an optional anchor.
+	siteURLs = regexp.MustCompile(regexp.QuoteMeta(siteURL) + "[^\"'`\\s)]*")
+	sitePage = regexp.MustCompile(`^` + regexp.QuoteMeta(siteURL) + `([a-z0-9/_-]+)\.html(?:#([a-z0-9_-]+))?$`)
+)
 
 // TestDocs_siteLinks checks the links to the published docs in fipsy's
 // source, which reports and diagnostics print: each names a page in docs,
@@ -113,8 +123,13 @@ func TestDocs_siteLinks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, m := range siteLink.FindAllStringSubmatch(string(b), -1) {
+		for _, u := range siteURLs.FindAllString(string(b), -1) {
 			found++
+			m := sitePage.FindStringSubmatch(u)
+			if m == nil {
+				t.Errorf("%s: %s: want %s<page>.html, with an optional #anchor in lower case", path, u, siteURL)
+				continue
+			}
 			page := filepath.Join(repoRoot, "docs", m[1]+".md")
 			text, err := os.ReadFile(page) //nolint:gosec // G304: a page in docs.
 			if err != nil {
