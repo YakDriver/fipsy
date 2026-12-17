@@ -3,7 +3,7 @@ module github.com/YakDriver/fipsy
 go 1.27.5
 
 require (
-	github.com/hashicorp/hcl/v2 v2.25.0
+	github.com/hashicorp/hcl/v2 v2.26.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/tools v0.54.0
 )
