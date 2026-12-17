@@ -228,6 +228,11 @@ type WaiverFinding struct {
 	File    string `json:"file"`
 	Line    int    `json:"line"`
 	Column  int    `json:"column"`
+	// WaiverFile and WaiverLine locate the expired block of a
+	// RuleWaiverExpired finding, which File, Line, and Column put at the
+	// use it matches.
+	WaiverFile string `json:"waiver_file,omitempty"`
+	WaiverLine int    `json:"waiver_line,omitempty"`
 }
 
 // Rule classifies uses of the functions in a package.

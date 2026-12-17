@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,7 +49,10 @@ type sarifLog struct {
 type sarifRun struct {
 	Tool               sarifTool                   `json:"tool"`
 	OriginalURIBaseIDs map[string]sarifArtifactLoc `json:"originalUriBaseIds"`
-	Results            []sarifResult               `json:"results"`
+	// ColumnKind is how regions count columns: Unicode code points, which
+	// sarifTree converts the report's byte columns to.
+	ColumnKind string        `json:"columnKind"`
+	Results    []sarifResult `json:"results"`
 }
 
 type sarifTool struct {
@@ -143,58 +146,134 @@ type sarifTree struct {
 	// root is the scanned directory, absolute, which report paths are
 	// relative to.
 	root string
-	// prefix is root relative to the repository root, the nearest directory
-	// at or above root with a .git entry, or "" when root is in none.
-	prefix string
+	// repo is the repository root: the nearest directory at or above root
+	// with a .git entry, or root when there's none.
+	repo string
+	// mains maps each main module's path to its directory, for a path step
+	// in the module outside root, which reports name as path/file.
+	mains map[string]string
 	// fallback is a file relative to root, such as the main module's go.mod,
-	// for a result with no location of its own, or "".
+	// for a result with no location of its own, or "" when none is in the
+	// repository.
 	fallback string
+	// lines caches each file's lines, to convert byte columns.
+	lines map[string][]string
 }
 
-// newSarifTree returns the tree for root, the scanned directory, with
-// fallback relative to it.
-func newSarifTree(root, fallback string) sarifTree {
-	t := sarifTree{root: root, fallback: fallback}
+// newSarifTree returns the tree for root, the scanned directory. mains maps
+// main modules' paths to their directories. The fallback is the first of
+// candidates, paths relative to root, that's in the repository, or else a
+// go.mod at or above root in it.
+func newSarifTree(root string, mains map[string]string, candidates ...string) sarifTree {
+	// The go command reports module directories with symlinks resolved,
+	// so the root is resolved too, as cmdScan's is.
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	t := sarifTree{root: root, repo: root, mains: map[string]string{}, lines: map[string][]string{}}
 	for dir := root; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			if rel, err := filepath.Rel(dir, root); err == nil && rel != "." {
-				t.prefix = filepath.ToSlash(rel)
-			}
-			return t
+			t.repo = dir
+			break
 		}
 		if filepath.Dir(dir) == dir {
-			return t
+			break
 		}
 	}
+	for p, dir := range mains {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		t.mains[p] = dir
+	}
+	for dir, rel := root, "go.mod"; ; dir, rel = filepath.Dir(dir), "../"+rel {
+		candidates = append(candidates, rel)
+		if dir == t.repo || filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	for _, c := range candidates {
+		if _, ok := t.uri(c); ok {
+			t.fallback = c
+			break
+		}
+	}
+	return t
 }
 
-// uri returns file, a report path relative to root, relative to the
-// repository root, or false when it isn't a file in the repository: an
-// absolute path, a dependency's path@version/file, or a path above the
-// repository root.
-func (t sarifTree) uri(file string) (string, bool) {
+// file returns the absolute path of file, a report path: relative to root,
+// or path/file in a main module. It's "" for any other path, such as a
+// dependency's path@version/file, an absolute path, or a file that isn't
+// there.
+func (t sarifTree) file(file string) string {
 	if file == "" || filepath.IsAbs(file) {
-		return "", false
+		return ""
 	}
-	if _, err := os.Stat(filepath.Join(t.root, filepath.FromSlash(file))); err != nil {
-		return "", false
+	abs := filepath.Join(t.root, filepath.FromSlash(file))
+	if _, err := os.Stat(abs); err == nil {
+		return abs
 	}
-	rel := path.Clean(path.Join(t.prefix, file))
-	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", false
+	// The longest module path that file is in, since modules nest.
+	best := ""
+	for p := range t.mains {
+		if strings.HasPrefix(file, p+"/") && len(p) > len(best) {
+			best = p
+		}
 	}
-	return rel, true
+	if best == "" {
+		return ""
+	}
+	abs = filepath.Join(t.mains[best], filepath.FromSlash(file[len(best)+1:]))
+	if _, err := os.Stat(abs); err != nil {
+		return ""
+	}
+	return abs
 }
 
-// location returns a location at file, line, and column, which is width
-// characters wide, or false when file isn't in the repository. A line or
-// column below 1 is 1.
+// uri returns file, a report path, as a URI relative to the repository
+// root, percent-encoded as a URI path, or false when it isn't a file in the
+// repository.
+func (t sarifTree) uri(file string) (string, bool) {
+	abs := t.file(file)
+	if abs == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(t.repo, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return (&url.URL{Path: filepath.ToSlash(rel)}).EscapedPath(), true
+}
+
+// column converts column, a byte offset from 1 on line of file, as go/token
+// counts, to Unicode code points from 1, as the run's columnKind says. It
+// keeps column when the file can't be read.
+func (t sarifTree) column(file string, line, column int) int {
+	abs := t.file(file)
+	lines, ok := t.lines[abs]
+	if !ok {
+		src, err := os.ReadFile(abs) //nolint:gosec // G304: a file of the scanned packages, in the repository.
+		if err == nil {
+			lines = strings.Split(string(src), "\n")
+		}
+		t.lines[abs] = lines
+	}
+	if line < 1 || line > len(lines) || column < 1 || column-1 > len(lines[line-1]) {
+		return column
+	}
+	return utf8.RuneCountInString(lines[line-1][:column-1]) + 1
+}
+
+// location returns a location at file, line, and column, a byte column,
+// which is width code points wide, or false when file isn't in the
+// repository. A line or column below 1 is 1.
 func (t sarifTree) location(file string, line, column, width int, msg string) (sarifLocation, bool) {
 	uri, ok := t.uri(file)
 	if !ok {
 		return sarifLocation{}, false
 	}
-	line, column = max(line, 1), max(column, 1)
+	line = max(line, 1)
+	column = max(t.column(file, line, max(column, 1)), 1)
 	l := sarifLocation{PhysicalLocation: sarifPhysical{
 		ArtifactLocation: sarifArtifactLoc{URI: uri, URIBaseID: sarifRoot},
 		Region:           sarifRegion{StartLine: line, StartColumn: column, EndLine: line, EndColumn: column + max(width, 1)},
@@ -206,7 +285,7 @@ func (t sarifTree) location(file string, line, column, width int, msg string) (s
 }
 
 // fallbackLocation returns a location at the start of the fallback file,
-// with msg, or none when there's no such file in the repository.
+// with msg, or none when there's no such file.
 func (t sarifTree) fallbackLocation(msg string) []sarifLocation {
 	if l, ok := t.location(t.fallback, 1, 1, 1, msg); ok {
 		return []sarifLocation{l}
@@ -302,14 +381,34 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 		useResult(result(u.Rule, "error", "", nil), t, u)
 	}
 
+	// An expired block is a finding at each use it matches. The block is
+	// what to renew or remove, so the result is at the block, once.
+	expired := map[string]int{}
 	for _, wf := range r.Waivers {
+		file, line, column := wf.File, wf.Line, wf.Column
+		if wf.Rule == policy.RuleWaiverExpired && wf.WaiverFile != "" {
+			key := fmt.Sprintf("%s:%d", wf.WaiverFile, wf.WaiverLine)
+			at := fmt.Sprintf("%s:%d:%d", wf.File, wf.Line, wf.Column)
+			if i, ok := expired[key]; ok {
+				results[i].Message.Text = strings.TrimSuffix(results[i].Message.Text, ".") + ", " + at + "."
+				continue
+			}
+			expired[key] = len(results)
+			wf.Message += " It matches the uses at " + at + "."
+			file, line, column = wf.WaiverFile, wf.WaiverLine, 1
+		}
 		locs := []sarifLocation{}
-		if l, ok := t.location(wf.File, wf.Line, wf.Column, 1, ""); ok {
+		if l, ok := t.location(file, line, column, 1, ""); ok {
 			locs = append(locs, l)
 		} else {
-			locs = t.fallbackLocation(fmt.Sprintf("At %s:%d, outside the repository.", wf.File, wf.Line))
+			locs = t.fallbackLocation(fmt.Sprintf("The waiver is at %s:%d, outside the repository.", file, line))
 		}
 		result(wf.Rule, "error", wf.Message, locs)
+	}
+	for _, res := range results {
+		if len(res.Locations) == 0 {
+			return fmt.Errorf("writing SARIF: %s %q has no location in the repository at %s, and neither does go.work, go.mod, or fipsy.hcl", res.RuleID, firstSentence(res.Message.Text), t.repo)
+		}
 	}
 
 	driver := sarifDriver{Name: "fipsy", Version: r.Fipsy.Version, InformationURI: fipsyURI, Rules: rules.rules}
@@ -326,7 +425,8 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 			OriginalURIBaseIDs: map[string]sarifArtifactLoc{
 				sarifRoot: {Description: &sarifText{Text: "The root of the repository that holds the scanned directory, or that directory when it's in no repository."}},
 			},
-			Results: results,
+			ColumnKind: "unicodeCodePoints",
+			Results:    results,
 		}},
 	}
 	enc := json.NewEncoder(w)
@@ -354,7 +454,15 @@ func useResult(res *sarifResult, t sarifTree, u policy.Use) {
 		res.Message.Text = fmt.Sprintf("%s (%s) at %s. %s", fn, u.Class, at, u.Message)
 		res.Locations = t.fallbackLocation("The use is at " + at + ", outside the repository.")
 	default:
-		res.Message.Text = fmt.Sprintf("%s (%s) in %s, at %s, which this code reaches. %s", fn, u.Class, cmp.Or(u.Module, u.Package), at, u.Message)
+		// An unproven use has no path from an entry point: its path starts
+		// at code fipsy can't follow.
+		reaches := "which this code reaches"
+		outside := "reached from code outside the repository"
+		if u.Reach == policy.ReachUnproven {
+			reaches = "which no entry point is shown to reach, but which code fipsy can't follow, such as a //go:linkname or cgo //export function, may reach from here"
+			outside = "and no entry point is shown to reach it, but code fipsy can't follow may"
+		}
+		res.Message.Text = fmt.Sprintf("%s (%s) in %s, at %s, %s. %s", fn, u.Class, cmp.Or(u.Module, u.Package), at, reaches, u.Message)
 		var flow []sarifFlowLocation
 		for _, st := range u.Path {
 			if l, ok := t.location(st.File, st.Line, st.Column, identWidth(st.Name), st.Edge+" "+st.Name); ok {
@@ -367,7 +475,7 @@ func useResult(res *sarifResult, t sarifTree, u policy.Use) {
 			res.Locations = []sarifLocation{last}
 			res.CodeFlows = []sarifCodeFlow{{ThreadFlows: []sarifThreadFlow{{Locations: flow}}}}
 		} else {
-			res.Locations = t.fallbackLocation("The use is at " + at + ", reached from code outside the repository.")
+			res.Locations = t.fallbackLocation("The use is at " + at + ", " + outside + ".")
 		}
 	}
 }

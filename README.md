@@ -122,9 +122,9 @@ fips:
 
 - a failing build check, at the `godebug` line that decides it, or else at `go.work` or `go.mod`, once for all the main packages it fails, and a build check's warning at level `warning`;
 - an unwaived use whose class is in `fail_on` and that runs in the target. A dependency's use is in the module cache, which code scanning can't show, so its location is the last step of its call path in the repository, and the path's steps in the repository are a code flow;
-- a waiver problem, at the waiver.
+- a waiver problem, at the waiver, and an expired waiver block once, at the block, with the uses it no longer waives.
 
-A waived use isn't a result: code scanning doesn't read SARIF suppressions, so it would show the use as an open alert. The JSON and Markdown reports record waivers. Paths are relative to the root of the repository that holds the scanned directory, the nearest directory with a `.git` entry, as code scanning resolves them, so a scan can start in a subdirectory. `fipsy binary` doesn't write SARIF: a built program's findings have no place in the source.
+A waived use isn't a result: code scanning doesn't read SARIF suppressions, so it would show the use as an open alert. The JSON and Markdown reports record waivers. Paths are relative to the root of the repository that holds the scanned directory, the nearest directory with a `.git` entry, as code scanning resolves them, so a scan can start in a subdirectory. Columns count Unicode code points. A result with no place in the repository at all, not even `go.mod`, is an error. `fipsy binary` doesn't write SARIF: a built program's findings have no place in the source.
 
 ```yaml
 fips-code-scanning:
@@ -138,6 +138,7 @@ fips-code-scanning:
       with:
         go-version-file: go.mod
     - run: go install github.com/YakDriver/fipsy/cmd/fipsy@latest
+    - run: go mod download
     - run: fipsy scan --format sarif ./... > fipsy.sarif
     - uses: github/codeql-action/upload-sarif@v4
       if: always()
@@ -146,4 +147,4 @@ fips-code-scanning:
         category: fipsy
 ```
 
-The scan step fails the job on findings, and `if: always()` uploads the results anyway. `upload-sarif` adds the fingerprints that code scanning uses to track an alert across commits.
+fipsy runs the go command offline, so `go mod download` fetches the modules first. The scan step fails the job on findings, and `if: always()` uploads the results anyway. `upload-sarif` adds the fingerprints that code scanning uses to track an alert across commits.

@@ -119,6 +119,7 @@
           }
         }
       },
+      "columnKind": "unicodeCodePoints",
       "results": [
         {
           "ruleId": "hmac-unknown",
@@ -229,24 +230,21 @@
           "ruleIndex": 2,
           "level": "error",
           "message": {
-            "text": "Waiver \"old-md5\" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum."
+            "text": "Waiver \"old-md5\" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum. It matches the uses at example.com/dep@v0.1.0/dep.go:13:47, main.go:22:6."
           },
           "locations": [
             {
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "cmd/fipsy/testdata/markdown/fail/go.mod",
+                  "uri": "cmd/fipsy/testdata/markdown/fail/fipsy.hcl",
                   "uriBaseId": "%SRCROOT%"
                 },
                 "region": {
-                  "startLine": 1,
+                  "startLine": 10,
                   "startColumn": 1,
-                  "endLine": 1,
+                  "endLine": 10,
                   "endColumn": 2
                 }
-              },
-              "message": {
-                "text": "At example.com/dep@v0.1.0/dep.go:13, outside the repository."
               }
             }
           ]
@@ -270,30 +268,6 @@
                   "startColumn": 1,
                   "endLine": 3,
                   "endColumn": 2
-                }
-              }
-            }
-          ]
-        },
-        {
-          "ruleId": "waiver-expired",
-          "ruleIndex": 2,
-          "level": "error",
-          "message": {
-            "text": "Waiver \"old-md5\" expired on 2026-06-30, so it doesn't waive crypto/md5.Sum."
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "cmd/fipsy/testdata/markdown/fail/main.go",
-                  "uriBaseId": "%SRCROOT%"
-                },
-                "region": {
-                  "startLine": 22,
-                  "startColumn": 6,
-                  "endLine": 22,
-                  "endColumn": 7
                 }
               }
             }

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +52,9 @@ func checkSARIF(t *testing.T, log sarifLog, repo string) {
 	if _, ok := run.OriginalURIBaseIDs[sarifRoot]; !ok {
 		t.Errorf("originalUriBaseIds has no %s", sarifRoot)
 	}
+	if run.ColumnKind != "unicodeCodePoints" {
+		t.Errorf("columnKind = %q", run.ColumnKind)
+	}
 	ids := map[string]bool{}
 	for _, r := range d.Rules {
 		switch {
@@ -77,7 +82,11 @@ func checkSARIF(t *testing.T, log sarifLog, repo string) {
 		case reg.StartLine < 1 || reg.StartColumn < 1 || reg.EndLine < reg.StartLine || reg.EndColumn <= reg.StartColumn:
 			t.Errorf("%s: region %+v", what, reg)
 		}
-		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(uri))); err != nil {
+		file, err := url.PathUnescape(uri)
+		if err != nil {
+			t.Errorf("%s: uri %q: %v", what, uri, err)
+		}
+		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(file))); err != nil {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -164,8 +173,29 @@ func TestScan_sarifResults(t *testing.T) {
 	for _, u := range r.failingUses() {
 		want = append(want, u.Rule)
 	}
+	// An expired block is one result, at the block.
+	expired := map[string]bool{}
 	for _, w := range r.Waivers {
+		if w.Rule == policy.RuleWaiverExpired {
+			key := fmt.Sprintf("%s:%d", w.WaiverFile, w.WaiverLine)
+			if expired[key] {
+				continue
+			}
+			expired[key] = true
+		}
 		want = append(want, w.Rule)
+	}
+	for _, res := range log.Runs[0].Results {
+		if res.RuleID != policy.RuleWaiverExpired {
+			continue
+		}
+		p := res.Locations[0].PhysicalLocation
+		if !strings.HasSuffix(p.ArtifactLocation.URI, "/fipsy.hcl") || p.Region.StartLine != 10 {
+			t.Errorf("expired block's result at %s:%d, want fipsy.hcl:10", p.ArtifactLocation.URI, p.Region.StartLine)
+		}
+		if strings.Count(res.Message.Text, "main.go:22:6") != 1 || !strings.Contains(res.Message.Text, "example.com/dep@v0.1.0/dep.go:13:47") {
+			t.Errorf("expired block's message %q doesn't list both uses", res.Message.Text)
+		}
 	}
 	var got []string
 	for _, res := range log.Runs[0].Results {
@@ -292,7 +322,7 @@ func TestSARIFTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(repo, "a", "b")
-	for _, f := range []string{"a/b/x.go", "a/up.go", "top.go"} {
+	for _, f := range []string{"a/b/x.go", "a/b/sp ace%.go", "a/up.go", "top.go", "go.mod", "lib/lib.go"} {
 		p := filepath.Join(repo, filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
@@ -301,17 +331,26 @@ func TestSARIFTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tree := newSarifTree(root, "")
-	if tree.prefix != "a/b" {
-		t.Errorf("prefix = %q, want a/b", tree.prefix)
+	tree := newSarifTree(root, map[string]string{"app": repo, "app/a/b": root})
+	if want, _ := filepath.EvalSymlinks(repo); tree.repo != want {
+		t.Errorf("repo = %q, want %q", tree.repo, want)
+	}
+	// No candidate is given, so the fallback is the nearest go.mod.
+	if tree.fallback != "../../go.mod" {
+		t.Errorf("fallback = %q, want ../../go.mod", tree.fallback)
 	}
 	tests := []struct {
 		file string
 		want string
 	}{
 		{file: "x.go", want: "a/b/x.go"},
+		{file: "sp ace%.go", want: "a/b/sp%20ace%25.go"},
 		{file: "../up.go", want: "a/up.go"},
 		{file: "../../top.go", want: "top.go"},
+		// A main module's file outside the scanned directory, by module.
+		{file: "app/lib/lib.go", want: "lib/lib.go"},
+		{file: "app/a/b/x.go", want: "a/b/x.go"},
+		{file: "app/missing.go"},
 		{file: "missing.go"},
 		{file: "example.com/dep@v0.1.0/dep.go"},
 		{file: filepath.Join(root, "x.go")},
@@ -322,10 +361,105 @@ func TestSARIFTree(t *testing.T) {
 			t.Errorf("uri(%q) = %q, %t; want %q", tt.file, got, ok, tt.want)
 		}
 	}
+	// A candidate outside the repository is skipped.
+	if got := newSarifTree(root, nil, "../../../go.work", "../up.go").fallback; got != "../up.go" {
+		t.Errorf("fallback = %q, want ../up.go", got)
+	}
 	// Outside a repository, the scanned directory is the root, and nothing
 	// above it is in the tree.
-	if got := newSarifTree(filepath.Join(t.TempDir()), "").prefix; got != "" {
-		t.Errorf("prefix outside a repository = %q", got)
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	if got := newSarifTree(outside, nil); got.repo != outside || got.fallback != "" {
+		t.Errorf("outside a repository: repo %q, fallback %q", got.repo, got.fallback)
+	}
+}
+
+// TestSARIFNoLocation checks that a result with no place in the repository
+// is an error, rather than a result code scanning can't show.
+func TestSARIFNoLocation(t *testing.T) {
+	t.Parallel()
+
+	r := scanReport{
+		Inputs: scanInputs{FailOn: []string{policy.ClassOutsideModule}},
+		Uses:   []policy.Use{{Rule: "md5", Class: policy.ClassOutsideModule, Function: "crypto/md5.Sum", File: "/elsewhere/x.go", Line: 1, Column: 1}},
+	}
+	var b bytes.Buffer
+	if err := r.sarif(&b, newSarifTree(t.TempDir(), nil)); err == nil || !strings.Contains(err.Error(), "no location in the repository") {
+		t.Errorf("sarif = %v, want an error", err)
+	}
+}
+
+// TestScan_sarifColumns checks that a region counts code points, not bytes,
+// so non-ASCII text before a use doesn't move it off its name.
+func TestScan_sarifColumns(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module c\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport \"crypto/md5\"\n\nfunc main() { _ = \"日本\"; md5.Sum(nil) }\n",
+	})
+	log, _, _ := scanSARIF(t, dir)
+	checkSARIF(t, log, dir)
+	i := slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return r.RuleID == "md5" })
+	if i < 0 {
+		t.Fatal("no md5 result")
+	}
+	// Before Sum, `func main() { _ = "日本"; md5.` is 28 code points and 32
+	// bytes.
+	if reg := log.Runs[0].Results[i].Locations[0].PhysicalLocation.Region; reg.StartColumn != 29 || reg.EndColumn != 32 {
+		t.Errorf("region = %+v, want columns 29 to 32", reg)
+	}
+}
+
+// TestScan_sarifSubdirectoryPath checks a dependency's use reached through
+// the main module's code outside the scanned directory: its location is
+// that code, which the path names by module.
+func TestScan_sarifSubdirectoryPath(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		".git/HEAD":        "ref: refs/heads/main\n",
+		"main.go":          "package main\n\nfunc main() {}\n",
+		"cmd/tool/main.go": "package main\n\nimport \"app/lib\"\n\nfunc main() { lib.F() }\n",
+		"lib/lib.go":       "package lib\n\nimport \"example.com/dep\"\n\nfunc F() { _ = dep.Sum{}.String() }\n",
+	})
+	log, _, _ := scanSARIF(t, filepath.Join(dir, "cmd", "tool"))
+	checkSARIF(t, log, dir)
+	i := slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return r.RuleID == "md5" })
+	if i < 0 {
+		t.Fatal("no md5 result")
+	}
+	res := log.Runs[0].Results[i]
+	if p := res.Locations[0].PhysicalLocation; p.ArtifactLocation.URI != "lib/lib.go" || p.Region.StartLine != 5 {
+		t.Errorf("location = %+v, want lib/lib.go:5", p)
+	}
+	var flow []string
+	for _, l := range res.CodeFlows[0].ThreadFlows[0].Locations {
+		flow = append(flow, l.Location.PhysicalLocation.ArtifactLocation.URI)
+	}
+	if !slices.Equal(flow, []string{"cmd/tool/main.go", "lib/lib.go"}) {
+		t.Errorf("thread flow = %q", flow)
+	}
+}
+
+// TestScan_sarifUnproven checks that a dependency's use that only code
+// fipsy can't follow may reach isn't described as reached.
+func TestScan_sarifUnproven(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{"dep/pushed.go": "package dep\n\nimport (\n\t\"crypto/md5\"\n\t_ \"unsafe\"\n)\n\n" +
+		"//go:linkname pushed\nfunc pushed() { md5.New() }\n"})
+	log, _, _ := scanSARIF(t, dir)
+	checkSARIF(t, log, dir)
+	i := slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return strings.HasPrefix(r.Message.Text, "crypto/md5.New ") })
+	if i < 0 {
+		t.Fatalf("no result for crypto/md5.New in %+v", log.Runs[0].Results)
+	}
+	res := log.Runs[0].Results[i]
+	if strings.Contains(res.Message.Text, "which this code reaches") || !strings.Contains(res.Message.Text, "no entry point is shown to reach") {
+		t.Errorf("message = %q", res.Message.Text)
+	}
+	if l := res.Locations[0]; l.PhysicalLocation.ArtifactLocation.URI != "go.mod" || l.Message == nil || !strings.Contains(l.Message.Text, "no entry point is shown to reach it") {
+		t.Errorf("location = %+v", l)
 	}
 }
 
