@@ -37,6 +37,9 @@ type Check struct {
 	// leaves it unassessed.
 	Fails   []string `json:"fails,omitempty"`
 	Unknown string   `json:"unknown,omitempty"`
+	// Sources are primary sources for Requires, where the rule's source
+	// doesn't show it, as for RSA signature hashes.
+	Sources []string `json:"sources,omitempty"`
 }
 
 // WaiverRule is a problem with a waiver. It has no Rule, because it isn't
@@ -48,7 +51,7 @@ type WaiverRule struct {
 	Source string `json:"source"`
 }
 
-const waiversDoc = "https://github.com/YakDriver/fipsy#waivers"
+const waiversDoc = "https://yakdriver.github.io/fipsy/waivers.html#waiver-problems"
 
 // WaiverRules are the problems with waivers. Each always fails a scan.
 var WaiverRules = []WaiverRule{
@@ -210,9 +213,9 @@ func paramRequires(p Param) string {
 	case ParamHash:
 		return hashConstructor
 	case ParamBytes:
-		return fmt.Sprintf("At least %s bytes (%s bits), with a length fipsy can resolve: an array, make with a constant size, a conversion of a constant string, a slice literal, or a local variable assigned one of these once.", number(p.Min), number(8*p.Min))
+		return fmt.Sprintf("At least %s bytes (%s bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once.", number(p.Min), number(8*p.Min))
 	}
-	return fmt.Sprintf("At least %s, as a constant or a local variable assigned one once.", number(p.Min))
+	return fmt.Sprintf("At least %s, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once.", number(p.Min))
 }
 
 // number writes n with commas, as in 8,192.
@@ -262,6 +265,13 @@ func bitSizes(bits []int) []string {
 }
 
 const hashConstructor = "A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule."
+
+// acvpRegistrations are Go's ACVP capability registrations for modules
+// v1.26.0 and v1.0.x, which list the RSA signature hashes CAVP tested.
+var acvpRegistrations = []string{
+	"https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140test/acvp_capabilities_fips140v1.26.json",
+	"https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140test/acvp_capabilities_fips140v1.0.json",
+}
 
 // Function lists shared by checks.
 var (
@@ -355,8 +365,9 @@ var checks = []Check{
 	{
 		Functions: []string{"crypto/rsa.SignPKCS1v15", "crypto/rsa.VerifyPKCS1v15", "crypto/rsa.SignPSS", "crypto/rsa.VerifyPSS"},
 		Argument:  "hash",
-		Requires:  "A crypto.Hash constant: " + list(hashes(RSASignatureHashes), "or") + ", the hashes CAVP tested. Another SHA-2 or SHA-3 hash gets no finding and isn't approved. For PSS, (crypto.Hash).New must return the module's implementation of the hash (see hash-new-5581).",
+		Requires:  "A crypto.Hash constant: " + list(hashes(RSASignatureHashes), "or") + ", the hashes CAVP tested. Table 6's hash-pair cell shows only SHA2-224, and Go's ACVP registrations for the modules list all four. Another SHA-2 or SHA-3 hash gets no finding and isn't approved. For PSS, (crypto.Hash).New must return the module's implementation of the hash (see hash-new-5581).",
 		Fails:     []string{"rsa-hash"}, Unknown: "rsa-unknown",
+		Sources: acvpRegistrations,
 	},
 	{
 		Functions: []string{"crypto/rsa.SignPSS", "crypto/rsa.VerifyPSS", "(*crypto/rsa.PrivateKey).Sign"},
@@ -462,7 +473,7 @@ var checks = []Check{
 	{
 		Functions: []string{"crypto/sha3.SumSHAKE128", "crypto/sha3.SumSHAKE256"},
 		Argument:  "length",
-		Requires:  fmt.Sprintf("%d to %s bytes, the lengths CAVP tested, as a constant or a local variable assigned one once.", XOFMinBytes, number(XOFMaxBytes)),
+		Requires:  fmt.Sprintf("%d to %s bytes, the lengths CAVP tested, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once.", XOFMinBytes, number(XOFMaxBytes)),
 	},
 	{
 		Functions: []string{"golang.org/x/crypto/sha3.ShakeSum128", "golang.org/x/crypto/sha3.ShakeSum256"},

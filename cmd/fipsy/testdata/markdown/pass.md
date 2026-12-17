@@ -203,7 +203,7 @@ A use is approved only when its function is listed here for the target's module,
 | `rand-unknown` | unknown | Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `hash-implementation` | unknown | A type outside the standard library implements hash.Hash. If it's a cryptographic hash or MAC, it runs outside the module. fipsy can't tell whether it is, because checksums such as CRC-32 and xxHash implement hash.Hash too. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `cipher-implementation` | unknown | A type outside the standard library implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, so it may be a cipher or mode that runs outside the module. fipsy can't tell what it computes. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
-| `unassessed` | unassessed | No rule flags this use, but fipsy has no basis to classify it as an approved service of the module, so it hasn't judged it. | [source](https://github.com/YakDriver/fipsy/blob/main/docs/design/initial.md#classification) |
+| `unassessed` | unassessed | No rule flags this use, but fipsy has no basis to classify it as an approved service of the module, so it hasn't judged it. | [source](https://yakdriver.github.io/fipsy/uses.html#classes) |
 
 </details>
 

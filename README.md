@@ -2,7 +2,9 @@
 
 _Everybody raise the bar, gettin' fipsy!_
 
-fipsy gathers evidence about how a Go program uses cryptography and compares it with a FIPS 140-3 (_One, here comes the four to the oh dash three_) policy: the Go Cryptographic Module's validated versions and the rules in their Security Policies. It reports uses outside the module, module algorithms used in ways the Security Policy doesn't allow, and uses it can't decide. It never certifies or validates anything: modules are validated, and only a program's owner can claim the program uses one correctly. See [the design](docs/design/initial.md).
+fipsy gathers evidence about how a Go program uses cryptography and compares it with a FIPS 140-3 (_One, here comes the four to the oh dash three_) policy: the Go Cryptographic Module's validated versions and the rules in their Security Policies. It reports uses outside the module, module algorithms used in ways the Security Policy doesn't allow, and uses it can't decide. It never certifies or validates anything: modules are validated, and only a program's owner can claim the program uses one correctly.
+
+**Documentation: [yakdriver.github.io/fipsy](https://yakdriver.github.io/fipsy/)**, with every command, setting, rule, approved service, and limit. [The design](docs/design/initial.md) records why fipsy works as it does.
 
 ## Commands
 
@@ -12,9 +14,10 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `fipsy binary <file>` | A built program's build settings, and the cryptography linked into it. |
 | `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for CI and editors. |
 | `fipsy rules [--module v]` | Lists the build checks and rules, with their module versions and sources. |
+| `fipsy version` | Prints fipsy's version, the Go it was built with, and when its policy data was last checked. |
 | `fipsy explain <rule>` | Explains one rule: what it covers, its argument checks and their thresholds, what else keeps a use from being approved, what to change, and how to waive a use. |
 
-`fipsy scan` and `fipsy binary` print JSON by default, text with `--format text`, or an audit summary with `--format markdown`. `fipsy scan --format sarif` writes SARIF for GitHub code scanning. They exit 0 when clean, 1 for findings, and 2 on error. `fipsy explain` prints text by default, or JSON with `--format json`, and an unknown rule ID is an error that lists close matches.
+`fipsy scan` and `fipsy binary` print JSON by default, text with `--format text`, or an audit summary with `--format markdown`. `fipsy scan --format sarif` writes SARIF for GitHub code scanning. They exit 0 when clean, 1 for findings, and 2 on error. `fipsy binary` exits 1 only for a failing build check: linked functions never fail it. A waiver problem always fails `fipsy scan`, whatever `fail_on` says. [Exit codes](docs/commands.md#exit-codes) has the details. `fipsy explain` prints text by default, or JSON with `--format json`, and an unknown rule ID is an error that lists close matches.
 
 The audit summary is for readers outside engineering. It gives the result and why, the scope, the criteria with their citations, the findings and the approved and unassessed uses, the waivers, the limitations of each kind of evidence, and a command that repeats the scan. It's written from the same data as the JSON, so the two always agree.
 
@@ -65,7 +68,8 @@ sum := md5.Sum(body) //fipsy:waive non-security Content-MD5 header that the API 
 h := sha1.Sum(key)
 ```
 
-- A waiver after code applies to its line. A waiver on its own line applies to the next line.
+- A waiver after code applies to its line. A waiver on its own line applies to the next line. It waives every use on that line, whatever the rule.
+- A dependency's `//fipsy:waive` comments don't apply: a waiver records the program owner's decision. Waiver blocks apply to dependencies.
 - The category is `non-security`, `protocol`, `legacy`, or `accepted-risk`, and a reason is required.
 - A waiver with another category, with no reason, or that matches no use is a finding.
 
@@ -100,7 +104,7 @@ go vet -vettool="$(command -v fipsy-vet)" ./... # exits 1 for diagnostics
 - `fipsy-vet` reads `fipsy.hcl`, or the file that `-fipsy.config` names, for `fail_on`, `include_tests`, and `module`. Only uses whose class is in `fail_on` get a diagnostic.
 - Module versions come from the nearest `go.mod`, which decides, for example, whether a `golang.org/x/crypto` function forwards to the standard library.
 - A random source other than `crypto/rand.Reader` is `unknown`, because `cryptocustomrand` is set per program. `fipsy scan` resolves it.
-- ML-DSA is `unknown` unless `fipsy.hcl` names the module, with `target.gofips140` or `policy.module`: v1.26.0 approves it, and with v1.0.0 `crypto/mldsa` always fails. `target.gofips140` is resolved as the go command resolves it, in the toolchain's `lib/fips140`, so `certified` selects what it does for that Go version. `policy.module` names the module only when `target.gofips140` is unset. If both are set, they have to agree, and `latest` or `off` agrees with no module.
+- ML-DSA is `unknown` unless `fipsy.hcl` names the module, with `target.gofips140` or `policy.module`: v1.26.0 approves it, and with v1.0.0 or v1.0.1 `crypto/mldsa` always fails. `target.gofips140` is resolved as the go command resolves it, in the toolchain's `lib/fips140`, so `certified` selects what it does for that Go version. `policy.module` names the module only when `target.gofips140` is unset. If both are set, they have to agree, and `latest` or `off` agrees with no module.
 - `go vet` caches results by source, tool, and flags, not by `fipsy.hcl` or the day. After changing `fipsy.hcl`, run `go clean -cache`, or use the standalone form. Pass `-fipsy.date=$(date +%F)` so a cached result doesn't outlive a waiver's expiry.
 
 A GitHub Actions job:

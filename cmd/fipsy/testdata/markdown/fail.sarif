@@ -69,10 +69,10 @@
                 "text": "A use that an expired waiver block matches. A block waives nothing after its expires day."
               },
               "help": {
-                "text": "A use that an expired waiver block matches. A block waives nothing after its expires day.\n\nSource: https://github.com/YakDriver/fipsy#waivers",
-                "markdown": "A use that an expired waiver block matches. A block waives nothing after its expires day.\n\nSource: [source](https://github.com/YakDriver/fipsy#waivers)"
+                "text": "A use that an expired waiver block matches. A block waives nothing after its expires day.\n\nSource: https://yakdriver.github.io/fipsy/waivers.html#waiver-problems",
+                "markdown": "A use that an expired waiver block matches. A block waives nothing after its expires day.\n\nSource: [source](https://yakdriver.github.io/fipsy/waivers.html#waiver-problems)"
               },
-              "helpUri": "https://github.com/YakDriver/fipsy#waivers",
+              "helpUri": "https://yakdriver.github.io/fipsy/waivers.html#waiver-problems",
               "defaultConfiguration": {
                 "level": "error"
               },
@@ -94,10 +94,10 @@
                 "text": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use."
               },
               "help": {
-                "text": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.\n\nSource: https://github.com/YakDriver/fipsy#waivers",
-                "markdown": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.\n\nSource: [source](https://github.com/YakDriver/fipsy#waivers)"
+                "text": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.\n\nSource: https://yakdriver.github.io/fipsy/waivers.html#waiver-problems",
+                "markdown": "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.\n\nSource: [source](https://yakdriver.github.io/fipsy/waivers.html#waiver-problems)"
               },
-              "helpUri": "https://github.com/YakDriver/fipsy#waivers",
+              "helpUri": "https://yakdriver.github.io/fipsy/waivers.html#waiver-problems",
               "defaultConfiguration": {
                 "level": "error"
               },

@@ -1,6 +1,6 @@
 # fipsy design
 
-Status: initial sketch. Nothing is built yet. Decisions made since the first draft are under [Decisions](#decisions). [research.md](research.md) has the sources and measurements this design relies on.
+Status: milestones 1 to 4 are built. This document records the design and why it was chosen. The [reference documentation](../index.md) describes what fipsy does now, and where the two differ, the reference is right. Some parts here are plans that aren't built: `observed` evidence and `fipsy run` (milestone 6), `tls.Config` classification, waivers for `fips140.WithoutEnforcement`, and shipped suggestions for known dependency uses. Decisions made since the first draft are under [Decisions](#decisions). [research.md](research.md) has the sources and measurements this design relies on.
 
 ## Problem
 
@@ -136,7 +136,7 @@ Time includes loading and building SSA. Peak RSS is the process's maximum reside
 **Chosen in #45:** classify first, then build SSA only for the packages that can import a failing use, and follow references from the entry points. The steps that follow are what #47 built instead. The rule is the same, but it runs on summaries of each package's syntax, so it needs no SSA.
 
 1. **Classify every package.** The scanned packages load as before. Then the dependency packages, every non-standard package in the build as `go list` reports it, including in GOPATH mode, load 250 at a time, with syntax, and with their imports' types from export data. The rules run on each batch.
-2. **Summarize as each batch loads, then free its syntax.** For each declared function and function literal, the summary records the functions it calls or refers to, the package variables it reads, and the named types its expressions have. A type's node holds its methods, for both `T` and `*T`, the named types it contains (struct fields, elements, map keys and values, pointer targets, type arguments, and the types in an anonymous interface's method signatures), and the types in its methods' signatures. Reflection can reach all of them once a value is in an interface: `json.Marshal(struct{ X T }{...})` reaches `T.MarshalJSON`, and `json.Marshal([]T{{}})` reaches `(*T).MarshalJSON`, because the encoder checks `PointerTo(T)`.
+2. **Summarize as each batch loads, then free its syntax.** For each declared function and function literal, the summary records the functions it calls or refers to, the package variables it reads, and the named types its expressions have. A type's node holds its methods, for both `T` and `*T`, the named types it contains (struct fields, elements, map keys and values, pointer targets, type arguments, and the types in an anonymous interface's method signatures), and the types in its methods' signatures. Reflection can reach all of them once a value is in an interface: `json.Marshal(struct{ X T }{...})` reaches `T.MarshalJSON`, and `json.Marshal([]T{T{}})` reaches `(*T).MarshalJSON`, because the encoder checks `PointerTo(T)`.
 3. **A type counts when any expression has it, not only when it's converted to an interface.** That's coarser than the spike, but it's sound without SSA. A value gets into an interface only through an expression of its type, or of a type that contains it, and the standard library calls other code only through values that code gave it. So the standard library needs no summaries.
 4. **Package variables hold what they refer to.** An initializer with a call runs during initialization, so everything it refers to is reachable from `init`. `copy`, `append`, `clear`, and `delete` count as calls, because they can write into storage that other code reads. An initializer without a call, or an assignment of a call-free value to one of the package's own variables (`v = f`), only stores what it refers to. A store into an element or field (`v[k] = f`) counts where it's made, because another variable can share `v`'s storage. That's reachable once reachable code reads the variable. This keeps a table of functions that nothing reads from making them all reachable. A store into another package's variable, such as `http.DefaultTransport = t`, counts where it's made, because code fipsy has no summary of may read it.
 5. **A use's state is its owner's.** The owner is the node that holds the reference: a function, a function literal, a package's initialization, or a package variable. So `var unused = md5.New`, which nothing reads, is unreachable. When `//line` directives put references in two owners at one position, in one package or two, the use is unproven. A type declared in a function has its own node, apart from a package-level type of the same name.
@@ -259,7 +259,7 @@ The first-party rules are also a `go/analysis` analyzer, for fast feedback in CI
 
 Proposed packaging, in this order:
 
-1. **A `multichecker` binary, `cmd/fipsy-vet`.** `multichecker.Main` runs standalone (`fipsy-vet ./...`) and also speaks the `go vet -vettool` protocol: in x/tools v0.53.0 it hands off to `unitchecker` when given a `.cfg` file. Nothing else to install or build. It reads the same `fipsy.hcl`, honors `//fipsy:waive`, and reports waived findings as waived. Under `go vet`, analysis facts flow up from dependencies through the build cache, so a later version could carry summaries such as "this dependency function calls MD5" up to first-party call sites. terraform-provider-aws's `providerlint` uses the same `multichecker` packaging.
+1. **A `multichecker` binary, `cmd/fipsy-vet`.** `multichecker.Main` runs standalone (`fipsy-vet ./...`) and also speaks the `go vet -vettool` protocol: in x/tools v0.54.0 it hands off to `unitchecker` when given a `.cfg` file. Nothing else to install or build. It reads the same `fipsy.hcl`, honors `//fipsy:waive`, and reports waived findings as waived. Under `go vet`, analysis facts flow up from dependencies through the build cache, so a later version could carry summaries such as "this dependency function calls MD5" up to first-party call sites. terraform-provider-aws's `providerlint` uses the same `multichecker` packaging.
 2. **A golangci-lint module plugin**, when a user needs it. It's a thin adapter over the same analyzer. A module plugin requires `golangci-lint custom` to build a separate golangci-lint binary pinned to one golangci-lint version, and the analyzer's settings would come from `.golangci.yml` rather than `fipsy.hcl`. golangci-lint's `//nolint` comments and exclusion rules also hide findings without counting them, which breaks the visible-waiver invariant. `scan` ignores `//nolint`, so the report stays complete either way.
 
 ## Implementation choices
@@ -276,12 +276,13 @@ Proposed packaging, in this order:
 
 ## Milestones
 
-1. **Build settings and binaries.** Read build info and report the module version, the alias trap, `DefaultGODEBUG`, platform against the environment list, cgo, and `GOEXPERIMENT`. List linked crypto functions. This is cheap and exact. Measure it on a terraform-provider-aws binary.
-2. **Rules and the first-party analyzer.** The rule table from the sources above, fixtures, the differential test against `only`, and `fipsy-vet`.
-3. **Dependencies.** Reachability from the entry points, with FIPS branch folding, call paths, and detection of other implementations. Measure time and finding counts on terraform-provider-aws.
-4. **Waivers and reports.** HCL and inline waivers, stale and expired checks, and JSON, text, and SARIF output.
-5. **Runtime evidence.** `run`, mapping `only` stacks to inventory uses, and coverage of which uses tests reached.
-6. **Other scans**, below, when a real use needs one.
+1. **Build settings and binaries** (built). Read build info and report the module version, the alias trap, `DefaultGODEBUG`, platform against the environment list, cgo, and `GOEXPERIMENT`. List linked crypto functions. This is cheap and exact. Measure it on a terraform-provider-aws binary.
+2. **Rules and the first-party analyzer** (built). The rule table from the sources above, fixtures, the differential test against `only`, and `fipsy-vet`.
+3. **Dependencies** (built). Reachability from the entry points, with FIPS branch folding, call paths, and detection of other implementations. Measure time and finding counts on terraform-provider-aws.
+4. **Waivers and reports** (built). HCL and inline waivers, stale and expired checks, and JSON, text, Markdown, and SARIF output.
+5. **Reference documentation.** Audit the code against the docs, and publish reference pages, with the rules generated from the policy data, on GitHub Pages.
+6. **Runtime evidence.** `run`, mapping `only` stacks to inventory uses, and coverage of which uses tests reached.
+7. **Other scans**, below, when a real use needs one.
 
 ## Other scans
 
