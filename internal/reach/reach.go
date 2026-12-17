@@ -605,7 +605,6 @@ func posName(fset *token.FileSet, pos token.Pos) string {
 // being summarized, whose initializer and stores this summary records.
 func (w summarizer) varNode(v *types.Var) int {
 	id := w.g.node(varID(v), KindVariable)
-	w.declare(id, v.Pos())
 	w.g.body[id] = true
 	return id
 }
@@ -618,12 +617,14 @@ type declPos struct {
 
 // declare records pos, in the package being summarized, as where node id
 // is declared, unless a position is recorded already, as when a test
-// variant adds the package again.
+// variant adds the package again. It's the position in the file as it is,
+// without //line adjustments, so it names a file in the module, as LitID
+// does: a //line directive can name a file that doesn't exist.
 func (w summarizer) declare(id int, pos token.Pos) {
 	if w.g.decl[id].file != 0 || !pos.IsValid() {
 		return
 	}
-	p := w.fset.Position(pos)
+	p := w.fset.PositionFor(pos, false)
 	f := w.file(p.Filename)
 	if f == "" {
 		return
@@ -650,6 +651,13 @@ func (w summarizer) declare(id int, pos token.Pos) {
 // functions, such as a map of cipher constructors, from making them all
 // reachable when nothing reads the table.
 func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
+	// Every variable has a declaration, whether its initializer has a
+	// call, or it has none, as a //go:linkname variable may not.
+	for _, name := range v.Names {
+		if obj, ok := w.info.Defs[name].(*types.Var); ok && name.Name != "_" {
+			w.declare(w.g.node(varID(obj), KindVariable), name.Pos())
+		}
+	}
 	for i, e := range v.Values {
 		from := init
 		if w.hasCall(e) {

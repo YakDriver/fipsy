@@ -276,6 +276,21 @@ func TestReach_pathPositions(t *testing.T) {
 			{Name: "r/lib.inCalledLit", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/lib.go", Line: 83, Column: 6},
 		},
 	}
+	// A //line directive doesn't move a declaration out of its file.
+	tests["r/lib.inLineA"] = []policy.Step{
+		{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
+		{Name: "r/lib.LineA", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/line.go", Line: 14, Column: 6},
+		{Name: "r/lib.lineA", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/line.go", Line: 4, Column: 6},
+		{Name: "r/lib.inLineA", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/line.go", Line: 9, Column: 6},
+	}
+	// A variable whose initializer calls something, or that has none.
+	for name, line := range map[string]int{"r/lib.called": 5, "r/lib.uninitialized": 7} {
+		tests[name] = []policy.Step{
+			{Name: "r.main", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "main.go", Line: 10, Column: 6},
+			{Name: "r/lib.Declared", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/decl.go", Line: 10, Column: 6},
+			{Name: name, Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/decl.go", Line: line, Column: 5},
+		}
+	}
 	for fn, want := range tests {
 		if got := res.Path(fn); !slices.Equal(got, want) {
 			t.Errorf("Path(%s) = %+v\nwant %+v", fn, got, want)
