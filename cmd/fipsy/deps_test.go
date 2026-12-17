@@ -213,9 +213,37 @@ func TestModuleFile(t *testing.T) {
 	}
 }
 
-// TestStepFile checks how a path step names a file: relative to the root
-// for a main module, by module for a dependency, and not at all for a file
-// outside both, such as the standard library's.
+// TestScan_stepFilesFromSubdirectory checks a path's step files when the
+// scan starts below the module root: a file in the scanned directory is
+// relative to it, and the main module's other files are named within the
+// module, as a dependency's are, rather than losing their positions.
+func TestScan_stepFilesFromSubdirectory(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"main.go":          "package main\n\nfunc main() {}\n",
+		"cmd/tool/main.go": "package main\n\nimport \"app/lib\"\n\nfunc main() { lib.F() }\n",
+		"lib/lib.go":       "package lib\n\nimport \"example.com/dep\"\n\nfunc F() { _ = dep.Sum{}.String() }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", filepath.Join(dir, "cmd", "tool"), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+	if i < 0 {
+		t.Fatalf("no MD5 use\n%s", stderr)
+	}
+	want := []policy.Step{
+		{Name: "app/cmd/tool.main", Kind: "function", Edge: "entry point", File: "main.go", Line: 5, Column: 6},
+		{Name: "app/lib.F", Kind: "function", Edge: "calls", File: "app/lib/lib.go", Line: 5, Column: 6},
+		{Name: "(example.com/dep.Sum).String", Kind: "function", Edge: "calls", File: "example.com/dep@v0.1.0/dep.go", Line: 10, Column: 12},
+	}
+	if got := r.Uses[i].Path; !slices.Equal(got, want) {
+		t.Errorf("path = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestStepFile checks how a path step names a file: relative to the
+// scanned directory for a main module's file inside it, by module for any
+// other, and not at all for a file outside every module, such as the
+// standard library's.
 func TestStepFile(t *testing.T) {
 	t.Parallel()
 
@@ -229,7 +257,8 @@ func TestStepFile(t *testing.T) {
 		want string
 	}{
 		{name: "main module", m: main, file: "/src/app/lib/lib.go", want: "lib/lib.go"},
-		{name: "main module outside the root", m: &packages.Module{Path: "other", Dir: "/src/other", Main: true}, file: "/src/other/x.go"},
+		{name: "main module outside the root", m: &packages.Module{Path: "other", Dir: "/src/other", Main: true}, file: "/src/other/x.go", want: "other/x.go"},
+		{name: "main module above the root", m: &packages.Module{Path: "app", Dir: "/src", Main: true}, file: "/src/lib/lib.go", want: "app/lib/lib.go"},
 		{name: "dependency", m: dep, file: "/cache/example.com/m@v1.2.3/sub/x.go", want: "example.com/m@v1.2.3/sub/x.go"},
 		{name: "outside the dependency", m: dep, file: "/elsewhere/x.go"},
 		{name: "standard library", file: "/goroot/src/crypto/md5/md5.go"},

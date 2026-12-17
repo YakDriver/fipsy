@@ -787,11 +787,13 @@ func pathText(steps []policy.Step) string {
 	return b.String()
 }
 
-// stepFile names file, of package p, as a path step gives it: relative to
-// root for a main module's package, as uses are, and as path@version/file
-// for a dependency's. A file outside root or a module, such as the
-// standard library's, has none: its absolute path says nothing that the
-// step's name doesn't, and it names a directory on the scanning machine.
+// stepFile names file, of package p, as a path step gives it, the way a
+// use's file is named: relative to root, the scanned directory, for a main
+// module's file inside it, and otherwise within its module, as
+// path@version/file, or path/file for a main module. A file outside any
+// module, such as the standard library's, has none: its absolute path says
+// nothing that the step's name doesn't, and it names a directory on the
+// scanning machine.
 func stepFile(root string, p *packages.Package, file string) string {
 	m := p.Module
 	if m == nil {
@@ -801,7 +803,6 @@ func stepFile(root string, p *packages.Package, file string) string {
 		if rel := relPath(root, file); rel != file {
 			return rel
 		}
-		return ""
 	}
 	if f := moduleFile(m, file); f != file {
 		return f
