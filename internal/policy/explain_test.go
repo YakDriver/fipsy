@@ -182,6 +182,10 @@ func TestExplain_services(t *testing.T) {
 			t.Errorf("%s: HPKE ID check fails %q", id, c.Fails)
 		}
 	}
+	// (*rsa.PrivateKey).Decrypt's options choose PKCS #1 v1.5 decryption.
+	if c := check("rsa-pkcs1v15-encryption", "(*crypto/rsa.PrivateKey).Decrypt", "opts"); !slices.Equal(c.Fails, []string{"rsa-pkcs1v15-encryption"}) {
+		t.Errorf("rsa-pkcs1v15-encryption: Decrypt opts check fails %q", c.Fails)
+	}
 	// Ed25519 options pass with a SHA-512 or zero hash only.
 	if c := check("ed25519-sig-5581", "crypto/ed25519.VerifyWithOptions", "opts"); !strings.Contains(c.Requires, "whose Hash is zero or crypto.SHA512 with an omitted or empty Context, or crypto.SHA512 with a constant Context") {
 		t.Errorf("ed25519-sig-5581 opts = %q", c.Requires)

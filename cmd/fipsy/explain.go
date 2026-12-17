@@ -194,7 +194,7 @@ func (r explainReport) text(w io.Writer) error {
 		source = r.Build.Source
 	case r.Waiver != nil:
 		fmt.Fprintf(&b, "%s (waiver problem, fails a scan): %s\n", r.ID, r.Waiver.Description)
-		source = waiversHelpURI
+		source = r.Waiver.Source
 	default:
 		fmt.Fprintf(&b, "%s (%s, %s): %s\n", r.ID, r.Rule.Class, strings.Join(r.Rule.Modules, " "), r.Rule.Reason)
 		url, section := r.Rule.SourceURL()

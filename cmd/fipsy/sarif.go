@@ -33,9 +33,8 @@ const (
 	sarifVersion = "2.1.0"
 	// sarifRoot is the base of every artifact location: the repository root,
 	// against which code scanning resolves relative paths.
-	sarifRoot      = "%SRCROOT%"
-	fipsyURI       = "https://github.com/YakDriver/fipsy"
-	waiversHelpURI = fipsyURI + "#waivers"
+	sarifRoot = "%SRCROOT%"
+	fipsyURI  = "https://github.com/YakDriver/fipsy"
 	// sarifTextLimit is code scanning's limit on a rule's descriptions, in
 	// characters, sarifResultLimit on a run's results, and sarifFlowLimit on
 	// a thread flow's locations.
@@ -344,7 +343,7 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 		descriptors[u.ID] = sarifDescriptor(u.ID, u.Reason, u.Source, level, u.Class)
 	}
 	for _, wr := range policy.WaiverRules {
-		descriptors[wr.ID] = sarifDescriptor(wr.ID, wr.Description, waiversHelpURI, "error", "waiver")
+		descriptors[wr.ID] = sarifDescriptor(wr.ID, wr.Description, wr.Source, "error", "waiver")
 	}
 
 	var rules sarifRules

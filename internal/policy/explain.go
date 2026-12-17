@@ -43,13 +43,17 @@ type Check struct {
 type WaiverRule struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`
+	// Source documents waivers.
+	Source string `json:"source"`
 }
+
+const waiversDoc = "https://github.com/YakDriver/fipsy#waivers"
 
 // WaiverRules are the problems with waivers. Each always fails a scan.
 var WaiverRules = []WaiverRule{
-	{RuleWaiverInvalid, "A //fipsy:waive comment fipsy can't read, such as one with an unknown category or no reason. It waives nothing."},
-	{RuleWaiverUnused, "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use."},
-	{RuleWaiverExpired, "A use that an expired waiver block matches. A block waives nothing after its expires day."},
+	{RuleWaiverInvalid, "A //fipsy:waive comment fipsy can't read, such as one with an unknown category or no reason. It waives nothing.", waiversDoc},
+	{RuleWaiverUnused, "A waiver, a //fipsy:waive comment or a waiver block in fipsy.hcl, that matches no use.", waiversDoc},
+	{RuleWaiverExpired, "A use that an expired waiver block matches. A block waives nothing after its expires day.", waiversDoc},
 }
 
 // RuleModuleRequired is the build check that policy.module in fipsy.hcl
@@ -368,8 +372,14 @@ var checks = []Check{
 	{
 		Functions: []string{"crypto/rsa.EncryptOAEP", "crypto/rsa.DecryptOAEP", "crypto/rsa.EncryptOAEPWithOptions", "(*crypto/rsa.PrivateKey).Decrypt"},
 		Argument:  "hash and MGF1 hash",
-		Requires:  "SHA-2 or SHA-3, as a hash.Hash or crypto.Hash fipsy can resolve. (*rsa.PrivateKey).Decrypt with nil or *rsa.PKCS1v15DecryptOptions is PKCS #1 v1.5 decryption, rsa-pkcs1v15-encryption. fipsy doesn't approve OAEP.",
+		Requires:  "SHA-2 or SHA-3, as a hash.Hash or crypto.Hash fipsy can resolve. fipsy doesn't approve OAEP.",
 		Fails:     []string{"rsa-hash"}, Unknown: "rsa-unknown",
+	},
+	{
+		Functions: []string{"(*crypto/rsa.PrivateKey).Decrypt"},
+		Argument:  "opts",
+		Requires:  "An *rsa.OAEPOptions, for OAEP. nil or an *rsa.PKCS1v15DecryptOptions is PKCS #1 v1.5 decryption.",
+		Fails:     []string{"rsa-pkcs1v15-encryption"}, Unknown: "rsa-unknown",
 	},
 	{
 		Functions: keyedRandom,

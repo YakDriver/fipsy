@@ -52,7 +52,7 @@ func TestExplain_everyRule(t *testing.T) {
 		if err := json.Unmarshal(js.Bytes(), &r); err != nil {
 			t.Fatalf("%s: %v", id, err)
 		}
-		if r.ID != id || r.Covers == "" || len(r.Evidence) == 0 {
+		if r.ID != id || r.Covers == "" || len(r.Evidence) == 0 || r.Waiver != nil && r.Waiver.Source == "" {
 			t.Errorf("%s: JSON = %+v", id, r)
 		}
 		if n := btoi(r.Rule != nil) + btoi(r.Build != nil) + btoi(r.Waiver != nil); n != 1 {
@@ -113,7 +113,7 @@ func TestExplain(t *testing.T) {
 		{
 			id:       "waiver-unused",
 			evidence: []string{"referenced"},
-			want:     []string{"waiver-unused (waiver problem, fails a scan): ", "  Source: " + waiversHelpURI},
+			want:     []string{"waiver-unused (waiver problem, fails a scan): ", "  Source: https://github.com/YakDriver/fipsy#waivers\n"},
 		},
 		{
 			id:       "gcm-nonce",
