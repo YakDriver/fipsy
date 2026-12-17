@@ -16,10 +16,9 @@ import (
 const repoRoot = "../.."
 
 var (
-	// mdLink matches an inline link's target, with or without a title,
-	// and mdRefDef a reference-style link's definition.
-	mdLink    = regexp.MustCompile(`\]\(<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)`)
-	mdRefDef  = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$`)
+	// mdRefDef matches a reference-style link's definition, whose
+	// destination linkDestination reads.
+	mdRefDef  = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:[ \t]*(.+)$`)
 	mdHeading = regexp.MustCompile("(?m)^#{1,6} +(.+?) *#*$")
 	mdFenced  = regexp.MustCompile("(?ms)^```.*?^```")
 	mdInline  = regexp.MustCompile("`[^`\n]*`")
@@ -75,8 +74,7 @@ func TestDocs_links(t *testing.T) {
 			t.Errorf("%s: has {{ or {%%, which Jekyll would render as Liquid", f)
 		}
 		text := mdInline.ReplaceAllString(mdFenced.ReplaceAllString(string(b), ""), "")
-		for _, m := range slices.Concat(mdLink.FindAllStringSubmatch(text, -1), mdRefDef.FindAllStringSubmatch(text, -1)) {
-			link := m[1]
+		for _, link := range linkTargets(text) {
 			if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
 				continue
 			}
@@ -94,6 +92,51 @@ func TestDocs_links(t *testing.T) {
 			}
 		}
 	}
+}
+
+// linkTargets returns the destinations of the inline links and
+// reference-style definitions in text, as CommonMark reads them.
+func linkTargets(text string) []string {
+	var out []string
+	for rest := text; ; {
+		i := strings.Index(rest, "](")
+		if i < 0 {
+			break
+		}
+		rest = rest[i+2:]
+		if d, ok := linkDestination(rest); ok {
+			out = append(out, d)
+		}
+	}
+	for _, m := range mdRefDef.FindAllStringSubmatch(text, -1) {
+		if d, ok := linkDestination(m[1]); ok {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// linkDestination reads a link destination at the start of s: text in
+// angle brackets, which can hold spaces, or text up to a space or an
+// unbalanced closing parenthesis, which can hold balanced ones.
+func linkDestination(s string) (string, bool) {
+	s = strings.TrimLeft(s, " \t")
+	if rest, ok := strings.CutPrefix(s, "<"); ok {
+		d, _, ok := strings.Cut(rest, ">")
+		return d, ok && !strings.ContainsAny(d, "<\n")
+	}
+	depth := 0
+	for i, r := range s {
+		switch {
+		case r == '(':
+			depth++
+		case r == ')' && depth == 0, unicode.IsSpace(r):
+			return s[:i], i > 0
+		case r == ')':
+			depth--
+		}
+	}
+	return s, s != ""
 }
 
 // siteURL is where GitHub Pages publishes docs, with each page.md at
@@ -191,5 +234,15 @@ func TestHeadingID(t *testing.T) {
 		if got := headingID(h); got != want {
 			t.Errorf("headingID(%q) = %q, want %q", h, got, want)
 		}
+	}
+}
+
+func TestLinkTargets(t *testing.T) {
+	t.Parallel()
+
+	text := "[a](a.md) [b](b.md \"Title\") [c](<c d.md> \"Title\") [e](e_(cli).md) [f](f.md#x) [g](<g.md>)\n\n[ref]: ref.md \"Title\"\n[angle]: <angle ref.md>\n"
+	want := []string{"a.md", "b.md", "c d.md", "e_(cli).md", "f.md#x", "g.md", "ref.md", "angle ref.md"}
+	if got := linkTargets(text); !slices.Equal(got, want) {
+		t.Errorf("linkTargets = %q, want %q", got, want)
 	}
 }

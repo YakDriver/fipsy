@@ -228,7 +228,7 @@ A waiver finding has no `source` or `evidence`.
 | `evidence` | Evidence kinds the ID applies to: `declared` for a build check, `referenced` for a source rule or a waiver problem, and `linked` for a rule of linked functions. |
 | `rule`, `build`, `waiver` | One of these, for a source or linked rule, a build check, or a waiver problem, with the fields of [criteria](#criteria) or, for a waiver problem, `id`, `description`, and `source`. |
 | `covers` | What the rule flags, approves, or checks. |
-| `checks` | Optional. Argument checks, each with `functions`, `argument`, `requires`, and optionally `fails` (rule IDs) and `unknown` (the rule for a value fipsy can't resolve). |
+| `checks` | Optional. Argument checks, each with `functions`, `argument`, `requires`, and optionally `fails` (rule IDs), `unknown` (the rule for a value fipsy can't resolve), and `sources` (URLs of primary sources for `requires` that the rule's source doesn't show, such as Go's ACVP registrations for the RSA signature hashes). A field is omitted when it's empty: without `fails` or `unknown`, such a value leaves the use `unassessed`. |
 | `not_approved` | Optional. For an approved service, what else keeps a use from being approved. |
 | `fix` | Optional. What to change. |
 | `waive` | Optional. For a source rule that isn't an approved service: `matches`, `comment`, `block`, and `categories`, the waiver forms with placeholders. |
