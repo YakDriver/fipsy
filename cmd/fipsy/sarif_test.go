@@ -46,7 +46,7 @@ func checkSARIF(t *testing.T, log sarifLog, repo string) {
 	if d.Name != "fipsy" || d.InformationURI == "" {
 		t.Errorf("driver = %q, %q", d.Name, d.InformationURI)
 	}
-	if len(d.Rules) > 25000 || len(run.Results) > 25000 {
+	if len(d.Rules) > sarifResultLimit || len(run.Results) > sarifResultLimit {
 		t.Errorf("%d rules and %d results, over code scanning's 25,000", len(d.Rules), len(run.Results))
 	}
 	if _, ok := run.OriginalURIBaseIDs[sarifRoot]; !ok {
@@ -105,7 +105,7 @@ func checkSARIF(t *testing.T, log sarifLog, repo string) {
 		}
 		for _, f := range res.CodeFlows {
 			for _, tf := range f.ThreadFlows {
-				if len(tf.Locations) > 10000 {
+				if len(tf.Locations) > sarifFlowLimit {
 					t.Errorf("result %d: %d thread flow locations", i, len(tf.Locations))
 				}
 				for _, l := range tf.Locations {
@@ -353,7 +353,10 @@ func TestSARIFTree(t *testing.T) {
 		{file: "app/missing.go"},
 		{file: "missing.go"},
 		{file: "example.com/dep@v0.1.0/dep.go"},
-		{file: filepath.Join(root, "x.go")},
+		// An absolute path, as for a scanned file outside root, and one
+		// outside the repository.
+		{file: filepath.Join(root, "x.go"), want: "a/b/x.go"},
+		{file: filepath.Join(t.TempDir(), "x.go")},
 		{file: ""},
 	}
 	for _, tt := range tests {
@@ -438,6 +441,103 @@ func TestScan_sarifSubdirectoryPath(t *testing.T) {
 	}
 	if !slices.Equal(flow, []string{"cmd/tool/main.go", "lib/lib.go"}) {
 		t.Errorf("thread flow = %q", flow)
+	}
+}
+
+// TestScan_sarifOutsideRoot checks a scanned package outside the scanned
+// directory, whose files the report gives as absolute paths: a file in the
+// repository still has its own location.
+func TestScan_sarifOutsideRoot(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		".git/HEAD":        "ref: refs/heads/main\n",
+		"go.mod":           "module app\n\ngo 1.27.5\n",
+		"cmd/tool/main.go": "package main\n\nfunc main() {}\n",
+		"lib/lib.go":       "package lib\n\nimport \"crypto/md5\"\n\nfunc F() { md5.Sum(nil) }\n",
+	})
+	log, _, _ := scanSARIF(t, filepath.Join(dir, "cmd", "tool"), "../../lib")
+	checkSARIF(t, log, dir)
+	i := slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return r.RuleID == "md5" })
+	if i < 0 {
+		t.Fatal("no md5 result")
+	}
+	if p := log.Runs[0].Results[i].Locations[0].PhysicalLocation; p.ArtifactLocation.URI != "lib/lib.go" || p.Region.StartLine != 5 || p.Region.StartColumn != 16 {
+		t.Errorf("location = %+v, want lib/lib.go:5:16", p)
+	}
+}
+
+// TestScan_sarifLineDirective checks a use that a //line directive puts
+// past the end of its file: the region would point past the source, so the
+// result is at go.mod, and says where the use is.
+func TestScan_sarifLineDirective(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module c\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport \"crypto/md5\"\n\n//line main.go:100\nfunc main() { md5.Sum(nil) }\n",
+	})
+	log, _, _ := scanSARIF(t, dir)
+	checkSARIF(t, log, dir)
+	i := slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return r.RuleID == "md5" })
+	if i < 0 {
+		t.Fatal("no md5 result")
+	}
+	l := log.Runs[0].Results[i].Locations[0]
+	if l.PhysicalLocation.ArtifactLocation.URI != "go.mod" || l.Message == nil || !strings.Contains(l.Message.Text, "main.go:100:") {
+		t.Errorf("location = %+v, want go.mod naming main.go:100", l)
+	}
+}
+
+// TestSARIFResultLimit checks that a report with more results than code
+// scanning takes is an error, not a file it rejects.
+func TestSARIFResultLimit(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := scanReport{Inputs: scanInputs{FailOn: []string{policy.ClassOutsideModule}}}
+	for range sarifResultLimit + 1 {
+		r.Uses = append(r.Uses, policy.Use{Rule: "md5", Class: policy.ClassOutsideModule, Function: "crypto/md5.Sum", File: "x.go", Line: 1, Column: 1})
+	}
+	var b bytes.Buffer
+	if err := r.sarif(&b, newSarifTree(dir, nil)); err == nil || !strings.Contains(err.Error(), "25000 per run") {
+		t.Errorf("sarif = %v, want the limit's error", err)
+	}
+	r.Uses = r.Uses[:sarifResultLimit]
+	if err := r.sarif(&b, newSarifTree(dir, nil)); err != nil {
+		t.Errorf("sarif at the limit = %v", err)
+	}
+}
+
+// TestScan_sarifUnprovenRoot checks a code flow whose path starts at a
+// function in the repository that only code fipsy can't follow calls: its
+// first step isn't called an entry point.
+func TestScan_sarifUnprovenRoot(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"pushed.go":     "package main\n\nimport (\n\t_ \"unsafe\"\n\n\t\"example.com/dep\"\n)\n\n//go:linkname pushed\nfunc pushed() { dep.Pushed() }\n",
+		"dep/pushed.go": "package dep\n\nimport \"crypto/md5\"\n\nfunc Pushed() { md5.New() }\n",
+	})
+	log, _, _ := scanSARIF(t, dir)
+	checkSARIF(t, log, dir)
+	i := slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return strings.HasPrefix(r.Message.Text, "crypto/md5.New ") })
+	if i < 0 {
+		t.Fatalf("no result for crypto/md5.New in %+v", log.Runs[0].Results)
+	}
+	res := log.Runs[0].Results[i]
+	if p := res.Locations[0].PhysicalLocation; p.ArtifactLocation.URI != "pushed.go" || p.Region.StartLine != 10 {
+		t.Errorf("location = %+v, want pushed.go:10", p)
+	}
+	if !strings.Contains(res.Message.Text, "no entry point is shown to reach") {
+		t.Errorf("message = %q", res.Message.Text)
+	}
+	flow := res.CodeFlows[0].ThreadFlows[0].Locations
+	if first := flow[0].Location.Message.Text; first != "code fipsy can't follow may call app.pushed" {
+		t.Errorf("first step = %q", first)
 	}
 }
 

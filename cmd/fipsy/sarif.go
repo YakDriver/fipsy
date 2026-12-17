@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/YakDriver/fipsy/internal/policy"
+	"github.com/YakDriver/fipsy/internal/reach"
 	"golang.org/x/mod/semver"
 )
 
@@ -36,8 +37,11 @@ const (
 	fipsyURI       = "https://github.com/YakDriver/fipsy"
 	waiversHelpURI = fipsyURI + "#waivers"
 	// sarifTextLimit is code scanning's limit on a rule's descriptions, in
-	// characters.
-	sarifTextLimit = 1024
+	// characters, sarifResultLimit on a run's results, and sarifFlowLimit on
+	// a thread flow's locations.
+	sarifTextLimit   = 1024
+	sarifResultLimit = 25000
+	sarifFlowLimit   = 10000
 )
 
 type sarifLog struct {
@@ -202,11 +206,17 @@ func newSarifTree(root string, mains map[string]string, candidates ...string) sa
 }
 
 // file returns the absolute path of file, a report path: relative to root,
-// or path/file in a main module. It's "" for any other path, such as a
-// dependency's path@version/file, an absolute path, or a file that isn't
-// there.
+// absolute for a scanned file outside root, or path/file in a main module.
+// It's "" for any other path, such as a dependency's path@version/file, or
+// a file that isn't there.
 func (t sarifTree) file(file string) string {
-	if file == "" || filepath.IsAbs(file) {
+	if file == "" {
+		return ""
+	}
+	if filepath.IsAbs(file) {
+		if resolved, err := filepath.EvalSymlinks(file); err == nil {
+			return resolved
+		}
 		return ""
 	}
 	abs := filepath.Join(t.root, filepath.FromSlash(file))
@@ -246,34 +256,41 @@ func (t sarifTree) uri(file string) (string, bool) {
 }
 
 // column converts column, a byte offset from 1 on line of file, as go/token
-// counts, to Unicode code points from 1, as the run's columnKind says. It
-// keeps column when the file can't be read.
-func (t sarifTree) column(file string, line, column int) int {
+// counts, to Unicode code points from 1, as the run's columnKind says. ok
+// is false when the file has no such line, as a //line directive can give:
+// the region would point past the source. A column past the line's end is
+// its end.
+func (t sarifTree) column(file string, line, column int) (int, bool) {
 	abs := t.file(file)
-	lines, ok := t.lines[abs]
-	if !ok {
+	lines, cached := t.lines[abs]
+	if !cached {
 		src, err := os.ReadFile(abs) //nolint:gosec // G304: a file of the scanned packages, in the repository.
 		if err == nil {
 			lines = strings.Split(string(src), "\n")
 		}
 		t.lines[abs] = lines
 	}
-	if line < 1 || line > len(lines) || column < 1 || column-1 > len(lines[line-1]) {
-		return column
+	if line < 1 || line > len(lines) {
+		return 0, false
 	}
-	return utf8.RuneCountInString(lines[line-1][:column-1]) + 1
+	text := lines[line-1]
+	column = min(max(column, 1), len(text)+1)
+	return utf8.RuneCountInString(text[:column-1]) + 1, true
 }
 
 // location returns a location at file, line, and column, a byte column,
 // which is width code points wide, or false when file isn't in the
-// repository. A line or column below 1 is 1.
+// repository or has no such line. A line or column below 1 is 1.
 func (t sarifTree) location(file string, line, column, width int, msg string) (sarifLocation, bool) {
 	uri, ok := t.uri(file)
 	if !ok {
 		return sarifLocation{}, false
 	}
 	line = max(line, 1)
-	column = max(t.column(file, line, max(column, 1)), 1)
+	column, ok = t.column(file, line, column)
+	if !ok {
+		return sarifLocation{}, false
+	}
 	l := sarifLocation{PhysicalLocation: sarifPhysical{
 		ArtifactLocation: sarifArtifactLoc{URI: uri, URIBaseID: sarifRoot},
 		Region:           sarifRegion{StartLine: line, StartColumn: column, EndLine: line, EndColumn: column + max(width, 1)},
@@ -405,7 +422,19 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 		}
 		result(wf.Rule, "error", wf.Message, locs)
 	}
+	// Code scanning rejects a run over its limits, so a file it can't
+	// take is an error here rather than at upload.
+	if len(results) > sarifResultLimit {
+		return fmt.Errorf("writing SARIF: %d results, more than code scanning's limit of %d per run", len(results), sarifResultLimit)
+	}
 	for _, res := range results {
+		for _, f := range res.CodeFlows {
+			for _, tf := range f.ThreadFlows {
+				if len(tf.Locations) > sarifFlowLimit {
+					return fmt.Errorf("writing SARIF: %s %q has a code flow of %d locations, more than code scanning's limit of %d", res.RuleID, firstSentence(res.Message.Text), len(tf.Locations), sarifFlowLimit)
+				}
+			}
+		}
 		if len(res.Locations) == 0 {
 			return fmt.Errorf("writing SARIF: %s %q has no location in the repository at %s, and neither does go.work, go.mod, or fipsy.hcl", res.RuleID, firstSentence(res.Message.Text), t.repo)
 		}
@@ -450,9 +479,10 @@ func useResult(res *sarifResult, t sarifTree, u policy.Use) {
 		res.Locations = []sarifLocation{l}
 	case u.Reach == "":
 		// A scanned package's file outside the repository, such as a
-		// workspace module's elsewhere.
+		// workspace module's elsewhere, or a position a //line directive
+		// moved off the file.
 		res.Message.Text = fmt.Sprintf("%s (%s) at %s. %s", fn, u.Class, at, u.Message)
-		res.Locations = t.fallbackLocation("The use is at " + at + ", outside the repository.")
+		res.Locations = t.fallbackLocation("The use is at " + at + ", which isn't a line of a file in the repository.")
 	default:
 		// An unproven use has no path from an entry point: its path starts
 		// at code fipsy can't follow.
@@ -465,7 +495,13 @@ func useResult(res *sarifResult, t sarifTree, u policy.Use) {
 		res.Message.Text = fmt.Sprintf("%s (%s) in %s, at %s, %s. %s", fn, u.Class, cmp.Or(u.Module, u.Package), at, reaches, u.Message)
 		var flow []sarifFlowLocation
 		for _, st := range u.Path {
-			if l, ok := t.location(st.File, st.Line, st.Column, identWidth(st.Name), st.Edge+" "+st.Name); ok {
+			step := st.Edge + " " + st.Name
+			// An unproven path starts at code fipsy can't follow calls,
+			// not at an entry point.
+			if u.Reach == policy.ReachUnproven && st.Edge == reach.EdgeRoot {
+				step = "code fipsy can't follow may call " + st.Name
+			}
+			if l, ok := t.location(st.File, st.Line, st.Column, identWidth(st.Name), step); ok {
 				flow = append(flow, sarifFlowLocation{Location: l})
 			}
 		}
