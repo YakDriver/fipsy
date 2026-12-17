@@ -67,7 +67,7 @@ A use is one call site of a cryptographic function, in first-party code or a dep
 - the call site, package, and module version;
 - the direction: encrypt or decrypt, sign or verify, generate or import;
 - each argument that decides a rule, resolved to a constant, a known function (`sha256.New`), or `unknown`;
-- the shortest call path from an entry point;
+- the shortest call path from an entry point, with where each function, function literal, package-level variable, and guarded branch on it is declared: relative to the module or workspace root, or as `path@version/file` for a dependency. A type, a package's initialization, and the standard library have no position;
 - the evidence kinds that support it.
 
 Entry points follow the module's structure (#46): `main` for each main package the patterns match, and the exported API for each other matching package that another module can import, or both. Test code is out of scope by default, because compliance is about the product and tests don't ship. `_test.go` files, test-only packages, and `testdata` aren't scanned, and a use reachable only from tests isn't a finding. `include_tests = true` adds them. `run` still uses tests, but only to exercise product code: a non-approved operation counts only when it happens in a non-test frame.

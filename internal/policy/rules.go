@@ -150,6 +150,14 @@ type Step struct {
 	// "runs only outside FIPS 140-3 mode", or "entry point" for the first
 	// step.
 	Edge string `json:"edge"`
+	// File, Line, and Column are where a function, function literal,
+	// package-level variable, or guarded branch is declared, with the file
+	// relative to the module or workspace root, or to the module cache as
+	// path@version/file for a dependency. They're empty for a type, a
+	// package's initialization, and a standard library function.
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	Column int    `json:"column,omitempty"`
 }
 
 // Waived records the waiver that matched a use. A waived use keeps its

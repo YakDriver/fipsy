@@ -467,6 +467,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		!slices.ContainsFunc(listing, func(p listedPackage) bool {
 			return p.Name == "main" && !policy.FIPSMode(p.DefaultGODEBUG)
 		})}
+	g.FileName = func(p *packages.Package, file string) string { return stepFile(root, p, file) }
 	var api map[string]bool
 	if slices.Contains(kinds, policy.EntryExported) {
 		api = map[string]bool{}
@@ -784,6 +785,28 @@ func pathText(steps []policy.Step) string {
 		b.WriteString(st.Name)
 	}
 	return b.String()
+}
+
+// stepFile names file, of package p, as a path step gives it: relative to
+// root for a main module's package, as uses are, and as path@version/file
+// for a dependency's. A file outside root or a module, such as the
+// standard library's, has none: its absolute path says nothing that the
+// step's name doesn't, and it names a directory on the scanning machine.
+func stepFile(root string, p *packages.Package, file string) string {
+	m := p.Module
+	if m == nil {
+		return ""
+	}
+	if m.Main {
+		if rel := relPath(root, file); rel != file {
+			return rel
+		}
+		return ""
+	}
+	if f := moduleFile(m, file); f != file {
+		return f
+	}
+	return ""
 }
 
 // rootPath returns path, a file at the module or workspace root, relative to

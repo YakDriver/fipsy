@@ -81,11 +81,21 @@ type Graph struct {
 	// in FIPS 140-3 mode. Code that a guard on it skips then has a node of
 	// its own, which only a guarded edge reaches. Set it before Add.
 	FoldFIPS bool
+	// FileName names a file of package p as a path step gives it, such as
+	// relative to a module. "" leaves the step without a position, and nil
+	// keeps the file's path. Set it before Add.
+	FileName func(p *packages.Package, file string) string
 
 	ids   map[string]int
 	names []string
 	kinds []string
-	out   [][]edge
+	// decl is where each function, function literal, package-level
+	// variable, and guarded branch is declared, or zero. It's one entry
+	// per node, so it's packed: files holds the file names it indexes.
+	decl    []declPos
+	files   []string
+	fileIDs map[string]int32
+	out     [][]edge
 	// body marks the functions and variables whose source was summarized.
 	body []bool
 	// typed marks the type nodes whose methods and contents are recorded.
@@ -124,6 +134,7 @@ func (g *Graph) node(name, kind string) int {
 	g.ids[key] = id
 	g.names = append(g.names, name)
 	g.kinds = append(g.kinds, kind)
+	g.decl = append(g.decl, declPos{})
 	g.out = append(g.out, nil)
 	g.body = append(g.body, false)
 	return id
@@ -168,7 +179,10 @@ type Owners map[Pos]string
 func (g *Graph) Add(p *packages.Package) (Owners, error) {
 	init := g.node(InitID(p.PkgPath), KindFunction)
 	g.body[init] = true
-	w := summarizer{g: g, info: p.TypesInfo, fset: p.Fset, pkg: p.PkgPath, owners: Owners{}}
+	w := summarizer{g: g, info: p.TypesInfo, fset: p.Fset, pkg: p.PkgPath, owners: Owners{}, file: func(f string) string { return f }}
+	if g.FileName != nil {
+		w.file = func(f string) string { return g.FileName(p, f) }
+	}
 	asm, err := asmSymbols(p)
 	if err != nil {
 		return nil, err
@@ -189,6 +203,7 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 						continue
 					}
 					from = g.node(FuncID(fn), KindFunction)
+					w.declare(from, d.Name.Pos())
 				}
 				g.body[from] = true
 				if d.Body != nil && w.hasCall(d.Body) {
@@ -304,6 +319,8 @@ type summarizer struct {
 	fset   *token.FileSet
 	pkg    string
 	owners Owners
+	// file names a file of the package for a path step (Graph.FileName).
+	file func(string) string
 	// guards are the function's local variables that hold
 	// fips140.Enabled() and that nothing else sets.
 	guards map[*types.Var]bool
@@ -505,6 +522,7 @@ func (w summarizer) ifStmt(from int, ifs *ast.IfStmt) (branch int, ends bool) {
 	node := func() int {
 		if branch < 0 {
 			branch = w.g.node(w.pkg+"."+fipsEnabledName+"@"+posName(w.fset, ifs.Cond.Pos()), KindBranch)
+			w.declare(branch, ifs.Cond.Pos())
 			w.g.body[branch] = true
 			w.g.link(from, branch, guarded)
 		}
@@ -587,8 +605,40 @@ func posName(fset *token.FileSet, pos token.Pos) string {
 // being summarized, whose initializer and stores this summary records.
 func (w summarizer) varNode(v *types.Var) int {
 	id := w.g.node(varID(v), KindVariable)
+	w.declare(id, v.Pos())
 	w.g.body[id] = true
 	return id
+}
+
+// declPos is a node's declaration: file indexes Graph.files from 1, and 0
+// means none.
+type declPos struct {
+	file, line, column int32
+}
+
+// declare records pos, in the package being summarized, as where node id
+// is declared, unless a position is recorded already, as when a test
+// variant adds the package again.
+func (w summarizer) declare(id int, pos token.Pos) {
+	if w.g.decl[id].file != 0 || !pos.IsValid() {
+		return
+	}
+	p := w.fset.Position(pos)
+	f := w.file(p.Filename)
+	if f == "" {
+		return
+	}
+	g := w.g
+	fid, ok := g.fileIDs[f]
+	if !ok {
+		if g.fileIDs == nil {
+			g.fileIDs = map[string]int32{}
+		}
+		g.files = append(g.files, f)
+		fid = int32(len(g.files)) //nolint:gosec // G115: a graph has far fewer than 2³¹ files.
+		g.fileIDs[f] = fid
+	}
+	g.decl[id] = declPos{file: fid, line: int32(p.Line), column: int32(p.Column)} //nolint:gosec // G115: a line or column past 2³¹ isn't Go source fipsy can load.
 }
 
 // valueSpec records what a package-level variable's initializer refers to,
@@ -810,6 +860,7 @@ func (w summarizer) walk(from int, n ast.Node) {
 			return false
 		case *ast.FuncLit:
 			lit := g.node(LitID(w.fset, w.pkg, n.Pos()), KindFunction)
+			w.declare(lit, n.Pos())
 			g.body[lit] = true
 			kind := refers
 			if called[n] {
@@ -1253,7 +1304,11 @@ func (r Result) Path(fn string) []policy.Step {
 	}
 	var steps []policy.Step
 	for {
-		steps = append(steps, policy.Step{Name: r.g.names[id], Kind: r.g.kinds[id], Edge: edgeKinds[r.via[id]]})
+		st := policy.Step{Name: r.g.names[id], Kind: r.g.kinds[id], Edge: edgeKinds[r.via[id]]}
+		if d := r.g.decl[id]; d.file != 0 {
+			st.File, st.Line, st.Column = r.g.files[d.file-1], int(d.line), int(d.column)
+		}
+		steps = append(steps, st)
 		if r.via[id] == root {
 			break
 		}
