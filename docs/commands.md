@@ -137,7 +137,7 @@ It reports a diagnostic for each unwaived use whose class is in `policy.fail_on`
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-fipsy.config file` | fipsy.hcl at the module or workspace root | fipsy.hcl to read. Standalone, a relative path is relative to the current directory. Under `go vet`, a relative path doesn't resolve from where `go vet` runs, so give an absolute one. |
+| `-fipsy.config file` | fipsy.hcl at the module or workspace root | fipsy.hcl to read. Standalone, a relative path is relative to the current directory. Under `go vet`, which runs fipsy-vet in each package's directory, a relative path is an error, so give an absolute one. |
 | `-fipsy.date day` | today | Day, `YYYY-MM-DD`, that waiver expiry is checked against. Under `go vet`, pass it so a cached result doesn't outlive an expiry. |
 | `-test` | true | Load test files. `_test.go` files are analyzed only when this is true and `policy.include_tests` is true. |
 | `-json` | false | Write diagnostics and analysis errors as JSON to standard output. Changes the exit code: see [Exit codes](#exit-codes). |
