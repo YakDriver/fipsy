@@ -1064,9 +1064,10 @@ func (g *Graph) typeNode(fset *token.FileSet, n *types.Named) int {
 }
 
 // directives records the functions and variables in f that code fipsy
-// can't follow can use: a //go:linkname target, in either direction, and a
-// cgo //export. A linkname that pulls another package's symbol into a
-// declaration also refers to that symbol.
+// can't follow can use: a //go:linkname or //go:linknamestd target, in
+// either direction, and a cgo //export. The compiler handles the two
+// linkname directives alike. A linkname that pulls another package's symbol
+// into a declaration also refers to that symbol.
 func (g *Graph) directives(p *packages.Package, f *ast.File) {
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
@@ -1075,6 +1076,9 @@ func (g *Graph) directives(p *packages.Package, f *ast.File) {
 				continue
 			}
 			rest, ok := strings.CutPrefix(c.Text, "//go:linkname ")
+			if !ok {
+				rest, ok = strings.CutPrefix(c.Text, "//go:linknamestd ")
+			}
 			if !ok {
 				continue
 			}

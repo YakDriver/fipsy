@@ -103,6 +103,23 @@ func TestScan_dependencies(t *testing.T) {
 				{"crypto/md5.New", policy.ReachUnproven, "example.com/dep@v0.1.0/pushed.go:9"},
 			},
 		},
+		{
+			// The compiler handles //go:linknamestd as //go:linkname. The
+			// main package reaches nothing else, so the use alone fails.
+			name: "linknamestd",
+			files: map[string]string{
+				"main.go": "package main\n\nimport _ \"example.com/dep\"\n\nfunc main() {}\n",
+				"dep/pushed.go": "package dep\n\nimport (\n\t\"crypto/md5\"\n\t_ \"unsafe\"\n)\n\n" +
+					"//go:linknamestd pushed\nfunc pushed() { md5.New() }\n",
+			},
+			wantCode: 1,
+			want: []got{
+				{"crypto/md5.Sum", policy.ReachNo, "example.com/dep@v0.1.0/dep.go:10"},
+				{"crypto/sha1.Sum", policy.ReachNo, "example.com/dep@v0.1.0/dep.go:12"},
+				{"crypto/sha1.New", policy.ReachNo, "example.com/dep@v0.1.0/dep.go:14"},
+				{"crypto/md5.New", policy.ReachUnproven, "example.com/dep@v0.1.0/pushed.go:9"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

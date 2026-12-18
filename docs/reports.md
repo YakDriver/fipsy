@@ -42,6 +42,7 @@ A field the tables below call optional is left out when it's empty. Other fields
 | `scope` | What the checks covered and didn't ([scope](#scope)). |
 | `criteria` | Build checks and rules for the target's module ([criteria](#criteria)). |
 | `packages` | Each main package that matches the patterns, with its build settings and build check findings ([packages](#packages)). Empty for a library. |
+| `target_findings` | Build check findings for the target as a whole, each with `rule`, `level`, `message`, `source`, and `evidence`, as in [packages](#packages). Only a scan with no main package has them: a `module-required` fail when `policy.module` is set and GOFIPS140 selects another module or none. Otherwise `[]`. |
 | `summary` | Counts of uses by class ([summary](#summary)). |
 | `uses` | Every use in the scanned packages and their dependencies ([uses](#uses)). |
 | `waiver_findings` | Problems with waivers ([waiver findings](#waiver-findings)). |
@@ -104,7 +105,7 @@ A Go module is named `path@version`, or `path` for a main module, with ` => ` an
 
 | Field | Meaning |
 |---|---|
-| `build` | Build checks, each with `id`, `level` (`fail` or `warn`), `check`, and `source`. With `policy.module`, it includes `module-required`. |
+| `build` | Build checks, each with `id`, `level` (`fail` or `warn`), `check`, and `source`. With `policy.module`, it includes `module-required`. With no main package, it lists only `module-required`, or nothing, because the importer chooses the other settings. |
 | `uses` | Source rules for the target's module, each with `id`, `class`, `modules`, `package`, `reason`, and `source`, and optionally `only`, `functions` (for an approved service), and `exempt` (types the rule doesn't apply to, each with `type`, `reason`, and `source`). |
 
 [Rules](reference/rules.md) and [Approved services](reference/approved-services.md) hold the same data.
@@ -246,7 +247,7 @@ A scan's text report has, in order:
 1. the fipsy line, then the inputs, the target, the policy, and the module;
 2. the scope, one `In:` or `Out:` item a line;
 3. the criteria, by ID;
-4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`;
+4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`, or with no main package, the target's;
 5. `Uses by class`, the summary;
 6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, its reach or path, the kinds of entry point when there's more than one, and its waiver;
 7. `approved` and `unassessed` uses that `fail_on` doesn't name, counted by function;
@@ -266,7 +267,7 @@ A scan's audit summary has these sections:
 | Summary | Result, pass or fail, with each reason it fails, and a table of the classes with what each means, its counts, and whether it fails unwaived. |
 | Scope | Target build, the module and its certificate, what was covered and not, and the scanned and dependency packages and Go modules. |
 | Criteria | Approved services for the target's module, then the build checks, the rules, and the exempt types. |
-| Results | Build settings for each main package. Findings: each use that is a finding or that `fail_on` names, other than unreachable and guarded dependency uses, waived ones included. Dependency paths. Unreachable dependency uses and guarded dependency uses, counted by module. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
+| Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable and guarded dependency uses, waived ones included. Dependency paths. Unreachable dependency uses and guarded dependency uses, counted by module. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
 | Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against. |
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
 | Reproduce | fipsy and the Go toolchain, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
@@ -277,7 +278,7 @@ A binary's audit summary has the same sections. Its Summary says that linked pac
 
 `fipsy scan --format sarif` writes SARIF 2.1.0 for GitHub code scanning. A result is something the scan fails on, so the scan exits 1 exactly when the SARIF has a result at level `error`:
 
-- a failing build check, at the `godebug` line that decides it, or else at `go.work` or `go.mod`, once for all the main packages it fails, and a build check's warning at level `warning`;
+- a failing build check, at the `godebug` line that decides it, or else at `go.work` or `go.mod`, once for all the main packages it fails, or, for the target with no main package, at `go.work` or `go.mod`, and a build check's warning at level `warning`;
 - an unwaived use whose class is in `fail_on` and that fails the scan: a use in the scanned packages, or a dependency's use that is `reachable` or `unproven`. A result doesn't show that the use runs. A use is at its own position when that's in the repository. Otherwise, as for a dependency's use in the module cache, which code scanning can't show, it's at the last step of its call path in the repository, or else at a fallback file, and the path's steps in the repository are a code flow;
 - a waiver problem, at the waiver, and an expired waiver block once, at the block, with the uses it no longer waives.
 

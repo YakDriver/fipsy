@@ -117,6 +117,7 @@ func TestReach(t *testing.T) {
 		{fn: "(r/lib.Dead).Method", want: policy.ReachNo},
 		// Only a linkname reaches it.
 		{fn: "r/lib.fromPushed", want: policy.ReachUnproven},
+		{fn: "r/lib.fromPushedStd", want: policy.ReachUnproven},
 		// The roots don't include test functions.
 		{fn: "r/lib.fromTest", want: policy.ReachNo},
 		// No summary.

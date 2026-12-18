@@ -56,6 +56,7 @@ var fixtures = []struct {
 		cfg: analyzer.Config{
 			Module: "v1.26.0", FailOn: policy.Classes,
 			CustomRand: map[string]bool{"approvedreadercustom": true}, ReaderKept: map[string]bool{"approvedreadercustom": true},
+			HashKept: map[string]map[string]bool{"approvedreadercustom": {"SHA256": true}},
 		},
 	},
 	{

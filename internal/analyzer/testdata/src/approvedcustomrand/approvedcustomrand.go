@@ -6,6 +6,7 @@ package approvedcustomrand
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -35,4 +36,19 @@ func signatures(msg, sig []byte) {
 func agreement(peer *ecdh.PublicKey) {
 	priv, _ := ecdh.P256().GenerateKey(rand.Reader) // want `crypto/ecdh.P256 \(unassessed\)`
 	priv.ECDH(peer)                                 // want `\(\*crypto/ecdh.PrivateKey\).ECDH \(unassessed\)`
+}
+
+// A key from a key generation whose random source isn't the module's DRBG
+// can't sign in approved mode (Table 8), with any options. Verifying reads
+// only the public key, whose size or curve is traced.
+func keyRandom(seed, msg, sig []byte) {
+	rk, _ := rsa.GenerateKey(bytes.NewReader(seed), 2048)         // want `crypto/rsa.GenerateKey with random: bytes.NewReader\(seed\) \(not-allowed\)`
+	sum := sha256.Sum256(msg)                                     // want `crypto/sha256.Sum256 \(approved\)`
+	rsa.SignPKCS1v15(nil, rk, crypto.SHA256, sum[:])              // want `crypto/rsa.SignPKCS1v15 \(unassessed\)`
+	rk.Sign(nil, sum[:], crypto.SHA256)                           // want `\(\*crypto/rsa.PrivateKey\).Sign \(unassessed\)`
+	rsa.VerifyPKCS1v15(&rk.PublicKey, crypto.SHA256, sum[:], sig) // want `crypto/rsa.VerifyPKCS1v15 \(approved\)`
+
+	ek, _ := ecdsa.GenerateKey(elliptic.P256(), bytes.NewReader(seed)) // want `crypto/ecdsa.GenerateKey with random: bytes.NewReader\(seed\) \(not-allowed\)` `crypto/elliptic.P256 \(unassessed\)`
+	ek.Sign(nil, sum[:], crypto.SHA256)                                // want `\(\*crypto/ecdsa.PrivateKey\).Sign \(unassessed\)`
+	ecdsa.VerifyASN1(&ek.PublicKey, sum[:], sig)                       // want `crypto/ecdsa.VerifyASN1 \(approved\)`
 }

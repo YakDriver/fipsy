@@ -115,3 +115,8 @@ func fromVarLinkname() {}
 var unreadRef = inUnreadRef
 
 func inUnreadRef() {}
+
+//go:linknamestd pushedStd
+func pushedStd() { fromPushedStd() }
+
+func fromPushedStd() {}

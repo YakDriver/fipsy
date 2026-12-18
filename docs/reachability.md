@@ -123,13 +123,11 @@ Only `if` statements are folded. A `switch` on `fips140.Enabled()`, a guard valu
 
 A dependency's use is `unproven` when fipsy can't show that no entry point reaches it. It fails the scan as a reachable use does. These make code unproven, and with it everything that code reaches that no entry point reaches:
 
-- a function or variable named in a `//go:linkname` directive, in either direction: the local name, and the symbol it names, which the local one also refers to;
+- a function or variable named in a `//go:linkname` or `//go:linknamestd` directive, in either direction: the local name, and the symbol it names, which the local one also refers to. The compiler accepts both directives with the same arguments ([noder.go](https://github.com/golang/go/blob/go1.27.5/src/cmd/compile/internal/noder/noder.go#L281));
 - a function named in a cgo `//export` directive;
 - a use whose owner fipsy has no summary of. That happens, for example, when `//line` directives give references in two owners one position, in one package or two.
 
 An unproven use's path starts at the code fipsy can't follow, with the edge `entry point`. A use with no summary has no path.
-
-`//go:linknamestd` directives aren't treated as unproven. The compiler accepts them with the same arguments as `//go:linkname` ([noder.go](https://github.com/golang/go/blob/go1.27.5/src/cmd/compile/internal/noder/noder.go#L281)), and fipsy's checks for replacing `crypto/rand.Reader` or a registered hash read both. A function named only in a `//go:linknamestd` directive, which nothing else reaches, is `unreachable`.
 
 ## Implementations
 

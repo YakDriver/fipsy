@@ -1703,6 +1703,68 @@ func TestScan_configModule(t *testing.T) {
 	}
 }
 
+// TestScan_configModuleLibrary checks that without a main package, the
+// policy's module version is still checked against the target's, and is the
+// only build check.
+func TestScan_configModuleLibrary(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, module string
+		wantCode     int
+		wantFinding  bool
+	}{
+		{name: "another module", module: "v1.0.0", wantCode: 1, wantFinding: true},
+		{name: "the module", module: "v1.26.0", wantCode: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, map[string]string{
+				"go.mod":     "module lib\n\ngo 1.27.5\n",
+				"lib.go":     "package lib\n\nfunc F() {}\n",
+				"fipsy.hcl":  "policy {\n  module = \"" + tt.module + "\"\n}\n",
+				"sub/sub.go": "package sub\n",
+			})
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, []string{"./..."})...)
+			if code != tt.wantCode || len(r.Packages) != 0 {
+				t.Fatalf("exit code = %d, packages = %+v; want %d and none\n%s", code, r.Packages, tt.wantCode, stderr)
+			}
+			if r.TargetFindings == nil {
+				t.Errorf("target findings are null, want a list")
+			}
+			i := slices.IndexFunc(r.TargetFindings, func(f policy.Finding) bool { return f.Rule == policy.RuleModuleRequired })
+			if (i >= 0) != tt.wantFinding || i >= 0 && (r.TargetFindings[i].Level != policy.LevelFail || r.TargetFindings[i].Source != "fipsy.hcl") {
+				t.Errorf("target findings = %+v, want a module-required fail from fipsy.hcl: %t", r.TargetFindings, tt.wantFinding)
+			}
+			if len(r.Criteria.Build) != 1 || r.Criteria.Build[0].ID != policy.RuleModuleRequired {
+				t.Errorf("criteria build = %+v, want only module-required", r.Criteria.Build)
+			}
+
+			var text, md bytes.Buffer
+			if err := r.text(&text); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.markdown(&md); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(text.String(), "FAIL module-required"); got != tt.wantFinding {
+				t.Errorf("text has the module-required fail: %t, want %t\n%s", got, tt.wantFinding, text.String())
+			}
+			if got := strings.Contains(md.String(), "- The target fails 1 build check: `module-required`."); got != tt.wantFinding {
+				t.Errorf("markdown has the module-required fail: %t, want %t\n%s", got, tt.wantFinding, md.String())
+			}
+
+			log, out, _ := scanSARIF(t, dir, "./...")
+			i = slices.IndexFunc(log.Runs[0].Results, func(r sarifResult) bool { return r.RuleID == policy.RuleModuleRequired })
+			if (i >= 0) != tt.wantFinding || i >= 0 && log.Runs[0].Results[i].Level != "error" {
+				t.Errorf("SARIF has a module-required error: %t, want %t\n%s", i >= 0, tt.wantFinding, out)
+			}
+		})
+	}
+}
+
 func TestScan_configErrors(t *testing.T) {
 	t.Parallel()
 

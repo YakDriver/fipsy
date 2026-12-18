@@ -348,6 +348,15 @@ func (r scanReport) markdown(w io.Writer) error {
 			}
 			fmt.Fprintf(&b, "- Main package %s fails %s: %s.\n", mdCode(p.Package), count(len(rules), "build check"), strings.Join(rules, ", "))
 		}
+		var rules []string
+		for _, f := range r.TargetFindings {
+			if f.Level == policy.LevelFail {
+				rules = append(rules, mdCode(f.Rule))
+			}
+		}
+		if len(rules) > 0 {
+			fmt.Fprintf(&b, "- The target fails %s: %s.\n", count(len(rules), "build check"), strings.Join(rules, ", "))
+		}
 		if len(uses) > 0 {
 			fmt.Fprintf(&b, "- %s %s a class the policy fails on (%s).\n", count(len(uses), "unwaived use"), plural(len(uses), "has", "have"), md(failOn))
 		}
@@ -405,6 +414,9 @@ func (r scanReport) markdown(w io.Writer) error {
 	b.WriteString("### Build settings\n\n")
 	if len(r.Packages) == 0 {
 		b.WriteString("No main package matches the patterns. A library's importer chooses its build settings.\n\n")
+		if len(r.TargetFindings) > 0 {
+			mdBuildFindings(&b, r.TargetFindings)
+		}
 	}
 	for _, p := range r.Packages {
 		fmt.Fprintf(&b, "#### %s\n\n", mdCode(p.Package))

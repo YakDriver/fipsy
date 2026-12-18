@@ -7,7 +7,7 @@ fipsy reports evidence, never a certification, validation, or proof that a progr
 - Build settings show only the default mode. A `GODEBUG=fips140=off` set at run time turns FIPS 140-3 mode off, and neither source nor build info shows it. See [Build checks](evidence.md#build-checks).
 - `fipsy scan` checks one target build: the `GOFIPS140`, `GOOS`, `GOARCH`, and tags it's given, as the local go command builds it (`GOTOOLCHAIN=local`). Files that only other targets build aren't read. A release built with another Go version or environment can differ. See [The go command](commands.md#the-go-command).
 - `CGO_ENABLED`, `GOEXPERIMENT`, and the architecture variables such as `GOAMD64` come from the go environment. No flag sets them.
-- A scan whose patterns match no main package has no build checks, because the importer builds the program and chooses its settings.
+- A scan whose patterns match no main package has no build checks but `module-required`, because the importer builds the program and chooses its settings.
 
 ## Platforms
 
@@ -20,8 +20,7 @@ fipsy reports evidence, never a certification, validation, or proof that a progr
 - Reachable means a path exists in the source from an entry point. It doesn't mean the program takes the path, which can depend on input or configuration. See [How reachability is decided](reachability.md#how-reachability-is-decided).
 - A type's methods count as reachable once any expression has the type, because reflection or a type switch can call them. So a reachable use can be one the program never calls.
 - Reflection is covered only by that rule. A call through `unsafe` still needs a reference to the function, so reachability sees it.
-- A function or variable named in a `//go:linkname`, in either direction, or a cgo `//export` is a root fipsy can't follow. Its uses are unproven, and unproven uses fail like reachable ones. So does a use whose caller fipsy has no summary of. See [Unproven uses](reachability.md#unproven-uses).
-- Reachability doesn't treat `//go:linknamestd` as unproven, though the compiler accepts it in any package as it accepts `//go:linkname`. A function that only a `//go:linknamestd` reaches can be reported unreachable. The checks for `crypto/rand.Reader` and registered hashes do read `//go:linknamestd`.
+- A function or variable named in a `//go:linkname` or `//go:linknamestd`, in either direction, or a cgo `//export` is a root fipsy can't follow. Its uses are unproven, and unproven uses fail like reachable ones. So does a use whose caller fipsy has no summary of. See [Unproven uses](reachability.md#unproven-uses).
 - A `crypto/fips140.Enabled()` guard is folded only when every main package, and with tests every test binary, runs in FIPS 140-3 mode by default. It's never folded from the exported API. A runtime `GODEBUG` can still take the skipped branch. See [FIPS 140-3 mode guards](reachability.md#fips-140-3-mode-guards).
 - Uses in the scanned packages count whether or not an entry point reaches them. Only dependency uses get a reach state. See [Reach states](evidence.md#reach-states).
 
@@ -81,7 +80,7 @@ See [fipsy-vet](commands.md#fipsy-vet).
 
 - `fipsy-vet` analyzes one package at a time, and only the packages the patterns match. It doesn't scan dependencies or compute reachability.
 - It has no build checks.
-- It doesn't know which programs link a package. So it never knows `cryptocustomrand`, whether `crypto/rand.Reader` is kept, or whether a hash's registration is kept. So services that read a caller's random source or use `(crypto.Hash).New` are never `approved` under `fipsy-vet`, such as RSA, ECDSA, Ed25519, and ECDH key generation, ECDSA signing, RSA-PSS, and `(crypto.Hash).New` itself. ML-DSA, which reads the module's DRBG directly, can be. A random source other than `crypto/rand.Reader` is `rand-unknown` where Go reads it only with `cryptocustomrand=1`. See [Program-wide state](uses.md#program-wide-state).
+- It doesn't know which programs link a package. So it never knows `cryptocustomrand`, whether `crypto/rand.Reader` is kept, or whether a hash's registration is kept. So services that read a caller's random source or use `(crypto.Hash).New` are never `approved` under `fipsy-vet`, such as RSA, ECDSA, Ed25519, and ECDH key generation, RSA and ECDSA signing, RSA-PSS, and `(crypto.Hash).New` itself. ML-DSA, which reads the module's DRBG directly, can be. A random source other than `crypto/rand.Reader` is `rand-unknown` where Go reads it only with `cryptocustomrand=1`. See [Program-wide state](uses.md#program-wide-state).
 - It doesn't report waiver blocks that match no use.
 - It doesn't pin the go command's environment. It runs `go env GOROOT` and `go list -m`, and loads packages, with your environment, so it isn't held offline the way `fipsy scan` is.
 - Under `go vet`, results are cached by source, tool, and flags, not by `fipsy.hcl` or the day. Pass `-fipsy.date`, and clear the cache after changing `fipsy.hcl`.
