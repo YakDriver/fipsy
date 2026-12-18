@@ -160,7 +160,7 @@ Validation errors:
 - **`Invalid <attribute>`, "can't be null"**: `null` for any attribute.
 - **`Duplicate target block`** and **`Duplicate policy block`**: a second `target` or `policy` block.
 - **`Invalid packages`**: an empty package pattern.
-- **`Invalid tags`**: an empty tag, or a tag with a comma, space, tab, or newline.
+- **`Invalid tags`**: an empty tag, or a tag with a comma, white space, or a quote.
 - **`Invalid module`**: a `policy.module` that isn't `v1.26.0`, `v1.0.1`, or `v1.0.0`.
 - **`Invalid fail_on`**: a class that `fail_on` doesn't take, including `approved`, or a class listed twice.
 - **`Invalid entry_points`**: a value other than `auto`, `main`, `exported`, or `both`.

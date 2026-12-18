@@ -171,7 +171,7 @@ type goDebugLine struct {
 
 var scanNotes = []string{
 	"GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.",
-	"Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
+	"Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOSUMDB=off, GOTOOLCHAIN=local), so modules and the toolchain must already be local.",
 }
 
 // count returns n and noun, plural unless n is 1, as in "2 packages".
@@ -328,6 +328,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	tags, tagsSet := conf.Target.Tags, conf.Target.TagsSet
 	if set["tags"] {
 		tags, tagsSet = slices.DeleteFunc(strings.Split(*tagsFlag, ","), func(t string) bool { return t == "" }), true
+		if err := config.CheckTags(tags); err != nil {
+			return fmt.Errorf("%w: --tags: %w", errUsage, err)
+		}
 	}
 	var buildFlags []string
 	if tagsSet {
@@ -352,7 +355,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 			failOn = strings.Split(*failOnFlag, ",")
 		}
 		if err := config.CheckClasses(failOn); err != nil {
-			return fmt.Errorf("--fail-on: %w", err)
+			return fmt.Errorf("%w: --fail-on: %w", errUsage, err)
 		}
 	}
 
@@ -1234,9 +1237,9 @@ func linkedIDs(byID map[string]listedPackage, id string) []string {
 // unreadFlags are build flags with which the go command builds more than
 // the files on disk show: -overlay replaces files with others, -asmflags
 // can define assembler macros with -D, and -toolexec runs another program in
-// place of each tool. With -linkshared, the program loads packages from
-// shared libraries built apart from it.
-var unreadFlags = []string{"overlay", "asmflags", "toolexec", "linkshared"}
+// place of each tool. With -linkshared, a boolean flag, the program loads
+// packages from shared libraries built apart from it.
+var unreadFlags = []string{"overlay", "asmflags", "toolexec"}
 
 // unreadBuildModes are build modes whose main package isn't the whole
 // program: a plugin runs in a host program it doesn't import, and a shared
@@ -1244,8 +1247,10 @@ var unreadFlags = []string{"overlay", "asmflags", "toolexec", "linkshared"}
 var unreadBuildModes = []string{"plugin", "shared"}
 
 // unreadSource reports whether the go command builds with one of
-// unreadFlags or unreadBuildModes, from buildFlags or go env GOFLAGS, so
-// the listed packages may not be all the code in a program.
+// unreadFlags or unreadBuildModes, or with -linkshared true, from buildFlags
+// or go env GOFLAGS, so the listed packages may not be all the code in a
+// program. As for the go command, the last -linkshared wins, and a value
+// that isn't a boolean counts as true.
 func unreadSource(dir string, env goEnvOverrides, buildFlags []string) (bool, error) {
 	out, err := goCommand(dir, env, "env", "GOFLAGS")
 	if err != nil {
@@ -1256,6 +1261,7 @@ func unreadSource(dir string, env goEnvOverrides, buildFlags []string) (bool, er
 		return false, fmt.Errorf("go env GOFLAGS: %w", err)
 	}
 	flags := slices.Concat(goflags, buildFlags)
+	linkshared := false
 	for i, f := range flags {
 		if !strings.HasPrefix(f, "-") {
 			continue
@@ -1264,11 +1270,15 @@ func unreadSource(dir string, env goEnvOverrides, buildFlags []string) (bool, er
 		if name == "buildmode" && !hasValue && i+1 < len(flags) {
 			value = flags[i+1]
 		}
+		if name == "linkshared" {
+			on, err := strconv.ParseBool(value)
+			linkshared = !hasValue || err != nil || on
+		}
 		if slices.Contains(unreadFlags, name) || name == "buildmode" && slices.Contains(unreadBuildModes, value) {
 			return true, nil
 		}
 	}
-	return false, nil
+	return linkshared, nil
 }
 
 // replacesReader reports whether package p's source can replace

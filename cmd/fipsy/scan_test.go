@@ -1521,6 +1521,22 @@ func TestScan_readerKeptPlugin(t *testing.T) {
 	testReaderKeptFlags(t, "-buildmode=plugin", false)
 }
 
+// TestScanNotes_offline checks that the offline note names every variable
+// that offline sets.
+func TestScanNotes_offline(t *testing.T) {
+	t.Parallel()
+
+	i := slices.IndexFunc(scanNotes, func(n string) bool { return strings.HasPrefix(n, "Scans run the go command offline") })
+	if i < 0 {
+		t.Fatal("no offline note")
+	}
+	for k, v := range offline {
+		if !strings.Contains(scanNotes[i], k+"="+v) {
+			t.Errorf("offline note lacks %s=%s: %s", k, v, scanNotes[i])
+		}
+	}
+}
+
 // TestUnreadSource checks the build flags with which the listed packages may
 // not be all a program's code.
 func TestUnreadSource(t *testing.T) {
@@ -1536,6 +1552,13 @@ func TestUnreadSource(t *testing.T) {
 		{flags: []string{"--asmflags=-DX=1"}, want: true},
 		{flags: []string{"-toolexec", "x"}, want: true},
 		{flags: []string{"-linkshared"}, want: true},
+		{flags: []string{"-linkshared=true"}, want: true},
+		{flags: []string{"-linkshared=false"}},
+		{flags: []string{"--linkshared=0"}},
+		{flags: []string{"-linkshared=maybe"}, want: true},
+		// The last one wins.
+		{flags: []string{"-linkshared", "-linkshared=false"}},
+		{flags: []string{"-linkshared=false", "-linkshared"}, want: true},
 		{flags: []string{"-buildmode=plugin"}, want: true},
 		{flags: []string{"-buildmode", "shared"}, want: true},
 		{flags: []string{"-buildmode=pie"}},
@@ -1774,9 +1797,11 @@ func TestScan_configErrors(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "invalid file", hcl: "policy {\n  fail_on = [\"approved\"]\n}\n", wantStderr: "fipsy.hcl:2,13-25: Invalid fail_on"},
-		{name: "invalid --fail-on", args: []string{"--fail-on", "outside-module,approved"}, wantStderr: `--fail-on: "approved" isn't a class`},
-		{name: "--fail-on with only commas", args: []string{"--fail-on", ","}, wantStderr: `--fail-on: "" isn't a class`},
-		{name: "--fail-on with an empty class", args: []string{"--fail-on", "unknown,"}, wantStderr: `--fail-on: "" isn't a class`},
+		{name: "invalid --fail-on", args: []string{"--fail-on", "outside-module,approved"}, wantStderr: `usage error: --fail-on: "approved" isn't a class`},
+		{name: "--fail-on with only commas", args: []string{"--fail-on", ","}, wantStderr: `usage error: --fail-on: "" isn't a class`},
+		{name: "--fail-on with an empty class", args: []string{"--fail-on", "unknown,"}, wantStderr: `usage error: --fail-on: "" isn't a class`},
+		{name: "--tags with a space", args: []string{"--tags", "a b"}, wantStderr: `usage error: --tags: "a b" isn't a build tag`},
+		{name: "--tags with a quote", args: []string{"--tags", "x,'y'"}, wantStderr: `usage error: --tags: "'y'" isn't a build tag`},
 		{name: "null fail_on", hcl: "policy {\n  fail_on = null\n}\n", wantStderr: "fipsy.hcl:2,13-17: Invalid fail_on"},
 	}
 	for _, tt := range tests {

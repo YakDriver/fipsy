@@ -278,8 +278,8 @@ func (t *Target) decode(body hcl.Body) hcl.Diagnostics {
 		case "tags":
 			t.TagsSet = true
 			diags = append(diags, decode(a, &t.Tags)...)
-			if slices.ContainsFunc(t.Tags, func(s string) bool { return s == "" || strings.ContainsAny(s, ", \t\n") }) {
-				diags = append(diags, invalid(a, "A build tag can't be empty or contain commas or spaces.")...)
+			if err := CheckTags(t.Tags); err != nil {
+				diags = append(diags, invalid(a, "A build tag can't be empty or contain commas, spaces, or quotes.")...)
 			}
 		case "gofips140":
 			diags = append(diags, decode(a, &t.GOFIPS140)...)
@@ -370,6 +370,19 @@ func resolve(dir string) (string, error) {
 		return "", err
 	}
 	return filepath.EvalSymlinks(abs)
+}
+
+// CheckTags returns an error for a build tag that's empty or has a comma,
+// white space, or a quote. The go command splits -tags on commas, or, with
+// a space or a quote, as a quoted list, so such a tag isn't the one the
+// report would record.
+func CheckTags(tags []string) error {
+	for _, t := range tags {
+		if t == "" || strings.ContainsAny(t, ", \t\n\r'\"") {
+			return fmt.Errorf("%q isn't a build tag: a tag can't be empty or contain commas, spaces, or quotes", t)
+		}
+	}
+	return nil
 }
 
 // CheckClasses checks a fail_on list: known classes, each once.

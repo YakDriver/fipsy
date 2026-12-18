@@ -19,6 +19,7 @@ package main
 import (
 	"cmp"
 	"errors"
+	"flag"
 	"fmt"
 	"go/version"
 	"io/fs"
@@ -42,6 +43,13 @@ func main() {
 	multichecker.Main(newAnalyzer())
 }
 
+// underVet reports whether go vet runs the tool: once for each package, in
+// its directory, with a .cfg file as its only argument after the flags, as
+// multichecker detects it.
+func underVet() bool {
+	return flag.NArg() == 1 && strings.HasSuffix(flag.Arg(0), ".cfg")
+}
+
 func newAnalyzer() *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "fipsy",
@@ -58,6 +66,11 @@ func newAnalyzer() *analysis.Analyzer {
 		day := cmp.Or(*date, time.Now().Format(time.DateOnly))
 		if _, err := time.Parse(time.DateOnly, day); err != nil {
 			return nil, fmt.Errorf("-fipsy.date %q isn't a date: use YYYY-MM-DD", day)
+		}
+		// A relative path would be relative to each package's directory,
+		// and could name a different file in each.
+		if *configFile != "" && !filepath.IsAbs(*configFile) && underVet() {
+			return nil, fmt.Errorf("-fipsy.config %q is relative, but go vet runs fipsy-vet in each package's directory: give an absolute path", *configFile)
 		}
 		// Outside a module, the defaults apply, or -fipsy.config.
 		cfg, err := cache.load(packageDir(pass), *configFile)

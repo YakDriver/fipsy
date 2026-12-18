@@ -36,7 +36,7 @@ fipsy scan [flags] [packages]
 | `--gofips140 value` | `target.gofips140`, else `go env GOFIPS140` | GOFIPS140 of the target build. It selects the module. A value is resolved in the toolchain's `$GOROOT/lib/fips140`, as the go command resolves it, so an alias such as `certified` selects what it does in that Go version. `off` is unset. A value the toolchain doesn't have is an error. Set to empty, it leaves the value to go env and overrides the file. |
 | `--goos os` | `target.goos`, else `go env GOOS` | GOOS of the target build. Set to empty, it leaves the value to go env. |
 | `--goarch arch` | `target.goarch`, else `go env GOARCH` | GOARCH of the target build. Set to empty, it leaves the value to go env. |
-| `--tags tags` | `target.tags`, else `-tags` in GOFLAGS | Comma-separated build tags. Set, even to empty, it replaces `target.tags` and any `-tags` in GOFLAGS. Empty entries are dropped. |
+| `--tags tags` | `target.tags`, else `-tags` in GOFLAGS | Comma-separated build tags. Set, even to empty, it replaces `target.tags` and any `-tags` in GOFLAGS. Empty entries are dropped. A tag with a space or a quote is a usage error, as it is in `target.tags`, because the go command would read the list another way. |
 | `--include-tests` | `policy.include_tests`, else false | Report uses in `_test.go` files of the scanned packages, and add each test binary as an [entry point](reachability.md#entry-points). Dependencies' tests are never read. |
 | `--entry-points choice` | `policy.entry_points`, else `auto` | Where reachability starts: `auto`, `main`, `exported`, or `both`. See [Entry points](reachability.md#entry-points). |
 | `--fail-on classes` | `policy.fail_on`, else `not-allowed,outside-module,unknown` | Comma-separated classes of use that fail the scan. An empty value means no class. Every listed class must be `not-allowed`, `outside-module`, `unknown`, or `unassessed`, listed once, so `approved` and a stray comma are errors. See [fail_on](uses.md#fail_on). |
@@ -137,7 +137,7 @@ It reports a diagnostic for each unwaived use whose class is in `policy.fail_on`
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-fipsy.config file` | fipsy.hcl at the module or workspace root | fipsy.hcl to read. Standalone, a relative path is relative to the current directory. Under `go vet`, a relative path doesn't resolve from where `go vet` runs, so give an absolute one. |
+| `-fipsy.config file` | fipsy.hcl at the module or workspace root | fipsy.hcl to read. Standalone, a relative path is relative to the current directory. Under `go vet`, which runs fipsy-vet in each package's directory, a relative path is an error, so give an absolute one. |
 | `-fipsy.date day` | today | Day, `YYYY-MM-DD`, that waiver expiry is checked against. Under `go vet`, pass it so a cached result doesn't outlive an expiry. |
 | `-test` | true | Load test files. `_test.go` files are analyzed only when this is true and `policy.include_tests` is true. |
 | `-json` | false | Write diagnostics and analysis errors as JSON to standard output. Changes the exit code: see [Exit codes](#exit-codes). |
