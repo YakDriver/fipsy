@@ -298,10 +298,11 @@ func TestHashRule(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		deps map[string]string
-		pkgs map[string]bool
-		want string
+		name    string
+		deps    map[string]string
+		allDeps bool
+		pkgs    map[string]bool
+		want    string
 	}{
 		{name: "SHA256", want: ""},
 		{name: "SHA512_256", want: ""},
@@ -320,11 +321,13 @@ func TestHashRule(t *testing.T) {
 	sha3 := map[string]bool{"golang.org/x/crypto/sha3": true}
 	old := map[string]string{"golang.org/x/crypto": "v0.43.0"}
 	current := map[string]string{"golang.org/x/crypto": "v0.44.0"}
+	none := map[string]string{"example.com/m": ""}
 	tests = append(tests, []struct {
-		name string
-		deps map[string]string
-		pkgs map[string]bool
-		want string
+		name    string
+		deps    map[string]string
+		allDeps bool
+		pkgs    map[string]bool
+		want    string
 	}{
 		{name: "SHA3_256", deps: old, pkgs: map[string]bool{}, want: ""},
 		{name: "SHA3_256", deps: old, pkgs: sha3, want: "hash-registered"},
@@ -334,14 +337,20 @@ func TestHashRule(t *testing.T) {
 		{name: "SHA3_256", deps: current, want: ""},
 		{name: "SHA3_256", want: "hash-registered"},
 		{name: "SHA256", deps: old, pkgs: sha3, want: ""},
+		// With every module listed, one that isn't listed isn't in the
+		// build. Without, it may be.
+		{name: "SHA3_256", deps: none, allDeps: true, want: ""},
+		{name: "SHA3_256", deps: none, want: "hash-registered"},
+		{name: "SHA3_256", deps: old, allDeps: true, want: "hash-registered"},
+		{name: "SHA3_256", deps: none, allDeps: true, pkgs: sha3, want: "hash-registered"},
 	}...)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			r, ok := policy.HashRule(tt.name, tt.deps, tt.pkgs)
+			r, ok := policy.HashRule(tt.name, tt.deps, tt.allDeps, tt.pkgs)
 			if ok != (tt.want != "") || r.ID != tt.want {
-				t.Errorf("HashRule(%q, %v, %v) = %q, %t; want %q", tt.name, tt.deps, tt.pkgs, r.ID, ok, tt.want)
+				t.Errorf("HashRule(%q, %v, %t, %v) = %q, %t; want %q", tt.name, tt.deps, tt.allDeps, tt.pkgs, r.ID, ok, tt.want)
 			}
 		})
 	}

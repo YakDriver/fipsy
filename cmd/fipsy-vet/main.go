@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"go/version"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -208,7 +209,7 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		cfg.Module = m
 	}
 	if mod != "" {
-		if cfg.Deps, err = buildDeps(mod, work); err != nil {
+		if cfg.Deps, cfg.AllDeps, err = buildDeps(mod, work); err != nil {
 			return analyzer.Config{}, err
 		}
 		// The standard library's packages are in GOROOT's modules std and
@@ -299,30 +300,32 @@ func goroot() (string, error) {
 
 // buildDeps returns the module versions of the build of the module in mod,
 // as policy.RuleFor wants them: a replacement with the same path gives its
-// version, and any other replacement is "=> path version". Since Go 1.17,
-// go.mod lists every module that provides a package to the build.
+// version, and any other replacement is "=> path version". all reports
+// whether the versions are of every module that provides a package to the
+// build, which go.mod lists from go 1.17 on. Before, it needn't list
+// indirect dependencies, whose versions are then missing.
 //
 // In the workspace work, a version is the highest that any workspace
 // module requires, which is what minimal version selection picks from
 // those lists, and go.work's replacements come before the modules'.
-func buildDeps(mod, work string) (map[string]string, error) {
+func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 	type module struct{ dir, file string }
 	var mods []module
 	var workReplaces []*modfile.Replace
 	if work == "" {
 		gomod, err := moduleFile(mod)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		mods = []module{{mod, gomod}}
 	} else {
 		data, err := readFile(filepath.Dir(work), filepath.Base(work))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		wf, err := modfile.ParseWork(work, data, nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, u := range wf.Use {
 			d := filepath.FromSlash(u.Path)
@@ -338,18 +341,23 @@ func buildDeps(mod, work string) (map[string]string, error) {
 	// The main modules: the module, or the workspace's. Their source is
 	// local and has no version, whatever another module requires.
 	var mains []string
+	all = true
 	for _, m := range mods {
 		data, err := readFile(m.dir, m.file)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		// Parse, not ParseLax: ParseLax ignores replace directives.
 		f, err := modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if f.Module != nil {
 			mains = append(mains, f.Module.Mod.Path)
+		}
+		// A go.mod without a go directive is go 1.16.
+		if f.Go == nil || version.Compare("go"+f.Go.Version, "go1.17") < 0 {
+			all = false
 		}
 		for _, r := range f.Require {
 			if v, ok := reqs[r.Mod.Path]; !ok || semver.Compare(r.Mod.Version, v) > 0 {
@@ -358,7 +366,7 @@ func buildDeps(mod, work string) (map[string]string, error) {
 		}
 		modReplaces = append(modReplaces, f.Replace...)
 	}
-	deps := map[string]string{}
+	deps = map[string]string{}
 	for path, v := range reqs {
 		r := replacement(workReplaces, path, v)
 		if r == nil {
@@ -376,7 +384,7 @@ func buildDeps(mod, work string) (map[string]string, error) {
 	for _, path := range mains {
 		deps[path] = ""
 	}
-	return deps, nil
+	return deps, all, nil
 }
 
 // moduleFile returns the module file that the go command reads for the

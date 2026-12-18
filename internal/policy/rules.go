@@ -1054,24 +1054,29 @@ var hashPackages = map[string]string{
 // from which they stopped. The rest of x/crypto registers only hashes the
 // module doesn't provide (MD4, RIPEMD-160, BLAKE2), which are findings anyway.
 var hashRegistrars = []struct {
-	pkg, until string
-	hashes     []string
+	module, pkg, until string
+	hashes             []string
 }{
-	{pkg: "golang.org/x/crypto/sha3", until: "v0.44.0", hashes: []string{"SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512"}},
+	{module: "golang.org/x/crypto", pkg: "golang.org/x/crypto/sha3", until: "v0.44.0", hashes: []string{"SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512"}},
 }
 
 // HashRule returns the rule for (crypto.Hash).New on the crypto.Hash constant
 // name, such as "MD5". New returns the implementation registered last, so an
 // approved hash gets the hash-registered rule when a package that registers
 // its own may be in the build. pkgs holds the build's package paths, or is
-// nil when the build isn't known. deps is as for RuleFor.
+// nil when the build isn't known. deps is as for RuleFor. allDeps reports
+// whether deps lists every module that provides a package to the build, as
+// go.mod does from Go 1.17, so that a module it doesn't list isn't in the
+// build.
 //
 // ok is false for an approved hash with no other registration. An empty or
 // unrecognized name gets the hash-unknown rule.
-func HashRule(name string, deps map[string]string, pkgs map[string]bool) (r Rule, ok bool) {
+func HashRule(name string, deps map[string]string, allDeps bool, pkgs map[string]bool) (r Rule, ok bool) {
 	if _, ok := approvedHashes[name]; ok {
 		for _, h := range hashRegistrars {
-			if slices.Contains(h.hashes, name) && (pkgs == nil || pkgs[h.pkg]) && versionBefore(deps["golang.org/x/crypto"], h.until) {
+			v, listed := deps[h.module]
+			inBuild := pkgs[h.pkg] || pkgs == nil && (listed || !allDeps)
+			if slices.Contains(h.hashes, name) && inBuild && versionBefore(v, h.until) {
 				return ruleByID("hash-registered"), true
 			}
 		}

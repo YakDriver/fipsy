@@ -1155,7 +1155,7 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 	}
 	// The patterns can name standard library packages, such as crypto/cipher.
 	cfg = analyzer.Config{
-		Deps: deps, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs), TestRandom: testRandom(pkgs),
+		Deps: deps, AllDeps: true, Packages: paths, IncludeTests: includeTests, CustomRand: customRand(pkgs), TestRandom: testRandom(pkgs),
 		ReaderKept: kept, HashKept: hashes,
 		Standard: func(pkg string) bool { return std[pkg] },
 	}
