@@ -257,6 +257,20 @@ func TestVet(t *testing.T) {
 			failed:     true,
 		},
 		{
+			// A dependency's go.mod lists its own build's modules, not the
+			// main module's.
+			name: "SHA-3 from crypto.Hash in a dependency",
+			files: map[string]string{
+				"go.mod":     "module demo\n\ngo 1.27.5\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ./lib\n",
+				"main.go":    "package main\n\nimport \"example.com/lib\"\n\nfunc main() { lib.F() }\n",
+				"lib/go.mod": "module example.com/lib\n\ngo 1.27.5\n",
+				"lib/lib.go": "package lib\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc F() {\n\t_ = crypto.SHA3_256.New()\n}\n",
+			},
+			args:   []string{"example.com/lib"},
+			want:   []string{"lib.go:9:22: (crypto.Hash).New with crypto.SHA3_256 (unknown)"},
+			failed: true,
+		},
+		{
 			name:       "ML-DSA with target module v1.0.0",
 			standalone: true,
 			files: map[string]string{

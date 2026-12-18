@@ -65,6 +65,12 @@ func newAnalyzer() *analysis.Analyzer {
 			return nil, err
 		}
 		cfg.Date = day
+		// A dependency's go.mod lists the modules of its own build, which
+		// the main module's build can change. Only go vet's main modules
+		// have no version.
+		if m := pass.Module; m == nil || !m.Main && m.Version != "" {
+			cfg.AllDeps = false
+		}
 		analyzer.Run(pass, cfg)
 		return nil, nil
 	}
@@ -362,7 +368,9 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 		if f.Module != nil {
 			mains = append(mains, f.Module.Mod.Path)
 		}
-		// A go.mod without a go directive is go 1.16.
+		// A go.mod without a go directive is go 1.16. From go 1.17, the go
+		// command also rejects a vendor directory with a module that go.mod
+		// doesn't require.
 		if f.Go == nil || version.Compare("go"+f.Go.Version, "go1.17") < 0 {
 			all = false
 		}
