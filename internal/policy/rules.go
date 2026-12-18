@@ -291,8 +291,10 @@ func (r Rule) SourceURL() (url, section string) {
 	return url, section
 }
 
-// Covers reports whether the rule applies to module version v. An empty v,
-// when the target's module isn't known, gets every rule.
+// Covers reports whether module version v is one the rule's Modules names.
+// An empty v, when the target's module isn't known, gets every rule. For
+// whether a rule applies with v, use ForModule, which also leaves out the
+// rules that apply only when the module isn't known.
 func (r Rule) Covers(v string) bool {
 	return v == "" || slices.Contains(r.Modules, v)
 }
