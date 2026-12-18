@@ -34,6 +34,9 @@ func TestExplain_everyRule(t *testing.T) {
 	for _, w := range policy.WaiverRules {
 		ids = append(ids, w.ID)
 	}
+	for _, c := range rules.Run {
+		ids = append(ids, c.ID)
+	}
 	ids = append(ids, policy.RuleModuleRequired)
 
 	for _, id := range ids {
@@ -55,8 +58,8 @@ func TestExplain_everyRule(t *testing.T) {
 		if r.ID != id || r.Covers == "" || len(r.Evidence) == 0 || r.Waiver != nil && r.Waiver.Source == "" {
 			t.Errorf("%s: JSON = %+v", id, r)
 		}
-		if n := btoi(r.Rule != nil) + btoi(r.Build != nil) + btoi(r.Waiver != nil); n != 1 {
-			t.Errorf("%s: %d of rule, build, and waiver set, want 1", id, n)
+		if n := btoi(r.Rule != nil) + btoi(r.Build != nil) + btoi(r.Waiver != nil) + btoi(r.Run != nil); n != 1 {
+			t.Errorf("%s: %d of rule, build, waiver, and run set, want 1", id, n)
 		}
 		// Only a use in source, other than an approved one, can be waived.
 		canWaive := r.Rule != nil && r.Rule.Class != policy.ClassApproved && slices.Contains(r.Evidence, policy.EvidenceReferenced)

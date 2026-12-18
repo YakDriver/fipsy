@@ -136,6 +136,9 @@ func TestRun_rulesJSON(t *testing.T) {
 			if !slices.Equal(ids(got.Uses), tt.wantUses) || !slices.Equal(ids(got.Linked), ids(policy.LinkedRules())) {
 				t.Errorf("uses = %q, linked = %q; want %q and the linked rules", ids(got.Uses), ids(got.Linked), tt.wantUses)
 			}
+			if !reflect.DeepEqual(got.Run, policy.RunRules) {
+				t.Errorf("run = %+v, want the run checks", got.Run)
+			}
 		})
 	}
 }

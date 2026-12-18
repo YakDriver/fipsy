@@ -1,0 +1,5 @@
+mode: set
+example.com/run/app/app.go:11.2,13.1 2 1
+example.com/run/app/app.go:17.2,18.1 1 1
+example.com/run/app/app.go:22.2,24.1 2 1
+example.com/run/app/app.go:28.2,30.1 2 0

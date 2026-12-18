@@ -62,6 +62,10 @@ type scanReport struct {
 	// the scan.
 	Waivers []policy.WaiverFinding `json:"waiver_findings"`
 	Notes   []string               `json:"notes"`
+	// Run is what fipsy run saw, and ObservedSummary counts each class's
+	// uses by their result in it. A scan has neither.
+	Run             *runResult      `json:"run,omitempty"`
+	ObservedSummary []observedCount `json:"observed_summary,omitempty"`
 }
 
 // classCount is how many uses have a class, how many of those are waived,
@@ -678,9 +682,9 @@ func guardSite(u policy.Use) string {
 }
 
 // failed reports whether the scan fails: a build check fails, an unwaived
-// use has a class in fail_on, or a waiver has a problem.
+// use has a class in fail_on, a waiver has a problem, or a run check fails.
 func (r scanReport) failed() bool {
-	return len(r.failingPackages()) > 0 || r.targetFails() || len(r.failingUses()) > 0 || len(r.Waivers) > 0
+	return len(r.failingPackages()) > 0 || r.targetFails() || len(r.failingUses()) > 0 || len(r.Waivers) > 0 || r.runFails()
 }
 
 // targetFails reports whether a build check of the target as a whole
@@ -838,6 +842,9 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	for _, w := range r.Waivers {
 		fmt.Fprintf(&b, "  %s:%d:%d: FAIL %s: %s\n", w.File, w.Line, w.Column, w.Rule, w.Message)
+	}
+	if r.Run != nil {
+		r.runText(&b)
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "Note: %s\n", n)

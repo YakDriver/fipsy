@@ -102,6 +102,8 @@ type Use struct {
 	EntryPoints []string `json:"entry_points,omitempty"`
 	// Waived is the waiver that matched the use, or nil.
 	Waived *Waived `json:"waived,omitempty"`
+	// Observed is what fipsy run saw of the use, or nil outside fipsy run.
+	Observed *Observed `json:"observed,omitempty"`
 }
 
 // Kinds of entry point (docs/design/initial.md, Reachability).

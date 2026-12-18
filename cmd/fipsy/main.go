@@ -24,6 +24,9 @@ it with a FIPS 140-3 policy.
 Usage:
   fipsy binary [flags] <file>    Check a built program's build settings.
   fipsy scan [flags] [packages]  Check declared build settings and crypto uses in source.
+  fipsy run [flags] [packages] -- go test -json [flags] [packages]
+                                 Scan, and run tests under GODEBUG=fips140=only to see
+                                 which uses fail. --from reads a saved go test -json run.
   fipsy rules [flags]            List the rules, with their module versions and sources.
   fipsy explain [flags] <rule>   Explain one rule: its checks, how to fix, and how to waive.
   fipsy version [flags]          Show fipsy's version.
@@ -31,7 +34,7 @@ Usage:
 
 Common flags:
   --format fmt    Output format: json or text, with json the default but for
-                  explain, and for binary and scan, markdown: an audit summary
+                  explain, and for binary, scan, and run, markdown: an audit summary
 
 Exit codes: 0 clean, 1 findings, 2 error.
 
@@ -77,6 +80,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdBinary(args[1:], stdout, stderr)
 	case "scan":
 		return cmdScan(args[1:], stdout, stderr)
+	case "run":
+		return cmdRun(args[1:], stdout, stderr)
 	case "rules":
 		return cmdRules(args[1:], stdout, stderr)
 	case "explain":
@@ -227,6 +232,8 @@ type criteria struct {
 	Build  []policy.BuildRule `json:"build"`
 	Uses   []policy.Rule      `json:"uses,omitempty"`
 	Linked []policy.Rule      `json:"linked,omitempty"`
+	// Run are fipsy run's checks.
+	Run []policy.BuildRule `json:"run,omitempty"`
 }
 
 // text lists the criteria by ID. Their checks and sources are in the JSON
@@ -250,6 +257,9 @@ func (c criteria) text(b *strings.Builder, module string) {
 	}
 	if len(c.Linked) > 0 {
 		fmt.Fprintf(b, "  %s: %s\n", count(len(c.Linked), "linked rule"), ids(len(c.Linked), func(i int) string { return c.Linked[i].ID }))
+	}
+	if len(c.Run) > 0 {
+		fmt.Fprintf(b, "  %s: %s\n", count(len(c.Run), "run check"), ids(len(c.Run), func(i int) string { return c.Run[i].ID }))
 	}
 }
 
@@ -367,7 +377,7 @@ func cmdRules(args []string, stdout, stderr io.Writer) error {
 		}
 		r.Build, r.Uses = policy.BuildRules(&m), policy.SourceRules(*module)
 	}
-	r.Linked = policy.LinkedRules()
+	r.Linked, r.Run = policy.LinkedRules(), slices.Clone(policy.RunRules)
 	return emit(stdout, *f, r, r.text, nil)
 }
 
@@ -402,6 +412,10 @@ func (r rulesReport) text(w io.Writer) error {
 	}
 	if len(ids) > 0 {
 		fmt.Fprintf(&b, "  And the source rules %s.\n", strings.Join(ids, ", "))
+	}
+	fmt.Fprintf(&b, "Run checks (evidence: %s):\n", policy.EvidenceObserved)
+	for _, c := range r.Run {
+		fmt.Fprintf(&b, "  %s (%s): %s\n    Source: %s\n", c.ID, c.Level, c.Check, c.Source)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

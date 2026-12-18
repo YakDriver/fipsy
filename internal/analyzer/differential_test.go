@@ -54,16 +54,6 @@ func differences(module string) map[string]difference {
 	return d
 }
 
-// onlyMarker is in every error and panic message from fips140=only. A
-// failure without it or unavailableMarker is about something else, such as
-// a bad input, and doesn't show enforcement.
-const onlyMarker = "FIPS 140-only mode"
-
-// unavailableMarker is in the errors from an algorithm the module doesn't
-// have, such as ML-DSA in v1.0.0. They fail in every mode, so fipsy's class
-// for the use can only be not-allowed.
-const unavailableMarker = "unavailable in FIPS 140-3 Go Cryptographic Module"
-
 // requiredUses lists, by module version, cases whose rejection has to be
 // reported on a given function. Another use in the same case would satisfy
 // the comparison by itself.
@@ -172,7 +162,7 @@ func TestDifferential(t *testing.T) {
 					if f, ok := approvedUses[name]; ok && !slices.ContainsFunc(uses, func(u policy.Use) bool { return u.Function == f && u.Class == policy.ClassApproved }) {
 						t.Errorf("%s: %s isn't approved; got %+v", name, f, uses)
 					}
-					if got.result != "ok" && !strings.Contains(got.msg, onlyMarker) && !strings.Contains(got.msg, unavailableMarker) {
+					if got.result != "ok" && !strings.Contains(got.msg, policy.OnlyMarker) && !strings.Contains(got.msg, policy.UnavailableMarker) {
 						t.Errorf("%s: %s for another reason than fips140=only: %s", name, got.result, got.msg)
 						continue
 					}
@@ -181,6 +171,17 @@ func TestDifferential(t *testing.T) {
 						outcome = "rejected"
 					}
 					d, listed := differences[name]
+					// fipsy run doesn't report the rejections listed here, and
+					// only those, when fipsy reports nothing else for the use.
+					if outcome == "rejected" && len(rules) == 0 {
+						expected := policy.ExpectedRejection(module, got.msg)
+						switch {
+						case listed && !slices.Contains(expected, d.rule):
+							t.Errorf("%s: policy.ExpectedRejection(%s, %q) = %q, want %s", name, module, got.msg, expected, d.rule)
+						case !listed && expected != nil:
+							t.Errorf("%s: policy.ExpectedRejection(%s, %q) = %q, but it isn't a difference", name, module, got.msg, expected)
+						}
+					}
 					switch {
 					case listed && (!slices.Equal(rules, d.rules) || outcome != d.result):
 						t.Errorf("%s: listed as a difference (%s) with %q and %s, got %q and %s (%s)", name, d.rule, d.rules, d.result, rules, outcome, got.msg)

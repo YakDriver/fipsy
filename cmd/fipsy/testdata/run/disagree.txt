@@ -1,0 +1,59 @@
+FIPSY
+Inputs: ./..., config none, date 2026-12-14
+Target: go1.27.5 linux/amd64, CGO_ENABLED=0, GOFIPS140=v1.26.0-cd900eea, GOAMD64=v1
+Policy: fail on no class of use, entry points auto (exported)
+  Module v1.26.0: CMVP 5581 (Active, sunset 2031-11-12), CAVP A8028
+Scope: 3 packages in example.com/run
+  In: Source of 3 packages. The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it.
+  In: Source of 0 dependency packages. The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: the exported functions, variables, and types of 3 packages that other modules can import, and the initialization of every package they link. A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts.
+  In: Replacements of crypto/rand.Reader. crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, -toolexec, or -linkshared, which build more than the files on disk show, or with -buildmode=plugin or shared, whose host programs fipsy doesn't see, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it.
+  In: Registrations of crypto.Hash implementations. (crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with the build flags that keep a program from counting as keeping crypto/rand.Reader, none counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash, and its package imports, directly or not, the standard library package that registers the hash, such as crypto/sha256, so that package initializes first. Until then (crypto.Hash).New panics.
+  Out: Whether a use runs. Reachable means a path exists in the source, not that the program takes it. The path can depend on input or configuration. A fips140.Enabled() guard is folded only as FIPS 140-3 mode guards says.
+  Out: Build settings. No main package matches the patterns. A library's importer builds the program, so its build settings, such as DefaultGODEBUG, are the importer's to check.
+  Out: Test files. Tests don't ship, so their uses aren't reported by default. --include-tests adds them.
+  Out: //go:debug directives in test files. They affect only test binaries.
+  Out: FIPS 140-3 mode guards. A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard.
+  Out: Other ways to replace crypto/rand.Reader or a registered hash. C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan.
+  Out: Runtime GODEBUG. A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info.
+  Out: Operating system versions and hardware. fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.
+Criteria for module v1.26.0, with sources in the JSON report:
+  0 build checks: 
+  101 source rules: des, dsa, md5, rc4, sha1, ecdh-x25519, hpke-chacha20poly1305, rand-prime, tls-chacha20poly1305, tls-chacha20, tls-poly1305, argon2, bcrypt, blake2b, blake2s, blowfish, bn256, cast5, chacha20, chacha20poly1305, curve25519, x-poly1305-internal, md4, nacl, x-openpgp, pkcs12, poly1305, ripemd160, salsa20, scrypt, tea, twofish, xtea, xts, x-hkdf, x-pbkdf2, x-sha3, x-ed25519, protonmail-go-crypto, circl, hash-unknown, register-hash, hash-registered, gcm-nonce, gcm-unknown, cfb, ofb, mode-non-aes, block-unknown, ecb, hpke-id-unknown, hmac-key, hmac-hash, hmac-unknown, hkdf-secret, hkdf-hash, hkdf-unknown, pbkdf2-salt, pbkdf2-hash, pbkdf2-key, pbkdf2-iterations, pbkdf2-unknown, rsa-key-size, rsa-multi-prime, rsa-hash, rsa-pss-salt, rsa-pkcs1v15-encryption, rsa-unknown, ecdsa-hash, ecdsa-unknown, ed25519ctx, ed25519-unknown, rand-custom, rand-unknown, hash-implementation, cipher-implementation, sha256-5581, sha512-5581, sha3-5581, hash-new-5581, hmac-5581, shake-5581, x-shake-5581, hkdf-5581, pbkdf2-5581, x-hkdf-5581, x-pbkdf2-5581, aes-5581, rsa-keygen-5581, ecdsa-keygen-5581, ed25519-keygen-5581, x-ed25519-keygen-5581, mldsa-keygen-5581, rsa-sig-5581, ecdsa-sig-5581, ed25519-sig-5581, x-ed25519-sig-5581, mldsa-sig-5581, ecdh-5581, mlkem-5581, unassessed
+  2 run checks: observed-approved, observed-unexplained
+No main package, so no build settings: a library's importer chooses them.
+Uses by class: 0 not-allowed, 4 outside-module, 0 unknown, 1 unassessed, 1 approved
+Uses (evidence: referenced, and reachable for a dependency's use that an entry point reaches):
+  app/app.go:11:17: OUTSIDE-MODULE sha1: crypto/sha1.New: SHA-1: not an approved algorithm of the module
+    Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
+  app/app.go:17:14: OUTSIDE-MODULE sha1: crypto/sha1.New: SHA-1: not an approved algorithm of the module
+    Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
+  app/app.go:28:12: OUTSIDE-MODULE sha1: crypto/sha1.Sum: SHA-1: not an approved algorithm of the module
+    Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
+  panics/panics.go:11:21: OUTSIDE-MODULE sha1: crypto/sha1.New: SHA-1: not an approved algorithm of the module
+    Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
+Approved uses by function, with positions in the JSON report:
+  crypto/sha256.Sum256: 1 use
+Unassessed uses by function, with positions in the JSON report:
+  crypto/hmac.New: 1 use
+Run (evidence: observed): read from testdata/run/disagree.json, GODEBUG=fips140=only assumed, not verified
+  Stream sha256:78cfda77f5aae1f4016c3b33a8427687a263f05213a66d7dfaaf0db756802617, coverage testdata/run/disagree.cover sha256:7ae243b62ef10bba56dd8af7c675973459732cecd924e49ecafeeeb047f3fcb1
+  Packages: 1 panic
+    example.com/run/app: panic, so its later tests and its coverage are missing
+  Uses by class and result in the run:
+    outside-module: 0 failed, 2 reached, 0 not reached, 2 unknown
+    unassessed: 0 failed, 0 reached, 0 not reached, 1 unknown
+    approved: 1 failed, 0 reached, 0 not reached, 0 unknown
+  error in example.com/run/app at app/app_test.go:16, TestSwallowed: crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode, use NewGCMWithRandomNonce
+    Candidates: none.
+    Expected: fips140=only rejects this even where the Security Policy allows it (gcm-nonce, hpke-gcm-nonce).
+  FAIL observed-unexplained: error in example.com/run/app at app/app_test.go:11, TestErrors: crypto/dsa: use of DSA is not allowed in FIPS 140-only mode
+    Candidates: none.
+  FAIL observed-approved: panic in example.com/run/app at app/app.go:22, TestSum: crypto/sha256: use of SHA-256 is not allowed in FIPS 140-only mode
+    Use: app/app.go:22:14 sha256-5581 (approved)
+  1 test failed without a fips140=only message, which fipsy can't attribute.
+Note: GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.
+Note: Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOSUMDB=off, GOTOOLCHAIN=local), so modules and the toolchain must already be local.
+Note: fips140=only rejects some operations with an error, which has no stack, so fipsy can't tell which use failed: it lists candidates, and only a panic's call site gives a use observed evidence.
+Note: A run underapproximates: it shows only what its tests execute, a panic ends its test binary, and code can swallow an error.
+Note: The run was read from a saved go test -json stream, which doesn't record its environment, so fipsy assumes it ran under GODEBUG=fips140=only. A run without it has no fips140=only failures.
+Note: A test binary that panicked or didn't build wrote no coverage. A use in a block that no binary counted is unknown, not not-reached, when it's in that binary's package, or in any package when the tests ran with -coverpkg.

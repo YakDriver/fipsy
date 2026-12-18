@@ -11,18 +11,20 @@ import (
 	"github.com/YakDriver/fipsy/internal/policy"
 )
 
-// explainReport is the output of fipsy explain: one rule, build check, or
-// waiver problem, whichever has the ID.
+// explainReport is the output of fipsy explain: one rule, build check,
+// waiver problem, or run check, whichever has the ID.
 type explainReport struct {
 	Schema int    `json:"schema"`
 	ID     string `json:"id"`
 	// Evidence is the kinds of evidence the rule applies to: declared for a
-	// build check, referenced for a rule of source or a waiver problem, and
-	// linked for a rule of a binary's linked functions.
+	// build check, referenced for a rule of source or a waiver problem,
+	// linked for a rule of a binary's linked functions, and observed for a
+	// run check.
 	Evidence []string           `json:"evidence"`
 	Rule     *policy.Rule       `json:"rule,omitempty"`
 	Build    *policy.BuildRule  `json:"build,omitempty"`
 	Waiver   *policy.WaiverRule `json:"waiver,omitempty"`
+	Run      *policy.BuildRule  `json:"run,omitempty"`
 	policy.Explanation
 	// Waive shows how to waive a use the rule reports, for a rule of source
 	// that isn't an approved service.
@@ -81,6 +83,10 @@ func explain(id string) (explainReport, error) {
 		r.Waiver, r.Evidence = &policy.WaiverRules[i], []string{policy.EvidenceReferenced}
 		return r, nil
 	}
+	if i := slices.IndexFunc(policy.RunRules, func(b policy.BuildRule) bool { return b.ID == id }); i >= 0 {
+		r.Run, r.Evidence = &policy.RunRules[i], []string{policy.EvidenceObserved}
+		return r, nil
+	}
 	rule, _ := policy.RuleByID(id)
 	r.Rule = &rule
 	// c-crypto is for C symbols in a binary, so it's only linked.
@@ -133,6 +139,9 @@ func ruleIDs() []string {
 	}
 	for _, w := range policy.WaiverRules {
 		ids = append(ids, w.ID)
+	}
+	for _, b := range policy.RunRules {
+		ids = append(ids, b.ID)
 	}
 	return ids
 }
@@ -195,6 +204,9 @@ func (r explainReport) text(w io.Writer) error {
 	case r.Waiver != nil:
 		fmt.Fprintf(&b, "%s (waiver problem, fails a scan): %s\n", r.ID, r.Waiver.Description)
 		source = r.Waiver.Source
+	case r.Run != nil:
+		fmt.Fprintf(&b, "%s (run check, %s): %s\n", r.ID, r.Run.Level, r.Run.Check)
+		source = r.Run.Source
 	default:
 		fmt.Fprintf(&b, "%s (%s, %s): %s\n", r.ID, r.Rule.Class, strings.Join(r.Rule.Modules, " "), r.Rule.Reason)
 		url, section := r.Rule.SourceURL()

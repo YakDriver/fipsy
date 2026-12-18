@@ -44,6 +44,7 @@ var evidenceLimits = map[string]string{
 	policy.EvidenceReferenced: "A reference to a cryptography function in the source of a scanned package or a dependency. By itself, it doesn't show whether the program reaches or calls it.",
 	policy.EvidenceReachable:  "A path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. It overapproximates: the program may never take the path, for example because of its input or its configuration. A `crypto/fips140.Enabled()` guard is folded only as Scope says.",
 	policy.EvidenceLinked:     "Functions linked into the binary. Being linked doesn't mean a function runs, and a binary doesn't show how a function is called.",
+	policy.EvidenceObserved:   "A panic under GODEBUG=fips140=only whose call site is the use. It underapproximates: a run shows only what its tests execute, an error has no stack, so it gives a use no evidence, and code can swallow an error. Go describes fips140=only as a best-effort testing mode that may have false positives or false negatives.",
 }
 
 var mdEscaper = strings.NewReplacer(
@@ -330,7 +331,11 @@ func mdPath(steps []policy.Step) string {
 func (r scanReport) markdown(w io.Writer) error {
 	var b strings.Builder
 	in := r.Inputs
-	b.WriteString("# fipsy scan report\n\n")
+	if r.Run != nil {
+		b.WriteString("# fipsy run report\n\n")
+	} else {
+		b.WriteString("# fipsy scan report\n\n")
+	}
 	b.WriteString(disclaimer)
 
 	// Summary.
@@ -363,9 +368,22 @@ func (r scanReport) markdown(w io.Writer) error {
 		if len(r.Waivers) > 0 {
 			fmt.Fprintf(&b, "- %s %s a problem.\n", count(len(r.Waivers), "waiver"), plural(len(r.Waivers), "has", "have"))
 		}
+		if r.runFails() {
+			n := 0
+			for _, f := range r.Run.Failures {
+				if len(f.Findings) > 0 {
+					n++
+				}
+			}
+			fmt.Fprintf(&b, "- %s under fips140=only %s a run check.\n", count(n, "failure"), plural(n, "fails", "fail"))
+		}
 		b.WriteString("\n")
 	} else {
-		fmt.Fprintf(&b, "**Result: pass.** No build check fails, no unwaived use has a class the policy fails on (%s), and every waiver is valid and matches a use.\n\n", md(failOn))
+		fmt.Fprintf(&b, "**Result: pass.** No build check fails, no unwaived use has a class the policy fails on (%s), and every waiver is valid and matches a use.", md(failOn))
+		if r.Run != nil {
+			b.WriteString(" No failure under fips140=only fails a run check.")
+		}
+		b.WriteString("\n\n")
 	}
 	var rows [][]string
 	for _, c := range r.Summary {
@@ -511,6 +529,10 @@ func (r scanReport) markdown(w io.Writer) error {
 		mdTable(&b, []string{"Module", "Class", "Function", "Guard", "Uses"}, rows)
 	}
 
+	if r.Run != nil {
+		r.runMarkdown(&b)
+	}
+
 	b.WriteString("### Waiver problems\n\n")
 	if len(r.Waivers) == 0 {
 		b.WriteString("None.\n\n")
@@ -566,7 +588,11 @@ func (r scanReport) markdown(w io.Writer) error {
 		mdTable(&b, []string{"Waiver", "Category", "Reason", "Owner", "Expires", "Use at", "Use", "Class"}, rows)
 	}
 
-	mdLimitations(&b, []string{"declared", policy.EvidenceReferenced, policy.EvidenceReachable}, r.Module, r.Notes, true)
+	kinds := []string{"declared", policy.EvidenceReferenced, policy.EvidenceReachable}
+	if r.Run != nil {
+		kinds = append(kinds, policy.EvidenceObserved)
+	}
+	mdLimitations(&b, kinds, r.Module, r.Notes, true)
 
 	// Reproduce.
 	b.WriteString("## Reproduce\n\n")
@@ -583,7 +609,11 @@ func (r scanReport) markdown(w io.Writer) error {
 		tests = "included"
 	}
 	fmt.Fprintf(&b, "- **Policy:** fail on %s; test files %s; required module %s; entry points %s (%s)\n", md(failOn), tests, mdCode(cmp.Or(in.Module, "none")), mdCode(in.EntryPoints), md(strings.Join(r.Scope.EntryPoints, ", ")))
-	b.WriteString("\nRun it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
+	if r.Run == nil {
+		b.WriteString("\nRun it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
+	} else {
+		b.WriteString("\nRun it in the directory fipsy ran in, with the same source, config, and module cache. Patterns and GOFLAGS paths are relative to the `-C` directory if it had one, and so is where the tests run, while the stream and profile paths are relative to where fipsy ran. The scan runs offline, so the same inputs and the same stream and profile give the same report. Tests needn't give the same stream twice, so to repeat a report, save the stream with `--save` and read it with `--from`.\n\n")
+	}
 	command, err := r.command()
 	if err != nil {
 		return err
@@ -594,7 +624,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	return err
 }
 
-// command returns the shell command that repeats the scan. Every setting
+// command returns the shell command that repeats the scan, or the run. Every setting
 // that chose the source is explicit, even when it's off or empty, so
 // neither the shell's environment nor fipsy.hcl can change it: the go
 // environment that has no flag, then the target and policy flags.
@@ -622,10 +652,30 @@ func (r scanReport) command() (string, error) {
 		"--entry-points", shellQuote(in.EntryPoints),
 		"--fail-on", shellQuote(strings.Join(in.FailOn, ",")),
 		"--date", shellQuote(in.Date),
-		"--",
 	)
+	if r.Run == nil {
+		args = append(args, "--")
+		for _, p := range in.Patterns {
+			args = append(args, shellQuote(p))
+		}
+		return strings.Join(args, " "), nil
+	}
+	// fipsy run's command follows the first "--", so patterns can't.
+	args[slices.Index(args, "scan")] = "run"
+	if res := r.Run; res.Coverprofile != "" {
+		args = append(args, "--coverprofile", shellQuote(res.Coverprofile))
+	}
+	if res := r.Run; res.Mode == "from" {
+		args = append(args, "--from", shellQuote(res.From))
+	}
 	for _, p := range in.Patterns {
 		args = append(args, shellQuote(p))
+	}
+	if res := r.Run; res.Mode == "command" {
+		args = append(args, "--")
+		for _, c := range res.Command {
+			args = append(args, shellQuote(c))
+		}
 	}
 	return strings.Join(args, " "), nil
 }

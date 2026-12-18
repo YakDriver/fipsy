@@ -749,6 +749,15 @@ var explanations = func() map[string]Explanation {
 			Fix:    "Build with GOFIPS140 set to the module the policy requires, or change policy.module.",
 		},
 
+		RuleObservedApproved: {
+			Covers: "Each panic in a fipsy run whose first frame outside the standard library is an approved use's line and function. A failure that the Security Policy allows, such as GCM decryption with the caller's nonces, is expected and isn't reported.",
+			Fix:    "fipsy approved a use that fips140=only rejects. Check the use's arguments, and report it at https://github.com/YakDriver/fipsy/issues with the use and the panic.",
+		},
+		RuleObservedUnexplained: {
+			Covers: "Each failure in a fipsy run, a panic whose call site no use is or an error, which has no stack, whose candidate uses are all approved or missing: uses of the failing package, or with an argument that names its algorithm, in the failing code's package or its dependencies. A panic in test code, an error that a test file's uses can explain, and a failure that the Security Policy allows aren't reported.",
+			Fix:    "Find the call in the failure's test, and check whether fipsy scans its package and the build it's in. If it does, report the failure at https://github.com/YakDriver/fipsy/issues.",
+		},
+
 		RuleWaiverInvalid: {
 			Covers: "Each //fipsy:waive comment in the scanned source.",
 			Fix:    "Write the comment as //fipsy:waive <category> <reason>, with a category of " + list(WaiverCategories, "or") + ".",
