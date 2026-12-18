@@ -323,7 +323,7 @@ Each result names the kinds of evidence behind it. Each kind shows something dif
 Notes:
 
 - GOFIPS140 can't be declared in source. The target's GOFIPS140 comes from --gofips140 or the go environment.
-- Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOTOOLCHAIN=local), so modules and the toolchain must already be local.
+- Scans run the go command offline (GOPROXY=off, GONOPROXY=none, GOSUMDB=off, GOTOOLCHAIN=local), so modules and the toolchain must already be local.
 
 ## Reproduce
 

@@ -183,6 +183,7 @@ func TestLoad_errors(t *testing.T) {
 		{name: "unknown entry points", files: map[string]string{config.FileName: "policy {\n  entry_points = \"init\"\n}\n"}, want: "fipsy.hcl:2,18-24: Invalid entry_points"},
 		{name: "unknown module", files: map[string]string{config.FileName: "policy {\n  module = \"v9.9.9\"\n}\n"}, want: "fipsy.hcl:2,12-20: Invalid module"},
 		{name: "bad tag", files: map[string]string{config.FileName: "target {\n  tags = [\"a,b\"]\n}\n"}, want: "fipsy.hcl:2,10-17: Invalid tags"},
+		{name: "tag with a quote", files: map[string]string{config.FileName: "target {\n  tags = [\"a'b\"]\n}\n"}, want: "fipsy.hcl:2,10-17: Invalid tags"},
 		{name: "empty package", files: map[string]string{config.FileName: "target {\n  packages = [\"\"]\n}\n"}, want: "fipsy.hcl:2,14-18: Invalid packages"},
 		{name: "unknown category", files: map[string]string{config.FileName: strings.Replace(waiver, "legacy", "fine", 1)}, want: "fipsy.hcl:3,14-20: Invalid category"},
 		{name: "missing reason", files: map[string]string{config.FileName: strings.Replace(waiver, "  reason   = \"r\"\n", "", 1)}, want: "fipsy.hcl:1,"},
