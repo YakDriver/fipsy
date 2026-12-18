@@ -80,7 +80,7 @@ The `policy` block decides what fails. There can be at most one. Every attribute
 
 `policy.module` states a requirement. It doesn't choose the module.
 
-- **fipsy scan.** The module comes from GOFIPS140 only. `policy.module` adds the [`module-required`](reference/rules.md#module-required) build check to each main package, which fails when GOFIPS140 selects another module or none. With GOFIPS140 unset, the rules are still those for an unknown module, so nothing is approved. A scan with no main package runs no build checks, so `module-required` is never checked there, though the report lists it in its criteria.
+- **fipsy scan.** The module comes from GOFIPS140 only. `policy.module` adds the [`module-required`](reference/rules.md#module-required) build check to each main package, which fails when GOFIPS140 selects another module or none. With GOFIPS140 unset, the rules are still those for an unknown module, so nothing is approved. A scan with no main package runs no other build checks, so `module-required` is checked once for the target and reported under `target_findings`.
 - **fipsy-vet.** fipsy-vet doesn't read GOFIPS140 from the environment. `target.gofips140`, when set, names the module. Otherwise `policy.module` does. When both are set, they must select the same module, or fipsy-vet exits 1. `latest` and `off` select no module, so they conflict with any `policy.module`.
 
 ## waiver_files
@@ -177,6 +177,6 @@ Validation errors:
 Some values are checked only when a command uses them:
 
 - `target.gofips140` malformed, or naming a snapshot the toolchain doesn't have: `fipsy scan` exits 2, and `fipsy-vet` exits 1.
-- `target.gofips140` selecting a different module from `policy.module`: `fipsy-vet` exits 1. In `fipsy scan`, it's a `module-required` fail for each main package, and the scan exits 1.
+- `target.gofips140` selecting a different module from `policy.module`: `fipsy-vet` exits 1. In `fipsy scan`, it's a `module-required` fail for each main package, or for the target when no main package is scanned, and the scan exits 1.
 - `target.goos` or `target.goarch` that the toolchain doesn't support, or a `target.packages` pattern that matches no directory: the go command fails, and `fipsy scan` exits 2.
 - `entry_points` choice with no package to start from, such as `main` with no main package: `fipsy scan` exits 2. See [Entry points](reachability.md#entry-points).

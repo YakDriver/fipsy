@@ -44,6 +44,10 @@ type scanReport struct {
 	Scope    scanScope      `json:"scope"`
 	Criteria criteria       `json:"criteria"`
 	Packages []scanPackage  `json:"packages"`
+	// TargetFindings are the build checks of the target as a whole, which
+	// run when no main package is scanned: module-required. With a main
+	// package, each one's Findings has them instead.
+	TargetFindings []policy.Finding `json:"target_findings"`
 	// Summary counts the entries in Uses of each class, in policy.Classes
 	// order. A reference that two rules flag, such as a PBKDF2 key with too
 	// few iterations and too short a length, is two entries.
@@ -416,14 +420,25 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 	r := scanReport{
 		Schema: reportSchema, Fipsy: thisFipsy(), Inputs: inputs, Target: target, Module: base.Module,
-		Criteria: criteria{Build: policy.BuildRules(base.Module), Uses: policy.SourceRules(moduleVersion(base.Module))},
-		Notes:    slices.Clone(scanNotes),
+		Criteria:       criteria{Build: []policy.BuildRule{}, Uses: policy.SourceRules(moduleVersion(base.Module))},
+		TargetFindings: []policy.Finding{},
+		Notes:          slices.Clone(scanNotes),
+	}
+	// Without a main package, there are no program build settings to
+	// check, but GOFIPS140 still selects the target's module.
+	if len(pkgs) > 0 {
+		r.Criteria.Build = policy.BuildRules(base.Module)
 	}
 	if conf.Policy.Module != "" {
 		r.Criteria.Build = append(r.Criteria.Build, policy.BuildRule{
-			ID: "module-required", Level: policy.LevelFail,
+			ID: policy.RuleModuleRequired, Level: policy.LevelFail,
 			Check: "GOFIPS140 selects module " + conf.Policy.Module + ", which the policy requires.", Source: inputs.Config,
 		})
+	}
+	if len(pkgs) == 0 {
+		b := policy.Build{Settings: target, Module: base.Module, Findings: []policy.Finding{}}
+		b.RequireModule(conf.Policy.Module, inputs.Config)
+		r.TargetFindings = b.Findings
 	}
 	for _, p := range pkgs {
 		s := target
@@ -611,7 +626,13 @@ func guardSite(u policy.Use) string {
 // failed reports whether the scan fails: a build check fails, an unwaived
 // use has a class in fail_on, or a waiver has a problem.
 func (r scanReport) failed() bool {
-	return len(r.failingPackages()) > 0 || len(r.failingUses()) > 0 || len(r.Waivers) > 0
+	return len(r.failingPackages()) > 0 || r.targetFails() || len(r.failingUses()) > 0 || len(r.Waivers) > 0
+}
+
+// targetFails reports whether a build check of the target as a whole
+// fails.
+func (r scanReport) targetFails() bool {
+	return slices.ContainsFunc(r.TargetFindings, func(f policy.Finding) bool { return f.Level == policy.LevelFail })
 }
 
 func (r scanReport) text(w io.Writer) error {
@@ -654,6 +675,10 @@ func (r scanReport) text(w io.Writer) error {
 	r.Criteria.text(&b, moduleVersion(r.Module))
 	if len(r.Packages) == 0 {
 		b.WriteString("No main package, so no build settings: a library's importer chooses them.\n")
+		for _, f := range r.TargetFindings {
+			fmt.Fprintf(&b, "  %s %s (%s): %s\n    Source: %s\n",
+				strings.ToUpper(f.Level), f.Rule, strings.Join(f.Evidence, ", "), f.Message, f.Source)
+		}
 	}
 	for _, p := range r.Packages {
 		fmt.Fprintf(&b, "%s: DefaultGODEBUG=%s\n", p.Package, orUnset(p.DefaultGODEBUG))

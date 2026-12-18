@@ -179,7 +179,7 @@ Every `fipsy` command exits 0 for `-h`. An error message goes to standard error,
 | Code | When |
 |---|---|
 | 0 | None of the conditions for 1. |
-| 1 | Any of these: a main package fails a [build check](reference/rules.md#build-checks) at level `fail`, including [`module-required`](reference/rules.md#module-required), whatever `fail_on` says; an unwaived use has a class in `fail_on` and isn't a dependency's use that's [unreachable or guarded](evidence.md#reach-states); or there's any [waiver problem](reference/rules.md#waiver-problems), whatever `fail_on` says. |
+| 1 | Any of these: a main package fails a [build check](reference/rules.md#build-checks) at level `fail`, including [`module-required`](reference/rules.md#module-required), or the target fails `module-required` in a scan with no main package, whatever `fail_on` says; an unwaived use has a class in `fail_on` and isn't a dependency's use that's [unreachable or guarded](evidence.md#reach-states); or there's any [waiver problem](reference/rules.md#waiver-problems), whatever `fail_on` says. |
 | 2 | An error, reported on standard error. |
 
 - A build check at level `warn` never fails the scan.

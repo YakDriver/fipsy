@@ -384,6 +384,9 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 	for i := range built {
 		results[built[i]].Message.Text += "."
 	}
+	for _, f := range r.TargetFindings {
+		result(f.Rule, sarifLevel(f.Level), f.Message, t.fallbackLocation(""))
+	}
 
 	for _, u := range r.failingUses() {
 		useResult(result(u.Rule, "error", "", nil), t, u)
