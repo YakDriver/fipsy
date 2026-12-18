@@ -691,6 +691,30 @@ func TestVet_relativeConfig(t *testing.T) {
 	}
 }
 
+// TestVet_cfgPackage checks that a standalone run whose last package
+// pattern ends in .cfg isn't taken for go vet's: go vet passes one .cfg
+// file and nothing else.
+func TestVet_cfgPackage(t *testing.T) {
+	t.Parallel()
+
+	dir := writeModule(t, map[string]string{
+		"go.mod":     "module demo\n\ngo 1.27.5\n",
+		"other.hcl":  "policy {\n  fail_on = []\n}\n",
+		"a/a.go":     "package a\n",
+		"x.cfg/x.go": "package x\n\nimport \"crypto/md5\"\n\nfunc F() { md5.Sum(nil) }\n",
+	})
+	bin, err := vetBinary()
+	if err != nil {
+		t.Fatalf("building fipsy-vet: %v", err)
+	}
+	cmd := exec.Command(bin, "--fipsy.config=other.hcl", "./a", "./x.cfg")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "GOFLAGS=", "GOPROXY=off", "GOTOOLCHAIN=local", "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("fipsy-vet ./a ./x.cfg: %v, want success with fail_on = [] from other.hcl\n%s", err, out)
+	}
+}
+
 // TestVet_lineDirective checks that a //line directive in an ordinary file
 // can't point fipsy-vet at another module's fipsy.hcl.
 func TestVet_lineDirective(t *testing.T) {
