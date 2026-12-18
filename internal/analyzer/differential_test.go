@@ -121,8 +121,19 @@ func TestDifferential(t *testing.T) {
 
 	src := filepath.Join(analysistest.TestData(), "src", "differential", "main.go")
 	cases := caseFuncs(t, src)
+	// A name that's no longer a case would be skipped without notice.
+	for name := range approvedUses {
+		if _, ok := cases[name]; !ok {
+			t.Errorf("approvedUses: no case %s", name)
+		}
+	}
 	seen := map[string]bool{}
 	for _, module := range modules {
+		for name := range requiredUses[module] {
+			if _, ok := cases[name]; !ok {
+				t.Errorf("requiredUses[%s]: no case %s", module, name)
+			}
+		}
 		bin := filepath.Join(t.TempDir(), "differential-"+module)
 		build := exec.Command("go", "build", "-o", bin, src)
 		build.Env = append(os.Environ(), "GOFIPS140="+module, "GOTOOLCHAIN=local", "GOPROXY=off", "GOFLAGS=")
@@ -131,6 +142,7 @@ func TestDifferential(t *testing.T) {
 		}
 		differences := differences(module)
 		for _, customRand := range []bool{false, true} {
+			// Not parallel: the subtests share seen.
 			t.Run(fmt.Sprintf("%s/cryptocustomrand=%t", module, customRand), func(t *testing.T) {
 				static := staticUses(t, cases, module, customRand)
 				runtime := runCases(t, bin, customRand)
@@ -179,6 +191,9 @@ func TestDifferential(t *testing.T) {
 			})
 		}
 		for name, d := range differences {
+			if _, ok := cases[name]; !ok {
+				t.Errorf("difference %s: no such case", name)
+			}
 			if r, ok := policy.RuleByID(d.rule); !ok || r.Only == "" {
 				t.Errorf("difference %s: rule %s has no Only field to explain it", name, d.rule)
 			}

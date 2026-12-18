@@ -77,8 +77,10 @@ type Use struct {
 	// Caller is what holds the reference, as fipsy scan's reachability
 	// names it: a function by its full name, such as "(*example.com/p.T).M",
 	// a function literal ("example.com/p.func@f.go:12:9"), a package's
-	// initialization ("example.com/p.init"), or a package-level variable
-	// whose initializer or a store holds the reference.
+	// initialization ("example.com/p.init"), a package-level variable
+	// whose initializer or a store holds the reference, or the code that a
+	// folded crypto/fips140.Enabled() guard skips, named for the guard's
+	// position ("example.com/p.fips140.Enabled@f.go:11:5").
 	Caller   string   `json:"caller,omitempty"`
 	File     string   `json:"file"`
 	Line     int      `json:"line"`
