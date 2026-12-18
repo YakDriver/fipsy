@@ -21,6 +21,13 @@ var fixtures = []struct {
 	{name: "x/crypto and third-party modules", pkg: "xcrypto", cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}},
 	{name: "x/crypto that forwards", pkg: "forwards", cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}},
 	{name: "x/crypto at an unknown version", pkg: "noforwards"},
+	// A forwarding function's body is the call it forwards, with its
+	// caller's arguments: the caller's call is the use. Every class fails,
+	// so any use in it would be a diagnostic.
+	{name: "x/crypto/hkdf that forwards", pkg: "golang.org/x/crypto/hkdf", cfg: analyzer.Config{Module: "v1.26.0", Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes}},
+	{name: "x/crypto/pbkdf2 that forwards", pkg: "golang.org/x/crypto/pbkdf2", cfg: analyzer.Config{Module: "v1.26.0", Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes}},
+	{name: "x/crypto/sha3 that forwards", pkg: "golang.org/x/crypto/sha3", cfg: analyzer.Config{Module: "v1.26.0", Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes}},
+	{name: "x/crypto/ed25519 that forwards", pkg: "golang.org/x/crypto/ed25519", cfg: analyzer.Config{Module: "v1.26.0", Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes, CustomRand: map[string]bool{"golang.org/x/crypto/ed25519": false}}},
 	{name: "crypto.Hash", pkg: "hashes", cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}},
 	{
 		name: "crypto.Hash with an old x/crypto/sha3 in the build", pkg: "sha3registered",

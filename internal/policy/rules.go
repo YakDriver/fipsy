@@ -922,6 +922,17 @@ func ImplementationRule(pkg string) (Rule, bool) {
 	return Rule{}, false
 }
 
+// Forwards reports whether function fn of package pkg, as in a Go symbol
+// name, is a golang.org/x/crypto function that forwards to the standard
+// library at the version in deps, which is as for RuleFor. Its body is the
+// call it forwards, with its caller's arguments, so the caller's call is the
+// use, and the body's references aren't uses of their own.
+func Forwards(pkg, fn string, deps map[string]string) bool {
+	return slices.ContainsFunc(rules, func(r Rule) bool {
+		return r.matches(pkg) && r.forwardsFn(fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom)
+	})
+}
+
 // RuleFor returns the rule for function fn of package pkg, both as in a Go
 // symbol name ("crypto/md5" and "Sum", or "(*digest).Write"). deps maps module
 // paths to versions, or to "=> path version" for a replacement. ok is false

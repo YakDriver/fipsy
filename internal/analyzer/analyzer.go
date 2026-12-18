@@ -151,9 +151,23 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	in := inspector.New(files)
 	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
 	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
+	// forwarding is the declaration of a golang.org/x/crypto function that
+	// forwards to the standard library at this version, while the walk is
+	// in it.
+	var forwarding *ast.FuncDecl
 	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
+		if forwarding != nil && c.Node().Pos() >= forwarding.End() {
+			forwarding = nil
+		}
+		if forwarding != nil {
+			continue
+		}
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl:
+			if fn, ok := pass.TypesInfo.Defs[n.Name].(*types.Func); ok && policy.Forwards(pass.Pkg.Path(), symbolName(fn), cfg.Deps) {
+				forwarding = n
+				continue
+			}
 			fn, r, ok := implementation(pass, n)
 			if std || !ok {
 				continue
