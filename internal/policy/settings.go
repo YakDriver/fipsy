@@ -131,18 +131,19 @@ type BuildRule struct {
 
 // buildRules are CheckBuild's checks, in the order it reports them.
 // section, when set, is a section of the module's Security Policy, which
-// is the source. A rule with a section applies only when the module is
-// known.
+// is the source. A rule with a section, or with needsModule, applies only
+// when the module is known.
 var buildRules = []struct {
 	BuildRule
-	section string
+	section     string
+	needsModule bool
 }{
 	{ID: "gofips140-unset", Level: LevelFail, Check: "GOFIPS140 selects a frozen module.", Source: sp5581 + " §11.1"},
 	{ID: "gofips140-latest", Level: LevelFail, Check: "GOFIPS140 isn't latest, the in-tree module, which isn't validated.", Source: goDoc},
 	{ID: "gofips140-unknown", Level: LevelFail, Check: "GOFIPS140 names a module version fipsy knows.", Source: goDoc},
 	{ID: "module-snapshot", Level: LevelFail, Check: "GOFIPS140 is the module's validated snapshot.", section: "§11.1"},
 	{ID: "module-status", Level: LevelFail, Check: "The module's CMVP certificate is Active."},
-	{ID: "module-not-newest", Level: LevelWarn, Check: "The module is the newest certified one for the platform.", Source: goDoc},
+	{ID: "module-not-newest", Level: LevelWarn, Check: "The module is the newest certified one for the platform.", Source: goDoc, needsModule: true},
 	{ID: "fips-mode-off", Level: LevelFail, Check: "DefaultGODEBUG turns FIPS 140-3 mode on.", Source: goDoc},
 	{ID: "fips-mode-only", Level: LevelWarn, Check: "DefaultGODEBUG doesn't set fips140=only, a testing mode.", Source: goDoc},
 	{ID: "custom-rand", Level: LevelWarn, Check: "DefaultGODEBUG doesn't set cryptocustomrand=1, which makes crypto APIs use a caller's random source.", Source: goDebugDoc},
@@ -157,10 +158,10 @@ func BuildRules(m *Module) []BuildRule {
 	var out []BuildRule
 	for _, r := range buildRules {
 		b := r.BuildRule
+		if m == nil && (b.Source == "" || r.needsModule) {
+			continue
+		}
 		if b.Source == "" {
-			if m == nil {
-				continue
-			}
 			b.Source = strings.TrimSpace(m.Source + " " + r.section)
 		}
 		out = append(out, b)

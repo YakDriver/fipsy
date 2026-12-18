@@ -42,13 +42,13 @@ fipsy reports evidence, never a certification, validation, or proof that a progr
 
 ## Application requirements
 
-fipsy doesn't check the requirements a Security Policy puts on the calling application. `fipsy scan` prints some of them as notes when a scanned package imports one of these packages directly:
+fipsy doesn't check the requirements a Security Policy puts on the calling application. `fipsy scan` prints some of them as notes when a scanned package imports one of these packages directly, for the modules whose Security Policy has them, or for an unknown module:
 
 | Imports | Requirement left to the application |
 |---|---|
-| `crypto/mlkem`, `crypto/hpke` | Security Policy 5581 §2.7: a parameter set strong enough for the use (SP 800-227 RM2), a static encapsulation key the other party owns (RM3), an ephemeral key pair used for one key establishment and destroyed (RS6), and channel integrity (RM5). |
+| `crypto/mlkem`, `crypto/hpke` | Security Policy 5581 (v1.26.0) §2.7: a parameter set strong enough for the use (SP 800-227 RM2), a static encapsulation key the other party owns (RM3), an ephemeral key pair used for one key establishment and destroyed (RS6), and channel integrity (RM5). |
 | `crypto/pbkdf2`, `golang.org/x/crypto/pbkdf2` | Security Policies 5581 and 5247 §2.7: keys from passwords used only in storage applications (IG D.N), and the password's length and character set. |
-| `crypto/mldsa` | Security Policy 5581 §2.7: an external μ from a module whose SHAKE256 is CAVP certified. |
+| `crypto/mldsa` | Security Policy 5581 (v1.26.0) §2.7: an external μ from a module whose SHAKE256 is CAVP certified. |
 
 A dependency's or the standard library's import brings up no note, and `fipsy-vet` and `fipsy binary` print none.
 

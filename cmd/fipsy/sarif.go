@@ -492,7 +492,7 @@ func useResult(res *sarifResult, t sarifTree, u policy.Use) {
 			step := st.Edge + " " + st.Name
 			// An unproven path starts at code fipsy can't follow calls,
 			// not at an entry point.
-			if u.Reach == policy.ReachUnproven && st.Edge == reach.EdgeRoot {
+			if st.Edge == reach.EdgeUnfollowed {
 				step = "code fipsy can't follow may call " + st.Name
 			}
 			if l, ok := t.location(st.File, st.Line, st.Column, identWidth(st.Name), step); ok {

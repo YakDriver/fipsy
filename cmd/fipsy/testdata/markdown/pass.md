@@ -67,7 +67,7 @@ Packages:
 
 ## Criteria
 
-fipsy applied 12 build checks, 79 rules, and 24 approved services for module `v1.26.0`. Each cites its primary source.
+fipsy applied 12 build checks, 77 rules, and 24 approved services for module `v1.26.0`. Each cites its primary source.
 
 ### Approved services
 
@@ -121,7 +121,7 @@ A use is approved only when its function is listed here for the target's module,
 </details>
 
 <details>
-<summary>79 rules</summary>
+<summary>77 rules</summary>
 
 | ID | Class | Reason | Source |
 |---|---|---|---|
@@ -165,7 +165,6 @@ A use is approved only when its function is listed here for the target's module,
 | `x-ed25519` | outside-module | Ed25519 implemented outside the module. From golang.org/x/crypto commit ea8f1a30c443 (June 2019), the package forwards to crypto/ed25519 on Go 1.13 and later. | [source](https://github.com/golang/crypto/commit/ea8f1a30c4438cc8b13f05538385ad8dc6049b43) |
 | `protonmail-go-crypto` | outside-module | Part of a third-party cryptography module: outside the module | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `circl` | outside-module | Part of a third-party cryptography module: outside the module | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
-| `mldsa-module-unknown` | unknown | ML-DSA is approved from module v1.26.0. With v1.0.0 or v1.0.1, crypto/mldsa is a stub: GenerateKey, NewPrivateKey, NewPublicKey, and Verify always return an error. fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/mldsa/mldsa_fips140v1.0.go) |
 | `hash-unknown` | unknown | The crypto.Hash isn't a known constant, so fipsy can't tell whether it's an approved hash. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |
 | `register-hash` | unknown | RegisterHash replaces the implementation that (crypto.Hash).New returns for the hash, in the whole program, so fipsy can't tell which implementation those calls use. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/crypto.go) |
 | `hash-registered` | unknown | (crypto.Hash).New returns the implementation registered last, and golang.org/x/crypto/sha3 before v0.44.0 may be in the build: its init registers its own SHA-3 for this hash. | [source](https://github.com/golang/crypto/blob/v0.43.0/sha3/hashes.go) |
@@ -176,7 +175,6 @@ A use is approved only when its function is listed here for the target's module,
 | `mode-non-aes` | outside-module | The block isn't AES, so crypto/cipher runs the mode outside the module. The module provides CBC, CTR, and GCM only over AES. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/cipher) |
 | `block-unknown` | unknown | fipsy can't tell whether the cipher.Block is AES from crypto/aes.NewCipher. Over another block, the mode runs outside the module, and Encrypt and Decrypt on an AES block are ECB. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `ecb` | not-allowed | Calling Encrypt or Decrypt on an AES block directly is ECB, which isn't allowed for encryption or decryption. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `hpke-gcm-module-unknown` | unknown | With module v1.0.0 or v1.0.1, HPKE can't encrypt with AES-GCM in approved mode. From v1.26.0, it can. fipsy doesn't know the target's module. fipsy scan takes it from GOFIPS140 when that selects a known version, such as v1.26.0 or certified, but not latest. fipsy-vet takes it from target.gofips140 or policy.module in fipsy.hcl. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/hpke/aead_fips140v1.0.go) |
 | `hpke-id-unknown` | unknown | The HPKE algorithm ID isn't known statically, so fipsy can't tell whether it selects X25519 or ChaCha20-Poly1305, which aren't approved, or, with module v1.0.0 or v1.0.1, AES-GCM, which can't encrypt in approved mode. | [source](https://github.com/golang/go/tree/go1.27.5/src/crypto/hpke) |
 | `hmac-key` | not-allowed | HMAC keys shorter than 112 bits (14 bytes) aren't allowed. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `hmac-hash` | not-allowed | HMAC with a hash other than SHA-2 or SHA-3 isn't allowed. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
@@ -232,7 +230,7 @@ No build findings.
 
 ### Findings
 
-Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: referenced, and for a dependency's use, reachable or unproven.
+Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: referenced, and reachable for a dependency's use that an entry point reaches.
 
 | Location | Class | Rule | Use | Finding | Reach | Waived |
 |---|---|---|---|---|---|---|

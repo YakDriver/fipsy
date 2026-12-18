@@ -52,6 +52,9 @@ const (
 	EdgeAssembly = "may call from assembly"
 	EdgeGuarded  = "runs only outside FIPS 140-3 mode"
 	EdgeRoot     = "entry point"
+	// EdgeUnfollowed starts an unproven path, at code that only code fipsy
+	// can't follow calls.
+	EdgeUnfollowed = "code fipsy can't follow"
 )
 
 type edge struct {
@@ -71,9 +74,10 @@ const (
 	assembly
 	guarded
 	root
+	unfollowed
 )
 
-var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly, guarded: EdgeGuarded, root: EdgeRoot}
+var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly, guarded: EdgeGuarded, root: EdgeRoot, unfollowed: EdgeUnfollowed}
 
 // Graph holds summaries of packages. The zero value is empty and ready.
 type Graph struct {
@@ -1199,10 +1203,10 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 		}
 	}
 	follow := func(k edgeKind) bool { return !fold || k != guarded }
-	start := func(ids []int, state uint8) {
+	start := func(ids []int, state uint8, via edgeKind) {
 		for _, id := range ids {
 			if r.state[id] == stateNone {
-				r.state[id], r.via[id] = state, root
+				r.state[id], r.via[id] = state, via
 				queue = append(queue, id)
 			}
 		}
@@ -1220,8 +1224,8 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 			ids = append(ids, id)
 		}
 	}
-	start(ids, stateReachable)
-	start(g.unproven, stateUnproven)
+	start(ids, stateReachable, root)
+	start(g.unproven, stateUnproven, unfollowed)
 	if !fold {
 		return r
 	}
@@ -1321,7 +1325,7 @@ func (r Result) Path(fn string) []policy.Step {
 			st.File, st.Line, st.Column = r.g.files[d.file-1], int(d.line), int(d.column)
 		}
 		steps = append(steps, st)
-		if r.via[id] == root {
+		if r.via[id] == root || r.via[id] == unfollowed {
 			break
 		}
 		id = r.parent[id]

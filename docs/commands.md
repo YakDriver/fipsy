@@ -92,7 +92,7 @@ fipsy rules [flags]
 | `--module version` | every version | List the build checks and source rules for one module version: `v1.26.0`, `v1.0.1`, or `v1.0.0`. Another value is a usage error that lists the known versions. |
 | `--format fmt` | `json` | Output format: `json` or `text`. |
 
-Without `--module`, the source rules leave out `c-crypto`, which only applies to a binary's C symbols. The linked rules are always listed. `module-required` isn't listed, because it exists only when fipsy.hcl sets `policy.module`.
+Without `--module`, the source rules leave out `c-crypto`, which only applies to a binary's C symbols. With it, they leave out the rules that apply only when the module isn't known, such as `mldsa-module-unknown`. The linked rules are always listed. `module-required` isn't listed, because it exists only when fipsy.hcl sets `policy.module`.
 
 ## fipsy explain
 

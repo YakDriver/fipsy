@@ -136,13 +136,13 @@ Each module version has its own rules, with the certificate in the rule ID:
 
 The two sets differ where the Security Policies do. ML-DSA is approved only with v1.26.0, and with v1.0.0 or v1.0.1 it's [`mldsa-unavailable`](reference/rules.md#mldsa-unavailable). 5247 has no ML-KEM row among its approved services, so [`mlkem-5247`](reference/approved-services.md#mlkem-5247) cites Table 6 and §2.10. The [approved services reference](reference/approved-services.md) lists each service's functions, argument checks, and the conditions that keep it from being approved, for [v1.26.0](reference/approved-services.md#module-v1260-cmvp-5581) and for [v1.0.0 and v1.0.1](reference/approved-services.md#modules-v100-and-v101-cmvp-5247). `fipsy rules --module <version>` lists the rules for one version.
 
-The Security Policies also set requirements on the application that static analysis can't check. `fipsy scan` adds a note to its report when a scanned package imports one of these packages directly. fipsy doesn't check any of them:
+The Security Policies also set requirements on the application that static analysis can't check. `fipsy scan` adds a note to its report when a scanned package imports one of these packages directly, and the target's module is one the Security Policy covers or isn't known. fipsy doesn't check any of them:
 
 | Imported package | Requirement |
 |---|---|
-| `crypto/mlkem`, `crypto/hpke` | Security Policy 5581 §2.7: choose a parameter set strong enough for the use (SP 800-227 RM2), confirm that the other party owns a static ML-KEM encapsulation key obtained from it (RM3), use an ephemeral key pair for one key establishment only and destroy it after use (RS6), and protect the channel's integrity (RM5). |
+| `crypto/mlkem`, `crypto/hpke` | Security Policy 5581 (v1.26.0) §2.7: choose a parameter set strong enough for the use (SP 800-227 RM2), confirm that the other party owns a static ML-KEM encapsulation key obtained from it (RM3), use an ephemeral key pair for one key establishment only and destroy it after use (RS6), and protect the channel's integrity (RM5). Security Policy 5247 (v1.0.0 and v1.0.1) has no such requirements, so there's no note with those modules. |
 | `crypto/pbkdf2`, `golang.org/x/crypto/pbkdf2` | Security Policies 5581 and 5247 §2.7: use keys derived from passwords only in storage applications (IG D.N). The password's length and character set are left to the application. |
-| `crypto/mldsa` | Security Policy 5581 §2.7: an external μ (`crypto.MLDSAMu`) must come from a module whose SHAKE256 is CAVP certified, such as `crypto/sha3` in the Go Cryptographic Module. |
+| `crypto/mldsa` | Security Policy 5581 (v1.26.0) §2.7: an external μ (`crypto.MLDSAMu`) must come from a module whose SHAKE256 is CAVP certified, such as `crypto/sha3` in the Go Cryptographic Module. |
 
 The notes don't come from imports in dependencies, and `fipsy-vet` and `fipsy binary` don't print them. Other unchecked requirements are in the approved services' descriptions:
 

@@ -185,7 +185,7 @@ func TestScan_text(t *testing.T) {
 		"  fips140=off at off/main.go:3",
 		"  FAIL fips-mode-off (declared): ",
 		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
-		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 0 unassessed, 1 approved\nUses (evidence: referenced, and for a dependency's use, reachable or unproven):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
+		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 0 unassessed, 1 approved\nUses (evidence: referenced, and reachable for a dependency's use that an entry point reaches):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
 		"  lib/lib.go:18:9: UNKNOWN hash-unknown: (crypto.Hash).New with h: ",
 		"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 		"Note: GOFIPS140 can't be declared in source.",
@@ -852,7 +852,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 			want: []string{
 				"Uses by class: 0 not-allowed, 0 outside-module, 0 unknown, 2 unassessed (1 waived), 1 approved\n",
 				// A waived use is listed, so its waiver shows.
-				"Uses (evidence: referenced, and for a dependency's use, reachable or unproven):\n  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
+				"Uses (evidence: referenced, and reachable for a dependency's use that an entry point reaches):\n  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
 				"    WAIVED non-security at main.go:10: a cache key\n",
 				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha3.SumSHAKE128: 1 use\n",
 				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
@@ -862,7 +862,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 		{
 			name: "in fail_on", args: []string{"--fail-on", "unassessed"}, wantCode: 1,
 			want: []string{
-				"Uses (evidence: referenced, and for a dependency's use, reachable or unproven):\n  main.go:9:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: No rule flags this use",
+				"Uses (evidence: referenced, and reachable for a dependency's use that an entry point reaches):\n  main.go:9:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: No rule flags this use",
 				"  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
 				"    WAIVED non-security at main.go:10: a cache key\n",
 				// Approved never fails, so it's still counted.
@@ -1703,6 +1703,52 @@ func TestScan_configModule(t *testing.T) {
 	}
 }
 
+// TestScan_noNull checks that a JSON report has no null but module, which
+// is null when GOFIPS140 selects none fipsy knows: an empty list is [].
+func TestScan_noNull(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]map[string]string{
+		// No main package, and no dependencies.
+		"library": {"go.mod": "module lib\n\ngo 1.27.5\n", "lib.go": "package lib\n\nfunc F() {}\n"},
+		// No godebug lines.
+		"main": {"go.mod": "module app\n\ngo 1.27.5\n", "main.go": "package main\n\nimport \"crypto/sha256\"\n\nfunc main() { sha256.Sum256(nil) }\n"},
+	}
+	for name, files := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, files)
+			var stdout, stderr bytes.Buffer
+			if code := exitCode(run(slices.Concat([]string{"scan", "-C", dir, "--format", "json", "--gofips140", "latest"}, validatedTarget), &stdout, &stderr), &stderr); code == 2 {
+				t.Fatalf("exit code 2\n%s", stderr.String())
+			}
+			var v any
+			if err := json.Unmarshal(stdout.Bytes(), &v); err != nil {
+				t.Fatal(err)
+			}
+			var walk func(path string, v any)
+			walk = func(path string, v any) {
+				switch x := v.(type) {
+				case nil:
+					if path != ".module" {
+						t.Errorf("%s is null", path)
+					}
+				case map[string]any:
+					for k, e := range x {
+						walk(path+"."+k, e)
+					}
+				case []any:
+					for i, e := range x {
+						walk(fmt.Sprintf("%s[%d]", path, i), e)
+					}
+				}
+			}
+			walk("", v)
+		})
+	}
+}
+
 // TestScan_configModuleLibrary checks that without a main package, the
 // policy's module version is still checked against the target's, and is the
 // only build check.
@@ -2006,11 +2052,15 @@ func TestScan_postQuantum(t *testing.T) {
 	}{
 		// mldsa.MLDSA65 and the rest no rule covers are unassessed. With
 		// v1.26.0, ML-DSA key generation is approved.
-		{name: "ML-DSA, v1.0.0", main: mldsaMain, gofips140: "v1.0.0", wantCode: 1, wantRules: []string{"mldsa-unavailable", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
+		// Security Policy 5247 has no ML-DSA, and nothing for the
+		// application to do for ML-KEM.
+		{name: "ML-DSA, v1.0.0", main: mldsaMain, gofips140: "v1.0.0", wantCode: 1, wantRules: []string{"mldsa-unavailable", "unassessed"}},
 		{name: "ML-DSA, v1.26.0", main: mldsaMain, gofips140: "v1.26.0", wantRules: []string{"mldsa-keygen-5581", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
 		// GOFIPS140=latest names no module, so fipsy can't tell.
 		{name: "ML-DSA, latest", main: mldsaMain, gofips140: "latest", wantCode: 1, wantRules: []string{"mldsa-module-unknown", "unassessed"}, wantNotes: []string{"ML-DSA with an external μ"}},
-		{name: "ML-KEM", main: mlkemMain, gofips140: "v1.0.0", wantRules: []string{"mlkem-5247"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		{name: "ML-KEM, v1.0.0", main: mlkemMain, gofips140: "v1.0.0", wantRules: []string{"mlkem-5247"}},
+		{name: "ML-KEM, v1.26.0", main: mlkemMain, gofips140: "v1.26.0", wantRules: []string{"mlkem-5581"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
+		{name: "ML-KEM, latest", main: mlkemMain, gofips140: "latest", wantCode: 1, wantRules: []string{"unassessed"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
 		// GenerateKey is a method of the interface hpke.KEM, so it isn't a use.
 		{name: "HPKE", main: hpkeMain, gofips140: "v1.26.0", wantRules: []string{"unassessed"}, wantNotes: []string{"ML-KEM, directly or in HPKE"}},
 		{name: "neither", main: plainMain, gofips140: "v1.26.0"},
@@ -2167,7 +2217,7 @@ func TestScan_reportText(t *testing.T) {
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
 		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
-		", module-required\n  103 source rules: des, dsa, md5, ",
+		", module-required\n  101 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
