@@ -248,6 +248,15 @@ func TestVet(t *testing.T) {
 			failed:     true,
 		},
 		{
+			// In GOPATH mode, go.mod doesn't choose the build's packages.
+			name:       "SHA-3 from crypto.Hash in GOPATH mode",
+			standalone: true,
+			files:      map[string]string{"main.go": sha3HashGo},
+			args:       []string{"GO111MODULE=off"},
+			want:       []string{"main.go:9:22: (crypto.Hash).New with crypto.SHA3_256 (unknown)"},
+			failed:     true,
+		},
+		{
 			name:       "ML-DSA with target module v1.0.0",
 			standalone: true,
 			files: map[string]string{

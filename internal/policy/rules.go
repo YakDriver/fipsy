@@ -926,11 +926,37 @@ func ImplementationRule(pkg string) (Rule, bool) {
 // name, is a golang.org/x/crypto function that forwards to the standard
 // library at the version in deps, which is as for RuleFor. Its body is the
 // call it forwards, with its caller's arguments, so the caller's call is the
-// use, and the body's references aren't uses of their own.
+// use, and the body's references aren't uses of their own. Only the rule's
+// own package forwards, not the packages below it.
 func Forwards(pkg, fn string, deps map[string]string) bool {
 	return slices.ContainsFunc(rules, func(r Rule) bool {
-		return r.matches(pkg) && r.forwardsFn(fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom)
+		if len(r.forwards) == 0 || pkg != strings.TrimSuffix(r.Package, "/") || !r.forwardsFn(fn) {
+			return false
+		}
+		v, _ := provider(deps, xCrypto, pkg)
+		return !versionBefore(v, r.forwardsFrom)
 	})
+}
+
+// xCrypto is the module whose packages forward to the standard library at
+// some versions.
+const xCrypto = "golang.org/x/crypto"
+
+// provider returns the version in deps of module, which can provide package
+// pkg, and whether any module in deps can: one whose path is pkg's or a
+// prefix of it. When a module other than module can, the version is "",
+// which counts as one fipsy doesn't know.
+func provider(deps map[string]string, module, pkg string) (v string, listed bool) {
+	v = deps[module]
+	for m := range deps {
+		if pkg == m || strings.HasPrefix(pkg, m+"/") {
+			listed = true
+			if m != module {
+				v = ""
+			}
+		}
+	}
+	return v, listed
 }
 
 // RuleFor returns the rule for function fn of package pkg, both as in a Go
@@ -943,8 +969,10 @@ func RuleFor(pkg, fn string, deps map[string]string) (r Rule, ok bool) {
 		if !r.matches(pkg) || r.fn != nil && !r.fn(fn) {
 			continue
 		}
-		if r.forwardsFn(fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom) {
-			return Rule{}, false
+		if r.forwardsFn(fn) {
+			if v, _ := provider(deps, xCrypto, pkg); !versionBefore(v, r.forwardsFrom) {
+				return Rule{}, false
+			}
 		}
 		return r, true
 	}
@@ -1074,17 +1102,7 @@ var hashRegistrars = []struct {
 func HashRule(name string, deps map[string]string, allDeps bool, pkgs map[string]bool) (r Rule, ok bool) {
 	if _, ok := approvedHashes[name]; ok {
 		for _, h := range hashRegistrars {
-			// Any module whose path is a prefix of the package's can
-			// provide it. Another module's has no version fipsy knows.
-			v, listed := deps[h.module], false
-			for m := range deps {
-				if h.pkg == m || strings.HasPrefix(h.pkg, m+"/") {
-					listed = true
-					if m != h.module {
-						v = ""
-					}
-				}
-			}
+			v, listed := provider(deps, h.module, h.pkg)
 			inBuild := pkgs[h.pkg] || pkgs == nil && (listed || !allDeps)
 			if slices.Contains(h.hashes, name) && inBuild && versionBefore(v, h.until) {
 				return ruleByID("hash-registered"), true

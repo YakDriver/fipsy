@@ -209,8 +209,12 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		cfg.Module = m
 	}
 	if mod != "" {
-		if cfg.Deps, cfg.AllDeps, err = buildDeps(mod, work); err != nil {
-			return analyzer.Config{}, err
+		// In GOPATH mode, the go command ignores go.mod, so the build's
+		// versions aren't known.
+		if goEnv("GO111MODULE") != "off" {
+			if cfg.Deps, cfg.AllDeps, err = buildDeps(mod, work); err != nil {
+				return analyzer.Config{}, err
+			}
 		}
 		// The standard library's packages are in GOROOT's modules std and
 		// cmd, which go vet ./... reaches only when the patterns name them.
@@ -396,7 +400,7 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 // which knows how GOFLAGS is quoted. A relative -modfile is relative to
 // mod, where the go command runs.
 func moduleFile(mod string) (string, error) {
-	if !strings.Contains(goFlags(), "modfile") {
+	if !strings.Contains(goEnv("GOFLAGS"), "modfile") {
 		return "go.mod", nil
 	}
 	cmd := exec.Command("go", "list", "-m", "-f", "{{.GoMod}}")
@@ -416,11 +420,11 @@ func moduleFile(mod string) (string, error) {
 	return rel, nil
 }
 
-// goFlags returns GOFLAGS from the environment, or else from the go env
-// file, without parsing it. As for the go command, an empty value in the
-// environment doesn't override the file.
-func goFlags() string {
-	if v := os.Getenv("GOFLAGS"); v != "" {
+// goEnv returns the go environment variable key, such as GOFLAGS, from the
+// environment, or else from the go env file, without parsing it. As for the
+// go command, an empty value in the environment doesn't override the file.
+func goEnv(key string) string {
+	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	file := os.Getenv("GOENV")
@@ -439,7 +443,7 @@ func goFlags() string {
 		return ""
 	}
 	for line := range strings.Lines(string(data)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "GOFLAGS="); ok {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
 			return v
 		}
 	}

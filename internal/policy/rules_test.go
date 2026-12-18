@@ -263,6 +263,54 @@ func TestRuleFor(t *testing.T) {
 	}
 }
 
+// TestForwards checks which golang.org/x/crypto functions forward to the
+// standard library, and that RuleFor agrees for calls to them.
+func TestForwards(t *testing.T) {
+	t.Parallel()
+
+	current := map[string]string{"golang.org/x/crypto": "v0.59.0"}
+	old := map[string]string{"golang.org/x/crypto": "v0.50.0"}
+	// Another module could provide golang.org/x/crypto/sha3, at a version
+	// fipsy doesn't know.
+	nested := map[string]string{"golang.org/x/crypto": "v0.59.0", "golang.org/x/crypto/sha3": "v1.0.0"}
+	tests := []struct {
+		pkg, fn  string
+		deps     map[string]string
+		want     bool
+		wantRule string
+	}{
+		{pkg: "golang.org/x/crypto/hkdf", fn: "Extract", deps: current, want: true},
+		{pkg: "golang.org/x/crypto/hkdf", fn: "Extract.func1", deps: current, want: true},
+		{pkg: "golang.org/x/crypto/hkdf", fn: "Extract", deps: old, wantRule: "x-hkdf"},
+		{pkg: "golang.org/x/crypto/hkdf", fn: "Extract", wantRule: "x-hkdf"},
+		{pkg: "golang.org/x/crypto/hkdf", fn: "Expand", deps: current, wantRule: "x-hkdf"},
+		{pkg: "golang.org/x/crypto/sha3", fn: "New256", deps: current, want: true},
+		{pkg: "golang.org/x/crypto/sha3", fn: "(*shakeWrapper).Read", deps: current, want: true},
+		{pkg: "golang.org/x/crypto/sha3", fn: "NewLegacyKeccak256", deps: current, wantRule: "x-sha3"},
+		{pkg: "golang.org/x/crypto/sha3", fn: "New256", deps: nested, wantRule: "x-sha3"},
+		{pkg: "golang.org/x/crypto/ed25519", fn: "GenerateKey", deps: current, want: true},
+		// The rule covers the packages below x/crypto/ed25519, but only the
+		// package itself forwards.
+		{pkg: "golang.org/x/crypto/ed25519/example", fn: "F", deps: current},
+		{pkg: "crypto/hkdf", fn: "Extract", deps: current},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pkg+"."+tt.fn, func(t *testing.T) {
+			t.Parallel()
+
+			if got := policy.Forwards(tt.pkg, tt.fn, tt.deps); got != tt.want {
+				t.Errorf("Forwards(%q, %q, %v) = %t, want %t", tt.pkg, tt.fn, tt.deps, got, tt.want)
+			}
+			if tt.wantRule == "" {
+				return
+			}
+			if r, ok := policy.RuleFor(tt.pkg, tt.fn, tt.deps); !ok || r.ID != tt.wantRule {
+				t.Errorf("RuleFor(%q, %q, %v) = %q, %t; want %q", tt.pkg, tt.fn, tt.deps, r.ID, ok, tt.wantRule)
+			}
+		})
+	}
+}
+
 // TestApprovedHashRegistrar checks that the standard library package named
 // for each approved hash registers it, in the source this fipsy was built
 // with.
