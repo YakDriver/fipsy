@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/policy"
 )
 
@@ -239,6 +240,8 @@ func TestRun_errors(t *testing.T) {
 		{"both", []string{"--from", empty, "--", "go", "test", "-json"}, "a command or --from, not both"},
 		{"save without command", []string{"--from", empty, "--save", empty}, "--save needs a command"},
 		{"no events", []string{"--from", empty}, "no go test -json events"},
+		// A profile from an earlier run would show what didn't run now.
+		{"stale profile", []string{"--coverprofile", empty, "--", "go", "version"}, "didn't write --coverprofile"},
 		{"sarif", []string{"--format", "sarif", "--from", empty}, `unknown format "sarif"`},
 		{"command not found", []string{"--", "fipsy-no-such-command"}, "running fipsy-no-such-command"},
 	}
@@ -396,21 +399,24 @@ func TestRunEnv(t *testing.T) {
 	tests := []struct {
 		environ     []string
 		gofips140   string
+		goflags     string
 		buildFlags  []string
 		want        []string
 		wantGODEBUG string
 	}{
-		{[]string{"HOME=/h"}, "", nil, []string{"HOME=/h", "GODEBUG=fips140=only"}, "fips140=only"},
-		{[]string{"GODEBUG=fips140=on,x=1", "GOFIPS140=v1.0.0"}, "v1.26.0", nil, []string{"GODEBUG=fips140=on,x=1,fips140=only", "GOFIPS140=v1.26.0"}, "fips140=on,x=1,fips140=only"},
-		{[]string{"GODEBUG=", "GOFIPS140=v1.0.0", "GOFLAGS=-mod=mod"}, "", nil, []string{"GOFIPS140=v1.0.0", "GOFLAGS=-mod=mod", "GODEBUG=fips140=only"}, "fips140=only"},
+		{[]string{"HOME=/h"}, "", "", nil, []string{"HOME=/h", "GODEBUG=fips140=only"}, "fips140=only"},
+		{[]string{"GODEBUG=fips140=on,x=1", "GOFIPS140=v1.0.0"}, "v1.26.0", "", nil, []string{"GODEBUG=fips140=on,x=1,fips140=only", "GOFIPS140=v1.26.0"}, "fips140=on,x=1,fips140=only"},
+		{[]string{"GODEBUG=", "GOFIPS140=v1.0.0", "GOFLAGS=-mod=mod"}, "", "-mod=mod", nil, []string{"GOFIPS140=v1.0.0", "GOFLAGS=-mod=mod", "GODEBUG=fips140=only"}, "fips140=only"},
 		// The scan's tags come last in GOFLAGS, where the last -tags wins.
-		{[]string{"GOFLAGS=-tags=a -mod=mod"}, "", []string{"-tags=b,c"}, []string{"GODEBUG=fips140=only", "GOFLAGS=-tags=a -mod=mod -tags=b,c"}, "fips140=only"},
-		{nil, "", []string{"-tags="}, []string{"GODEBUG=fips140=only", "GOFLAGS=-tags="}, "fips140=only"},
+		{[]string{"GOFLAGS=-tags=a -mod=mod"}, "", "-tags=a -mod=mod", []string{"-tags=b,c"}, []string{"GODEBUG=fips140=only", "GOFLAGS=-tags=a -mod=mod -tags=b,c"}, "fips140=only"},
+		// GOFLAGS from the go env file isn't in the environment, and the
+		// variable would replace it, so the effective value comes first.
+		{nil, "", "-overlay=/o.json", []string{"-tags="}, []string{"GODEBUG=fips140=only", "GOFLAGS=-overlay=/o.json -tags="}, "fips140=only"},
 	}
 	for _, tt := range tests {
-		got, godebug := runEnv(tt.environ, tt.gofips140, tt.buildFlags)
+		got, godebug := runEnv(tt.environ, tt.gofips140, tt.goflags, tt.buildFlags)
 		if !slices.Equal(got, tt.want) || godebug != tt.wantGODEBUG {
-			t.Errorf("runEnv(%q, %q, %q) = %q, %q, want %q, %q", tt.environ, tt.gofips140, tt.buildFlags, got, godebug, tt.want, tt.wantGODEBUG)
+			t.Errorf("runEnv(%q, %q, %q, %q) = %q, %q, want %q, %q", tt.environ, tt.gofips140, tt.goflags, tt.buildFlags, got, godebug, tt.want, tt.wantGODEBUG)
 		}
 	}
 }
@@ -490,14 +496,23 @@ func TestReadStream(t *testing.T) {
 // internal/helper, a dependency the scan didn't match.
 func testAttributor(uses ...policy.Use) *attributor {
 	m := &listedModule{Path: "example.com/m", Main: true, Dir: "/src/m"}
+	x := &listedModule{Path: "golang.org/x/crypto", Version: "v0.59.0", Dir: "/mod/golang.org/x/crypto@v0.59.0"}
 	listing := []listedPackage{
-		{ImportPath: "example.com/m/app", Dir: "/src/m/app", Module: m, Imports: []string{"crypto/hmac", "example.com/m/internal/helper"}},
+		{
+			ImportPath: "example.com/m/app", Dir: "/src/m/app", Module: m, Imports: []string{"crypto/hmac", "example.com/m/internal/helper", "golang.org/x/crypto/pbkdf2"},
+			TestImports: []string{"example.com/m/testhelper"},
+		},
 		{ImportPath: "example.com/m/helper_test", Dir: "/src/m/helper_test", Module: m},
 		{ImportPath: "example.com/m/internal/helper", Dir: "/src/m/internal/helper", Module: m},
+		{ImportPath: "example.com/m/testhelper", Dir: "/src/m/testhelper", Module: m},
+		{ImportPath: "golang.org/x/crypto/pbkdf2", Dir: "/mod/golang.org/x/crypto@v0.59.0/pbkdf2", Module: x, Imports: []string{"crypto/pbkdf2"}},
+		{ImportPath: "golang.org/x/crypto/sha3", Dir: "/mod/golang.org/x/crypto@v0.59.0/sha3", Module: x},
 		{ImportPath: "crypto/hmac", Standard: true},
+		{ImportPath: "crypto/pbkdf2", Standard: true},
 	}
-	r := scanReport{Uses: uses, Scope: scanScope{Packages: []string{"example.com/m/app", "example.com/m/helper_test"}}}
-	a := newAttributor(scanResult{report: r, root: "/src/m", listing: listing}, "/go")
+	r := scanReport{Uses: uses, Scope: scanScope{Packages: []string{"example.com/m/app", "example.com/m/helper_test", "golang.org/x/crypto/sha3"}}}
+	cfg := analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}
+	a := newAttributor(scanResult{report: r, root: "/src/m", listing: listing, cfg: cfg}, "/go")
 	a.cover = make([]string, len(uses))
 	return a
 }
@@ -531,13 +546,29 @@ func TestLocate(t *testing.T) {
 		{"main module dependency", []policy.Use{hmacAt("example.com/m/internal/helper", "example.com/m/internal/helper/h.go", 3, 2, policy.ClassApproved)}, stack("example.com/m/internal/helper.F", "/src/m/internal/helper/h.go", 3), true, true, 0},
 		{"trimpath", []policy.Use{hmacAt("example.com/m/app", "app/a.go", 10, 7, policy.ClassApproved)}, stack("example.com/m/app.F", "example.com/m/app/a.go", 10), true, true, 0},
 		{"external test", nil, stack("example.com/m/app_test.TestF", "/src/m/app/a_test.go", 8), false, false, 0},
+		// One call can be two rules' uses.
+		{"two rules", []policy.Use{
+			hmacAt("example.com/m/app", "app/a.go", 10, 7, policy.ClassNotAllowed),
+			hmacAt("example.com/m/app", "app/a.go", 10, 7, policy.ClassNotAllowed),
+		}, stack("example.com/m/app.F", "/src/m/app/a.go", 10), true, true, 0},
+		// A scanned package of another module is named relative to the
+		// scanned directory, and -trimpath names it with its version.
+		{"scanned module package", []policy.Use{{Function: "crypto/hmac.New", Package: "golang.org/x/crypto/sha3", File: "/mod/golang.org/x/crypto@v0.59.0/sha3/s.go", Line: 4, Column: 2}},
+			stack("golang.org/x/crypto/sha3.F", "golang.org/x/crypto@v0.59.0/sha3/s.go", 4), true, true, 0},
+		// x/crypto's pbkdf2.Key forwards to crypto/pbkdf2, so the call of
+		// it is the use.
+		{"forwarding", []policy.Use{{Function: "golang.org/x/crypto/pbkdf2.Key", Package: "example.com/m/app", File: "app/a.go", Line: 20, Column: 9, Class: policy.ClassApproved}}, []frame{
+			{fn: "crypto/pbkdf2.Key[...]", file: "/go/src/crypto/pbkdf2/pbkdf2.go", line: 44},
+			{fn: "golang.org/x/crypto/pbkdf2.Key", file: "/mod/golang.org/x/crypto@v0.59.0/pbkdf2/pbkdf2.go", line: 27},
+			{fn: "example.com/m/app.F", file: "/src/m/app/a.go", line: 20},
+		}, true, true, 0},
 	}
 	for _, tt := range tests {
 		a := testAttributor(tt.uses...)
 		f := runFailure{Package: "example.com/m/app", Kind: failurePanic, Message: "crypto/hmac: use of hash functions other than SHA-2 or SHA-3 is not allowed in FIPS 140-only mode"}
 		a.locate(&f, tt.frames, "crypto/hmac", "")
-		if f.InBuild != tt.inBuild || (f.Use != nil) != tt.use || len(f.Candidates) != tt.cands {
-			t.Errorf("%s: in build %t, use %+v, candidates %+v; want %t, %t, %d", tt.name, f.InBuild, f.Use, f.Candidates, tt.inBuild, tt.use, tt.cands)
+		if f.InBuild != tt.inBuild || (f.Use != nil) != tt.use || len(f.Candidates) != tt.cands || f.Use != nil && len(f.Uses) != len(tt.uses) {
+			t.Errorf("%s: in build %t, use %+v, uses %+v, candidates %+v; want %t, %t, %d", tt.name, f.InBuild, f.Use, f.Uses, f.Candidates, tt.inBuild, tt.use, tt.cands)
 		}
 	}
 
@@ -564,6 +595,9 @@ func TestJudge(t *testing.T) {
 	sha := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/app", File: "app/a_test.go", Line: 3, Class: policy.ClassNotAllowed}
 	extTest := sha
 	extTest.Package = "example.com/m/app_test"
+	random := newGCM
+	random.Function = "crypto/cipher.NewGCMWithRandomNonce"
+	helperSHA := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/testhelper", File: "testhelper/h.go", Line: 3, Class: policy.ClassNotAllowed}
 	tests := []struct {
 		name     string
 		uses     []policy.Use
@@ -576,6 +610,10 @@ func TestJudge(t *testing.T) {
 		// The message alone doesn't show the Security Policy allows it.
 		{"gcm without a use", nil, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true},
 		{"gcm decryption", []policy.Use{newGCM}, nil, gcm, true, []string{}, true},
+		// NewGCMWithRandomNonce makes its own nonces, so it can't cause it.
+		{"gcm random nonce", []policy.Use{random}, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true},
+		// The test binary links the tests' imports.
+		{"test import", []policy.Use{helperSHA}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, true},
 		{"test file", nil, []policy.Use{sha}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
 		{"external test package", nil, []policy.Use{extTest}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
 	}
@@ -590,5 +628,50 @@ func TestJudge(t *testing.T) {
 		if (f.Expected != nil) != tt.expected || !slices.Equal(f.Findings, tt.findings) || f.InBuild != tt.inBuild {
 			t.Errorf("%s: expected %q, findings %q, in build %t; want %t, %q, %t", tt.name, f.Expected, f.Findings, f.InBuild, tt.expected, tt.findings, tt.inBuild)
 		}
+	}
+}
+
+func TestAttribute_coverage(t *testing.T) {
+	t.Parallel()
+
+	helper := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/internal/helper", File: "example.com/m/internal/helper/h.go", Line: 5, Column: 2}
+	profile := []byte("mode: set\nexample.com/m/internal/helper/h.go:4.2,6.1 1 0\n")
+	panicked := &testPackage{result: runPanic, tested: true}
+	noTests := &testPackage{result: runPass, covered: true}
+	ownOnly := &testPackage{result: runPass, covered: true, tested: true}
+	tests := []struct {
+		name string
+		pkgs map[string]*testPackage
+		want string
+	}{
+		{"all finished", map[string]*testPackage{"example.com/m/internal/helper": noTests}, policy.ObservedNotReached},
+		// With -coverpkg, the binary that panicked could have run it, and a
+		// package with no tests doesn't show whether there was -coverpkg.
+		{"coverpkg unknown", map[string]*testPackage{"example.com/m/app": panicked, "example.com/m/internal/helper": noTests}, policy.ObservedUnknown},
+		{"no coverpkg", map[string]*testPackage{"example.com/m/app": panicked, "example.com/m/internal/helper": noTests, "example.com/m/testhelper": ownOnly}, policy.ObservedNotReached},
+	}
+	for _, tt := range tests {
+		a := testAttributor(helper)
+		var res runResult
+		if err := a.attribute(&res, tt.pkgs, "", profile); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.s.report.Uses[0].Observed.Result; got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestRunCommand_reproduce(t *testing.T) {
+	t.Parallel()
+
+	r := scanReport{Run: &runResult{Mode: "command", Command: []string{"go", "test", "-json", "./..."}, GODEBUG: "cryptocustomrand=1,fips140=only"}, Inputs: scanInputs{Patterns: []string{"./..."}}}
+	got, err := r.command()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fipsy run adds fips140=only itself.
+	if !strings.Contains(got, "GODEBUG=cryptocustomrand=1 fipsy run ") || !strings.HasSuffix(got, " ./... -- go test -json ./...") {
+		t.Errorf("command = %q", got)
 	}
 }

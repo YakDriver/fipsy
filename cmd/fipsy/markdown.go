@@ -670,7 +670,14 @@ func (r scanReport) command() (string, error) {
 		return strings.Join(args, " "), nil
 	}
 	// fipsy run's command follows the first "--", so patterns can't.
-	args[slices.Index(args, "scan")] = "run"
+	i := slices.Index(args, "fipsy")
+	args[i+1] = "run"
+	if res := r.Run; res.Mode == "command" {
+		// fipsy run adds fips140=only to the rest of GODEBUG, which can
+		// change what fips140=only rejects, as cryptocustomrand does.
+		godebug := strings.TrimSuffix(strings.TrimSuffix(res.GODEBUG, "fips140=only"), ",")
+		args = slices.Insert(args, i, "GODEBUG="+shellQuote(godebug))
+	}
 	if res := r.Run; res.Coverprofile != "" {
 		args = append(args, "--coverprofile", shellQuote(res.Coverprofile))
 	}

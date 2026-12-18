@@ -68,39 +68,48 @@ var RunRules = []BuildRule{
 }
 
 // onlyRejection is a failure under fips140=only of a use the Security
-// Policy allows. rules' Only fields explain it, and packages are the
-// packages whose uses can cause it.
+// Policy allows. rules' Only fields explain it, and functions are those
+// whose uses can cause it.
 type onlyRejection struct {
-	rules    []string
-	modules  []string
-	packages []string
-	message  string
+	rules     []string
+	modules   []string
+	functions []string
+	message   string
 }
-
-const gcmRejection = "crypto/cipher: use of GCM with arbitrary IVs is not allowed in " + OnlyMarker
 
 // onlyRejections are the rejections that the differential test lists as
 // differences.
 var onlyRejections = []onlyRejection{
-	{rules: []string{"gcm-nonce"}, modules: allModules, packages: []string{"crypto/cipher"}, message: gcmRejection},
-	{rules: []string{"hpke-gcm-nonce"}, modules: v10, packages: []string{"crypto/hpke"}, message: gcmRejection},
 	{
-		rules: []string{"pbkdf2-key"}, modules: v10, packages: []string{"crypto/pbkdf2"},
+		// The constructors that take the caller's nonces. A decrypt-only
+		// AEAD from NewGCM is approved.
+		rules: []string{"gcm-nonce"}, modules: allModules,
+		functions: []string{"crypto/cipher.NewGCM", "crypto/cipher.NewGCMWithNonceSize", "crypto/cipher.NewGCMWithTagSize"},
+		message:   "crypto/cipher: use of GCM with arbitrary IVs is not allowed in " + OnlyMarker,
+	},
+	{
+		// With v1.0.x, HPKE builds AES-GCM with cipher.NewGCM.
+		rules: []string{"hpke-gcm-nonce"}, modules: v10,
+		functions: []string{"crypto/hpke.AES128GCM", "crypto/hpke.AES256GCM", "crypto/hpke.NewAEAD", "crypto/hpke.Open", "crypto/hpke.NewRecipient"},
+		message:   "crypto/cipher: use of GCM with arbitrary IVs is not allowed in " + OnlyMarker,
+	},
+	{
+		rules: []string{"pbkdf2-key"}, modules: v10, functions: []string{"crypto/pbkdf2.Key"},
 		message: "crypto/pbkdf2: use of keys shorter than 112 bits is not allowed in " + OnlyMarker,
 	},
 }
 
 // ExpectedRejection returns the rules whose Only field explains msg, a
-// failure under fips140=only with module version v, and the packages whose
-// uses can cause it, or nil when no rule does. The same message can come
-// from a use the Security Policy forbids, so a caller has to find a use of
-// one of the packages. An empty v, when the target's module isn't known,
-// gets every rejection.
-func ExpectedRejection(v, msg string) (rules, packages []string) {
+// failure under fips140=only with module version v, and the functions
+// whose uses can cause it, as types.Func.FullName names them, or nil when no
+// rule does. The same message can come from a use the Security Policy
+// forbids, so a caller has to find a use of one of the functions. An empty
+// v, when the target's module isn't known, gets every rejection.
+func ExpectedRejection(v, msg string) (rules, functions []string) {
 	for _, r := range onlyRejections {
 		if (v == "" || slices.Contains(r.modules, v)) && strings.Contains(msg, r.message) {
-			rules, packages = append(rules, r.rules...), append(packages, r.packages...)
+			rules, functions = append(rules, r.rules...), append(functions, r.functions...)
 		}
 	}
-	return rules, packages
+	return rules, functions
 }

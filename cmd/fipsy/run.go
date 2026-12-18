@@ -92,8 +92,10 @@ type runFailure struct {
 	// outside the scanned build, and for an error that only a test file's
 	// uses can explain. Neither counts against a use.
 	InBuild bool `json:"in_build"`
-	// Use is the use at a panic's call site, or nil.
-	Use *useRef `json:"use,omitempty"`
+	// Use is the use at a panic's call site, or nil. Uses has every rule's
+	// use of that call, Use first, when there's more than one.
+	Use  *useRef  `json:"use,omitempty"`
+	Uses []useRef `json:"uses,omitempty"`
 	// Candidates are, when there's no Use, the uses that could have
 	// failed: those of the failing package, or with an argument that names
 	// its algorithm, in the failing code's package or its dependencies,
@@ -180,13 +182,24 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	} else {
-		env, godebug := runEnv(os.Environ(), s.env["GOFIPS140"], s.buildFlags)
+		// GOFLAGS can come from the go env file, which the variable
+		// replaces, so the scan's tags go after the effective value.
+		goflags, err := goCommand(*fl.dir, s.env, "env", "GOFLAGS")
+		if err != nil {
+			return err
+		}
+		env, godebug := runEnv(os.Environ(), s.env["GOFIPS140"], strings.TrimSpace(string(goflags)), s.buildFlags)
 		res.Mode, res.Command, res.GODEBUG, res.Verified = "command", command, godebug, true
 		if res.GOOS, res.GOARCH, err = hostPlatform(*fl.dir); err != nil {
 			return err
 		}
+		// A profile the command doesn't write is from an earlier run.
+		before, statErr := os.Stat(*coverprofile)
 		if stream, err = runCommand(*fl.dir, command, env, stderr); err != nil {
 			return err
+		}
+		if after, err := os.Stat(*coverprofile); *coverprofile != "" && statErr == nil && err == nil && os.SameFile(before, after) && after.ModTime().Equal(before.ModTime()) && after.Size() == before.Size() {
+			return fmt.Errorf("the command didn't write --coverprofile %s: give the same file to go test -coverprofile", *coverprofile)
 		}
 		if *save != "" {
 			if err := os.WriteFile(*save, stream, 0o600); err != nil { //nolint:gosec // G703: --save names the file to write.
@@ -231,11 +244,16 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 
 // runEnv returns environ with fips140=only last in GODEBUG, where the last
 // setting wins, GOFIPS140 replaced by gofips140 when it isn't empty, and
-// buildFlags, the scan's -tags, last in GOFLAGS, so the tests build what
-// the scan assessed. It returns GODEBUG too.
-func runEnv(environ []string, gofips140 string, buildFlags []string) (env []string, godebug string) {
+// GOFLAGS set to goflags, the effective go env GOFLAGS, with buildFlags,
+// the scan's -tags, last, so the tests build what the scan assessed. It
+// returns GODEBUG too.
+func runEnv(environ []string, gofips140, goflags string, buildFlags []string) (env []string, godebug string) {
 	godebug = "fips140=only"
-	goflags := strings.Join(buildFlags, " ")
+	if len(buildFlags) == 0 {
+		goflags = ""
+	} else {
+		goflags = strings.TrimSpace(goflags + " " + strings.Join(buildFlags, " "))
+	}
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
 		switch {
@@ -247,9 +265,6 @@ func runEnv(environ []string, gofips140 string, buildFlags []string) (env []stri
 		case k == "GOFIPS140" && gofips140 != "":
 			continue
 		case k == "GOFLAGS" && goflags != "":
-			if v != "" {
-				goflags = v + " " + goflags
-			}
 			continue
 		}
 		env = append(env, kv)
@@ -318,8 +333,9 @@ type testPackage struct {
 	pending testLine
 	// covered is whether the test binary wrote its coverage, as its
 	// "coverage:" line says, and coverpkg whether that covers the packages
-	// -coverpkg gives, as "coverage: ... of statements in" says.
-	covered, coverpkg bool
+	// -coverpkg gives, as "coverage: ... of statements in" says. tested is
+	// whether the package has a test.
+	covered, coverpkg, tested bool
 }
 
 // finished reports whether p's test binary wrote its coverage. A binary
@@ -344,6 +360,7 @@ func readStream(b []byte) (map[string]*testPackage, error) {
 			p = &testPackage{}
 			pkgs[e.Package] = p
 		}
+		p.tested = p.tested || e.Test != ""
 		switch e.Action {
 		case "output":
 			p.pending.test = e.Test
@@ -545,21 +562,28 @@ func newAttributor(s scanResult, goroot string) *attributor {
 func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir string, profile []byte) error {
 	r := &a.s.report
 	res.Packages = []runPackage{}
-	unfinished, coverpkg := false, false
+	unfinished, coverpkg, ownOnly := false, false, false
 	for _, name := range slices.Sorted(maps.Keys(pkgs)) {
 		p := pkgs[name]
 		res.Packages = append(res.Packages, runPackage{Package: name, Result: p.result})
 		unfinished = unfinished || !finished(p)
 		coverpkg = coverpkg || p.coverpkg
+		// A package with no tests says "of statements" even with -coverpkg.
+		ownOnly = ownOnly || p.tested && p.covered && !p.coverpkg
 	}
 	// A test binary that didn't finish wrote no coverage. Without
 	// -coverpkg, only a package's own binary counts its blocks, and with
-	// it, any binary can. A package with no tests still writes its zeros.
+	// it, any binary can, so a zero is reliable only when every binary
+	// finished, or when a finished binary with tests shows there's no
+	// -coverpkg and the package's own binary finished.
 	reliable := func(pkg string) bool {
-		if coverpkg {
-			return !unfinished
-		}
 		p, ok := pkgs[pkg]
+		switch {
+		case !unfinished:
+			return ok
+		case coverpkg || !ownOnly:
+			return false
+		}
 		return ok && finished(p)
 	}
 
@@ -684,6 +708,15 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 	from := f.Package
 	var matches []int
 	if call := slices.IndexFunc(frames, func(fr frame) bool { return !a.standard(fr) }); call >= 0 {
+		// A golang.org/x/crypto function that forwards to the standard
+		// library isn't a use's caller: the call of it is the use.
+		for call+1 < len(frames) {
+			pkg, fn := funcPackage(frames[call].fn), frames[call].fn
+			if !policy.Forwards(pkg, strings.TrimPrefix(strings.ReplaceAll(fn, "%2e", "."), pkg+"."), a.s.cfg.Deps) {
+				break
+			}
+			call++
+		}
 		fr := frames[call]
 		path, p, known := a.framePackage(fr.fn)
 		from = p.ImportPath
@@ -697,21 +730,26 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 			inner = inside[len(inside)-1].fn
 			f.pkgs = append(f.pkgs, funcPackage(inner))
 		}
+		cols := map[int]bool{}
 		for i, u := range r.Uses {
 			if u.File == f.File && u.Line == f.Line && frameName(u.Function) == strings.ReplaceAll(inner, "%2e", ".") {
 				matches = append(matches, i)
+				cols[u.Column] = true
 			}
 		}
 		// A stack has no column, so two calls of the function on the line
-		// are both candidates.
-		if len(matches) == 1 {
-			u := &r.Uses[matches[0]]
-			ref := refOf(*u)
-			f.Use = &ref
-			if u.Observed == nil {
-				u.Observed = &policy.Observed{Result: policy.ObservedFailed, Message: f.Message}
-				u.Evidence = append(u.Evidence, policy.EvidenceObserved)
+		// are both candidates. One call can have more than one rule's use.
+		if len(cols) == 1 {
+			for _, i := range matches {
+				u := &r.Uses[i]
+				if u.Observed == nil {
+					u.Observed = &policy.Observed{Result: policy.ObservedFailed, Message: f.Message}
+					u.Evidence = append(u.Evidence, policy.EvidenceObserved)
+				}
+				ref := refOf(*u)
+				f.Uses = append(f.Uses, ref)
 			}
+			f.Use = &f.Uses[0]
 			return
 		}
 	} else if m := testLogLine.FindStringSubmatch(text); m != nil && f.Kind == failureError {
@@ -729,37 +767,48 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 		return
 	}
 	_, expected := policy.ExpectedRejection(moduleVersion(r.Module), f.Message)
-	f.pkgs = append(f.pkgs, expected...)
-	// A use the coverage shows didn't run can't have failed.
+	for _, fn := range expected {
+		f.pkgs = append(f.pkgs, funcPackage(fn))
+	}
+	// An error comes from the tested package's test binary, which links its
+	// tests' imports too. A use the coverage shows didn't run can't have
+	// failed.
+	tests := f.Kind == failureError && from == f.Package
 	for i, u := range r.Uses {
-		if a.cover[i] != policy.ObservedNotReached && a.related(u, f.pkgs) && a.dependsOn(from, testedPackage(u)) {
+		if a.cover[i] != policy.ObservedNotReached && a.related(u, f.pkgs) && a.dependsOn(from, testedPackage(u), tests) {
 			f.Candidates = append(f.Candidates, refOf(u))
 		}
 	}
 }
 
-// explained reports whether a failure without a single use at its call
-// site is explained: a candidate isn't approved, or a candidate is a use
-// of a package that can cause a rejection the Security Policy allows.
+// expectedBy reports whether c is a use of a function that can cause the
+// rejection of f that the Security Policy allows.
+func (a *attributor) expectedBy(f *runFailure, c useRef) bool {
+	_, fns := policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
+	return slices.Contains(fns, a.use(c).Function)
+}
+
+// explained reports whether a failure without a use at its call site is
+// explained: a candidate isn't approved, or can cause a rejection the
+// Security Policy allows.
 func (a *attributor) explained(f *runFailure) bool {
-	_, expected := policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
-	return slices.ContainsFunc(f.Candidates, func(c useRef) bool {
-		return c.Class != policy.ClassApproved || slices.Contains(expected, funcPackage(a.use(c).Function))
-	})
+	return slices.ContainsFunc(f.Candidates, func(c useRef) bool { return c.Class != policy.ClassApproved || a.expectedBy(f, c) })
 }
 
 // judge sets the rules that explain f and the run checks it fails.
 func (a *attributor) judge(f *runFailure) {
-	rules, pkgs := policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
-	switch {
-	case f.Use != nil && slices.Contains(pkgs, funcPackage(a.use(*f.Use).Function)),
-		f.Use == nil && slices.ContainsFunc(f.Candidates, func(c useRef) bool { return slices.Contains(pkgs, funcPackage(a.use(c).Function)) }):
+	rules, _ := policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
+	matched := f.Candidates
+	if f.Use != nil {
+		matched = f.Uses
+	}
+	if slices.ContainsFunc(matched, func(c useRef) bool { return a.expectedBy(f, c) }) {
 		f.Expected = rules
 	}
 	switch {
 	case !f.InBuild:
 	case f.Use != nil:
-		if f.Use.Class == policy.ClassApproved && f.Expected == nil {
+		if !slices.ContainsFunc(f.Uses, func(c useRef) bool { return c.Class != policy.ClassApproved }) && f.Expected == nil {
 			f.Findings = append(f.Findings, policy.RuleObservedApproved)
 		}
 	case a.explained(f):
@@ -815,15 +864,22 @@ func (a *attributor) related(u policy.Use, pkgs []string) bool {
 }
 
 // dependsOn reports whether package from, or a package it imports, is
-// pkg. A package outside the scanned build could import anything.
-func (a *attributor) dependsOn(from, pkg string) bool {
-	if _, ok := a.byPath[from]; !ok {
+// pkg, with tests its tests' imports too. A package outside the scanned
+// build could import anything.
+func (a *attributor) dependsOn(from, pkg string, tests bool) bool {
+	start, ok := a.byPath[from]
+	if !ok {
 		return true
 	}
-	deps, ok := a.closures[from]
+	key := from
+	todo := []string{from}
+	if tests {
+		key += " tests"
+		todo = slices.Concat(todo, start.TestImports, start.XTestImports)
+	}
+	deps, ok := a.closures[key]
 	if !ok {
 		deps = map[string]bool{}
-		todo := []string{from}
 		for len(todo) > 0 {
 			p := todo[len(todo)-1]
 			todo = todo[:len(todo)-1]
@@ -833,7 +889,7 @@ func (a *attributor) dependsOn(from, pkg string) bool {
 			deps[p] = true
 			todo = append(todo, a.byPath[p].Imports...)
 		}
-		a.closures[from] = deps
+		a.closures[key] = deps
 	}
 	return deps[pkg]
 }
@@ -862,8 +918,8 @@ func (a *attributor) reportFile(path string, p listedPackage, file string) strin
 		return relPath(a.s.root, file)
 	}
 	if !filepath.IsAbs(file) {
-		rel, ok := strings.CutPrefix(file, m.Path+"/")
-		if !m.Main || !ok {
+		rel, ok := strings.CutPrefix(file, strings.TrimSuffix(m.Path+"@"+m.Version, "@")+"/")
+		if !ok || m.Dir == "" {
 			return file
 		}
 		file = filepath.Join(m.Dir, filepath.FromSlash(rel))
@@ -976,18 +1032,28 @@ func runNotes(r scanReport) []string {
 	} else if slices.ContainsFunc(r.Run.Packages, func(p runPackage) bool { return p.Result == runPanic || p.Result == runBuildFail }) {
 		notes = append(notes, "A test binary that panicked or didn't build wrote no coverage. A use in a block that no binary counted is unknown, not not-reached, when it's in that binary's package, or in any package when the tests ran with -coverpkg.")
 	}
-	var only []string
+	// A finding that ran without a failure is a hint, not a disagreement:
+	// an error can be swallowed, and some rules differ from fips140=only.
+	reached, only := map[string]int{}, map[string]string{}
 	for _, u := range r.Uses {
 		if u.Class == policy.ClassApproved || u.Class == policy.ClassUnassessed || u.Observed == nil || u.Observed.Result != policy.ObservedReached {
 			continue
 		}
-		if rule, ok := policy.RuleByID(u.Rule); ok && rule.Only != "" && !slices.Contains(only, rule.ID+": "+rule.Only) {
-			only = append(only, rule.ID+": "+rule.Only)
+		if rule, ok := policy.RuleByID(u.Rule); ok && rule.Only != "" {
+			only[rule.ID] = rule.Only
+			continue
 		}
+		reached[u.Rule]++
 	}
-	slices.Sort(only)
-	for _, o := range only {
-		notes = append(notes, "A finding that ran without a matched failure needn't disagree with fips140=only. "+o)
+	if len(reached) > 0 {
+		var parts []string
+		for _, id := range slices.Sorted(maps.Keys(reached)) {
+			parts = append(parts, fmt.Sprintf("%s (%d)", id, reached[id]))
+		}
+		notes = append(notes, "Uses with findings that ran without a matched failure, which doesn't show they passed, since code can swallow an error: "+strings.Join(parts, ", ")+".")
+	}
+	for _, id := range slices.Sorted(maps.Keys(only)) {
+		notes = append(notes, "Uses of "+id+" ran without a matched failure, which fips140=only can allow: "+only[id])
 	}
 	return notes
 }

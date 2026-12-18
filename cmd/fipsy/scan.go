@@ -1098,6 +1098,8 @@ type listedPackage struct {
 	SFiles         []string
 	SysoFiles      []string
 	Imports        []string
+	TestImports    []string
+	XTestImports   []string
 	DefaultGODEBUG string
 	Module         *listedModule
 	Error          *listError
@@ -1122,7 +1124,7 @@ type listError struct {
 // test packages too when test is set. A package that fails to load is an
 // error.
 func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
-	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,SFiles,SysoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
+	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,SFiles,SysoFiles,Imports,TestImports,XTestImports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
 		args = append(args, "-test")
 	}

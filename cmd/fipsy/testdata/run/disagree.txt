@@ -59,3 +59,4 @@ Note: fips140=only rejects some operations with an error, which has no stack, so
 Note: A run underapproximates: it shows only what its tests execute, a panic ends its test binary, and code can swallow an error.
 Note: The run was read from a saved go test -json stream, which doesn't record its environment, so fipsy assumes it ran under GODEBUG=fips140=only. A run without it has no fips140=only failures.
 Note: A test binary that panicked or didn't build wrote no coverage. A use in a block that no binary counted is unknown, not not-reached, when it's in that binary's package, or in any package when the tests ran with -coverpkg.
+Note: Uses with findings that ran without a matched failure, which doesn't show they passed, since code can swallow an error: sha1 (2).
