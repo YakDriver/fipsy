@@ -441,8 +441,12 @@ func TestSourceRules(t *testing.T) {
 	switch {
 	case !has("v1.0.0", "mldsa-unavailable"), has("v1.26.0", "mldsa-unavailable"), has("", "mldsa-unavailable"):
 		t.Error("mldsa-unavailable should be in v1.0.0's rules only")
-	case !has("", "mldsa-module-unknown"):
-		t.Error("with no module, mldsa-module-unknown should be listed")
+	case !has("", "mldsa-module-unknown"), !has("", "hpke-gcm-module-unknown"):
+		t.Error("with no module, mldsa-module-unknown and hpke-gcm-module-unknown should be listed")
+	case has("v1.26.0", "mldsa-module-unknown"), has("v1.0.0", "hpke-gcm-module-unknown"):
+		t.Error("with a known module, the rules for an unknown one can't apply")
+	case !has("v1.26.0", "unassessed"), !has("", "unassessed"):
+		t.Error("unassessed should always be listed")
 	case has("v1.0.0", "pbkdf2-iterations"), !has("v1.26.0", "pbkdf2-iterations"):
 		t.Error("pbkdf2-iterations should be in v1.26.0's rules only")
 	case !has("v1.26.0", "sha256-5581"), has("v1.26.0", "sha256-5247"), !has("v1.0.1", "sha256-5247"), has("", "sha256-5581"), has("", "sha256-5247"):

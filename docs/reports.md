@@ -16,7 +16,7 @@ Flags come before the arguments, as Go's `flag` package parses them: `fipsy expl
 
 The JSON is indented, with two spaces. Every report but `fipsy version`'s has a `schema` field, which is `1`. It changes when a field is removed or a field's meaning changes. A new field doesn't change it.
 
-A field the tables below call optional is left out when it's empty. Other fields are always present. An empty list is `[]` or `null`, such as `packages` and `scope.dependencies` for a library with no dependencies, so read `null` as empty.
+A field the tables below call optional is left out when it's empty. Other fields are always present. An empty list is `[]`, such as `packages` and `scope.dependencies` for a library with no dependencies. Only `module` can be `null`.
 
 ### fipsy
 
@@ -105,8 +105,8 @@ A Go module is named `path@version`, or `path` for a main module, with ` => ` an
 
 | Field | Meaning |
 |---|---|
-| `build` | Build checks, each with `id`, `level` (`fail` or `warn`), `check`, and `source`. With `policy.module`, it includes `module-required`. With no main package, it lists only `module-required`, or nothing, because the importer chooses the other settings. |
-| `uses` | Source rules for the target's module, each with `id`, `class`, `modules`, `package`, `reason`, and `source`, and optionally `only`, `functions` (for an approved service), and `exempt` (types the rule doesn't apply to, each with `type`, `reason`, and `source`). |
+| `build` | Build checks that can run for the target's module, each with `id`, `level` (`fail` or `warn`), `check`, and `source`. Checks that need a module, such as `module-not-newest`, are left out when it isn't known. With `policy.module`, it includes `module-required`. With no main package, it lists only `module-required`, or nothing, because the importer chooses the other settings. |
+| `uses` | Source rules that can apply for the target's module, so with a known module, not those for an unknown one, such as `mldsa-module-unknown`. Each has `id`, `class`, `modules`, `package`, `reason`, and `source`, and optionally `only`, `functions` (for an approved service), and `exempt` (types the rule doesn't apply to, each with `type`, `reason`, and `source`). |
 
 [Rules](reference/rules.md) and [Approved services](reference/approved-services.md) hold the same data.
 

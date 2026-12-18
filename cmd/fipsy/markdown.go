@@ -431,7 +431,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	}
 
 	b.WriteString("### Findings\n\n")
-	fmt.Fprintf(&b, "Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: %s, and for a dependency's use, %s or unproven.\n\n", policy.EvidenceReferenced, policy.EvidenceReachable)
+	fmt.Fprintf(&b, "Every use whose class is a finding, or that the policy fails on, by position, the scanned packages' first. Evidence: %s, and %s for a dependency's use that an entry point reaches.\n\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	rows = nil
 	byFunc := map[string]map[[3]string]int{}
 	unreachable, guarded := map[[3]string]int{}, map[[4]string]int{}

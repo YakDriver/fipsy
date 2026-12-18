@@ -238,6 +238,13 @@ func entryText(kinds []string, exported int) string {
 // exported the packages whose exported API is one. foldFIPS says whether
 // fips140.Enabled() guards were folded.
 func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported []string, includeTests, foldFIPS bool) scanScope {
+	// A list in the JSON report is [] when it's empty, not null, as mods
+	// is when no package has a Go module, such as with GO111MODULE=off.
+	for _, l := range []*[]string{&pkgs, &mods, &deps, &depMods, &kinds} {
+		if *l == nil {
+			*l = []string{}
+		}
+	}
 	s := scanScope{
 		In: []scopeItem{
 			{Item: "Source of " + count(len(pkgs), "package"), Reason: "The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it."},
@@ -424,6 +431,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	r := scanReport{
 		Schema: reportSchema, Fipsy: thisFipsy(), Inputs: inputs, Target: target, Module: base.Module,
 		Criteria:       criteria{Build: []policy.BuildRule{}, Uses: policy.SourceRules(moduleVersion(base.Module))},
+		Packages:       []scanPackage{},
 		TargetFindings: []policy.Finding{},
 		Notes:          slices.Clone(scanNotes),
 	}
@@ -462,7 +470,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		for i := range lines {
 			lines[i].File = relPath(root, lines[i].File)
 		}
-		lines = slices.Concat(fileLines, lines)
+		lines = append([]goDebugLine{}, slices.Concat(fileLines, lines)...)
 		r.Packages = append(r.Packages, scanPackage{
 			Package:        p.ImportPath,
 			DefaultGODEBUG: p.DefaultGODEBUG,
@@ -530,7 +538,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
 	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *includeTests, g.FoldFIPS)
-	r.Notes = append(r.Notes, policy.ImportNotes(src.imports)...)
+	r.Notes = append(r.Notes, policy.ImportNotes(src.imports, moduleVersion(base.Module))...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
 		switch w := r.Uses[i].Waived; {
@@ -710,7 +718,7 @@ func (r scanReport) text(w io.Writer) error {
 		return u.Waived != nil || !notRun(u) && (!slices.Contains(counted, u.Class) || slices.Contains(in.FailOn, u.Class))
 	}
 	if slices.ContainsFunc(r.Uses, listed) {
-		fmt.Fprintf(&b, "Uses (evidence: %s, and for a dependency's use, %s or unproven):\n", policy.EvidenceReferenced, policy.EvidenceReachable)
+		fmt.Fprintf(&b, "Uses (evidence: %s, and %s for a dependency's use that an entry point reaches):\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	}
 	byFunc, unreachable, guarded := map[string]map[string]int{}, map[string]int{}, map[string]int{}
 	for _, u := range r.Uses {

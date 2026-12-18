@@ -293,8 +293,10 @@ func (r Rule) SourceURL() (url, section string) {
 	return url, section
 }
 
-// Covers reports whether the rule applies to module version v. An empty v,
-// when the target's module isn't known, gets every rule.
+// Covers reports whether module version v is one the rule's Modules names.
+// An empty v, when the target's module isn't known, gets every rule. For
+// whether a rule applies with v, use ForModule, which also leaves out the
+// rules that apply only when the module isn't known.
 func (r Rule) Covers(v string) bool {
 	return v == "" || slices.Contains(r.Modules, v)
 }
@@ -307,8 +309,24 @@ func (r Rule) ForModule(v string) (Rule, bool) {
 	if v == "" && r.moduleUnknown != "" {
 		return ruleByID(r.moduleUnknown), true
 	}
+	if v != "" && unknownOnly[r.ID] {
+		return r, false
+	}
 	return r, r.Covers(v)
 }
+
+// unknownOnly holds the rules that apply only when the target's module
+// isn't known: those another rule gives way to then. unassessed also
+// applies for other reasons.
+var unknownOnly = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range Rules() {
+		if r.moduleUnknown != "" && r.moduleUnknown != unassessed.ID {
+			m[r.moduleUnknown] = true
+		}
+	}
+	return m
+}()
 
 // matches reports whether the rule covers pkg. A rule ending in "/" covers
 // the package at that path and every package below it.
@@ -1280,31 +1298,37 @@ func ApprovedHashFunc(function string) bool {
 
 // importNotes are Security Policy requirements on the calling application
 // that static analysis can't check, with the packages whose import brings
-// them up.
+// them up and the module versions whose Security Policy has them.
 var importNotes = []struct {
-	pkgs []string
-	note string
+	pkgs, modules []string
+	note          string
 }{
 	{
-		pkgs: []string{"crypto/mlkem", "crypto/hpke"},
+		// Security Policy 5247's §2.7 has nothing for ML-KEM, which §2.10
+		// only lists as a KEM method.
+		pkgs: []string{"crypto/mlkem", "crypto/hpke"}, modules: v126,
 		note: "ML-KEM, directly or in HPKE: Security Policy 5581 (v1.26.0) §2.7 requires the application to choose a parameter set strong enough for its use (SP 800-227 RM2), confirm that the other party owns a static ML-KEM encapsulation key obtained from it (RM3), use an ephemeral key pair for one key establishment only and destroy it after use (RS6), and protect the channel's integrity (RM5). fipsy doesn't check these.",
 	},
 	{
-		pkgs: []string{"crypto/pbkdf2", "golang.org/x/crypto/pbkdf2"},
+		pkgs: []string{"crypto/pbkdf2", "golang.org/x/crypto/pbkdf2"}, modules: allModules,
 		note: "PBKDF2: Security Policy 5581 (v1.26.0) §2.7 and 5247 (v1.0.0 and v1.0.1) §2.7 require keys derived from passwords to be used only in storage applications (IG D.N), and leave the password's length and character set to the application. fipsy doesn't check these.",
 	},
 	{
-		pkgs: []string{"crypto/mldsa"},
+		// ML-DSA isn't in Security Policy 5247: with v1.0.0 and v1.0.1,
+		// crypto/mldsa is a stub.
+		pkgs: []string{"crypto/mldsa"}, modules: v126,
 		note: "ML-DSA with an external μ (crypto.MLDSAMu): Security Policy 5581 (v1.26.0) §2.7 requires μ to come from a module whose SHAKE256 is CAVP certified, such as crypto/sha3 in the Go Cryptographic Module. fipsy doesn't check where μ comes from.",
 	},
 }
 
 // ImportNotes returns the notes for the packages in imports, the import
-// paths of the scanned packages' imports.
-func ImportNotes(imports map[string]bool) []string {
+// paths of the scanned packages' imports, with module version v. With v
+// empty, because the target's module isn't known, every module's notes
+// apply.
+func ImportNotes(imports map[string]bool, v string) []string {
 	var notes []string
 	for _, n := range importNotes {
-		if slices.ContainsFunc(n.pkgs, func(p string) bool { return imports[p] }) {
+		if (v == "" || slices.Contains(n.modules, v)) && slices.ContainsFunc(n.pkgs, func(p string) bool { return imports[p] }) {
 			notes = append(notes, n.note)
 		}
 	}

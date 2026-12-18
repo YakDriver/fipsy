@@ -76,7 +76,7 @@ func ClassifyLinked(funcs, cSymbols []string, deps map[string]string) []Linked {
 		l.Functions = append(l.Functions, s)
 	}
 
-	var out []Linked
+	out := []Linked{}
 	for _, pkg := range slices.Sorted(maps.Keys(byPkg)) {
 		l := byPkg[pkg]
 		slices.Sort(l.Functions)

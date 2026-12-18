@@ -127,7 +127,7 @@ A dependency's use is `unproven` when fipsy can't show that no entry point reach
 - a function named in a cgo `//export` directive;
 - a use whose owner fipsy has no summary of. That happens, for example, when `//line` directives give references in two owners one position, in one package or two.
 
-An unproven use's path starts at the code fipsy can't follow, with the edge `entry point`. A use with no summary has no path.
+An unproven use's path starts at the code fipsy can't follow, with the edge `entry point`, as a path from an entry point does. Its `reach`, `unproven`, tells them apart, and text and SARIF reports label the step as code fipsy can't follow. A use with no summary has no path.
 
 ## Implementations
 
@@ -157,7 +157,7 @@ Each step names a node and the edge from the step before it:
 
 | Edge | Meaning |
 |---|---|
-| `entry point` | First step: a root, or for an unproven use, the code fipsy can't follow. |
+| `entry point` | First step: an entry point, or code fipsy can't follow, such as a function named in a `//go:linkname` directive. An unproven use's path starts at the second. A guarded use's path can start at either. |
 | `calls` | The step before calls this function. |
 | `refers to` | The step before refers to this function or variable without calling it, such as a function value or a variable read. |
 | `uses type` | The step before has an expression of this type. |

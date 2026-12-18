@@ -247,13 +247,15 @@ func TestBuildRules(t *testing.T) {
 	for _, r := range none {
 		ids = append(ids, r.ID)
 	}
-	for _, id := range []string{"module-snapshot", "module-status", "platform", "wasm-startup"} {
+	// module-not-newest compares the module with the newest one.
+	needModule := []string{"module-snapshot", "module-status", "module-not-newest", "platform", "wasm-startup"}
+	for _, id := range needModule {
 		if slices.Contains(ids, id) {
 			t.Errorf("BuildRules(nil) has %s, which needs a module", id)
 		}
 	}
-	if len(none) != len(all)-4 {
-		t.Errorf("BuildRules(nil) has %d rules, want %d", len(none), len(all)-4)
+	if len(none) != len(all)-len(needModule) {
+		t.Errorf("BuildRules(nil) has %d rules, want %d", len(none), len(all)-len(needModule))
 	}
 }
 
