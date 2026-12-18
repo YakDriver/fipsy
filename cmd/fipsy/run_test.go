@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +228,10 @@ func TestRun_golden(t *testing.T) {
 func TestRun_errors(t *testing.T) {
 	t.Parallel()
 
+	otherArch := "amd64"
+	if runtime.GOARCH == "amd64" {
+		otherArch = "arm64"
+	}
 	empty := filepath.Join(t.TempDir(), "empty.json")
 	if err := os.WriteFile(empty, []byte("ok  \texample.com/run/app\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -240,6 +245,8 @@ func TestRun_errors(t *testing.T) {
 		{"both", []string{"--from", empty, "--", "go", "test", "-json"}, "a command or --from, not both"},
 		{"save without command", []string{"--from", empty, "--save", empty}, "--save needs a command"},
 		{"no events", []string{"--from", empty}, "no go test -json events"},
+		// Build constraints can give a line other arguments elsewhere.
+		{"other platform", []string{"--goarch", otherArch, "--", "go", "version"}, "the tests would run on"},
 		// A profile from an earlier run would show what didn't run now.
 		{"stale profile", []string{"--coverprofile", empty, "--", "go", "version"}, "didn't write --coverprofile"},
 		{"sarif", []string{"--format", "sarif", "--from", empty}, `unknown format "sarif"`},
@@ -500,7 +507,6 @@ func testAttributor(uses ...policy.Use) *attributor {
 	listing := []listedPackage{
 		{
 			ImportPath: "example.com/m/app", Dir: "/src/m/app", Module: m, Imports: []string{"crypto/hmac", "example.com/m/internal/helper", "golang.org/x/crypto/pbkdf2"},
-			TestImports: []string{"example.com/m/testhelper"},
 		},
 		{ImportPath: "example.com/m/helper_test", Dir: "/src/m/helper_test", Module: m},
 		{ImportPath: "example.com/m/internal/helper", Dir: "/src/m/internal/helper", Module: m},
@@ -514,6 +520,9 @@ func testAttributor(uses ...policy.Use) *attributor {
 	cfg := analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}}
 	a := newAttributor(scanResult{report: r, root: "/src/m", listing: listing, cfg: cfg}, "/go")
 	a.cover = make([]string, len(uses))
+	// app's tests import testhelper, outside the scanned build, which
+	// imports internal/helper.
+	a.testGraph = map[string][]string{"example.com/m/app": {"example.com/m/testhelper"}, "example.com/m/testhelper": {"example.com/m/internal/helper"}}
 	return a
 }
 
@@ -597,7 +606,10 @@ func TestJudge(t *testing.T) {
 	extTest.Package = "example.com/m/app_test"
 	random := newGCM
 	random.Function = "crypto/cipher.NewGCMWithRandomNonce"
-	helperSHA := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/testhelper", File: "testhelper/h.go", Line: 3, Class: policy.ClassNotAllowed}
+	// internal/helper is linked only through a test-only package.
+	helperSHA := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/internal/helper", File: "example.com/m/internal/helper/h.go", Line: 3, Class: policy.ClassNotAllowed}
+	// Another package's tests aren't in app's test binary.
+	otherTest := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/internal/helper", File: "example.com/m/internal/helper/h_test.go", Line: 3, Class: policy.ClassNotAllowed}
 	tests := []struct {
 		name     string
 		uses     []policy.Use
@@ -614,6 +626,7 @@ func TestJudge(t *testing.T) {
 		{"gcm random nonce", []policy.Use{random}, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true},
 		// The test binary links the tests' imports.
 		{"test import", []policy.Use{helperSHA}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, true},
+		{"another package's test", []policy.Use{otherTest}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{policy.RuleObservedUnexplained}, true},
 		{"test file", nil, []policy.Use{sha}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
 		{"external test package", nil, []policy.Use{extTest}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
 	}
@@ -624,6 +637,9 @@ func TestJudge(t *testing.T) {
 		f := runFailure{Package: "example.com/m/app", Kind: failureError, Message: tt.msg, Findings: []string{}}
 		_, pkg := failureMessage(tt.msg)
 		a.locate(&f, nil, pkg, "")
+		if f.tests {
+			a.candidates(&f, f.Package)
+		}
 		a.judge(&f)
 		if (f.Expected != nil) != tt.expected || !slices.Equal(f.Findings, tt.findings) || f.InBuild != tt.inBuild {
 			t.Errorf("%s: expected %q, findings %q, in build %t; want %t, %q, %t", tt.name, f.Expected, f.Findings, f.InBuild, tt.expected, tt.findings, tt.inBuild)
@@ -645,6 +661,8 @@ func TestAttribute_coverage(t *testing.T) {
 		want string
 	}{
 		{"all finished", map[string]*testPackage{"example.com/m/internal/helper": noTests}, policy.ObservedNotReached},
+		// With -coverpkg, a package can have blocks and no events.
+		{"all finished, coverpkg", map[string]*testPackage{"example.com/m/app": ownOnly}, policy.ObservedNotReached},
 		// With -coverpkg, the binary that panicked could have run it, and a
 		// package with no tests doesn't show whether there was -coverpkg.
 		{"coverpkg unknown", map[string]*testPackage{"example.com/m/app": panicked, "example.com/m/internal/helper": noTests}, policy.ObservedUnknown},
@@ -673,5 +691,34 @@ func TestRunCommand_reproduce(t *testing.T) {
 	// fipsy run adds fips140=only itself.
 	if !strings.Contains(got, "GODEBUG=cryptocustomrand=1 fipsy run ") || !strings.HasSuffix(got, " ./... -- go test -json ./...") {
 		t.Errorf("command = %q", got)
+	}
+}
+
+// TestAttribute_tests checks that every rule's use of one call that
+// panicked names the test.
+func TestAttribute_tests(t *testing.T) {
+	t.Parallel()
+
+	key := policy.Use{Function: "crypto/hmac.New", Package: "example.com/m/app", File: "app/a.go", Line: 10, Column: 7, Rule: "hmac-key", Class: policy.ClassNotAllowed}
+	hash := key
+	hash.Rule = "hmac-hash"
+	a := testAttributor(key, hash)
+	var lines []testLine
+	for _, l := range []string{
+		"panic: crypto/hmac: use of hash functions other than SHA-2 or SHA-3 is not allowed in FIPS 140-only mode [recovered, repanicked]",
+		"", "goroutine 4 [running]:",
+		"crypto/hmac.New(0x1)", "\t/go/src/crypto/hmac/hmac.go:53 +0x144",
+		"example.com/m/app.F()", "\t/src/m/app/a.go:10 +0x7c",
+	} {
+		lines = append(lines, testLine{test: "TestF", text: l})
+	}
+	var res runResult
+	if err := a.attribute(&res, map[string]*testPackage{"example.com/m/app": {result: runPanic, tested: true, lines: lines}}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range a.s.report.Uses {
+		if u.Observed.Result != policy.ObservedFailed || !slices.Equal(u.Observed.Tests, []string{"example.com/m/app.TestF"}) {
+			t.Errorf("%s: observed %+v", u.Rule, u.Observed)
+		}
 	}
 }

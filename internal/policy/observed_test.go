@@ -25,8 +25,10 @@ func TestExpectedRejection(t *testing.T) {
 		{"v1.0.0", pbkdf2, []string{"pbkdf2-key"}, []string{"crypto/pbkdf2.Key"}},
 		// Security Policy 5581 requires 14 bytes too, so it's a finding.
 		{"v1.26.0", pbkdf2, nil, nil},
-		// With the module unknown, every rejection is expected.
-		{"", pbkdf2, []string{"pbkdf2-key"}, []string{"crypto/pbkdf2.Key"}},
+		// With the module unknown, only a rejection of every module is
+		// expected: Security Policy 5581 requires 14-byte PBKDF2 keys.
+		{"", pbkdf2, nil, nil},
+		{"", gcm, []string{"gcm-nonce"}, gcmFuncs},
 		{"v1.26.0", "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", nil, nil},
 	}
 	for _, tt := range tests {

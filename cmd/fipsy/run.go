@@ -107,8 +107,10 @@ type runFailure struct {
 	// Findings are the run checks the failure fails.
 	Findings []string `json:"findings"`
 
-	// pkgs are the packages whose uses can explain the failure.
-	pkgs []string
+	// pkgs are the packages whose uses can explain the failure, and tests
+	// is whether it came from the tested package's test binary.
+	pkgs  []string
+	tests bool
 }
 
 // useRef points at a use in the report's uses.
@@ -192,6 +194,11 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 		res.Mode, res.Command, res.GODEBUG, res.Verified = "command", command, godebug, true
 		if res.GOOS, res.GOARCH, err = hostPlatform(*fl.dir); err != nil {
 			return err
+		}
+		// Build constraints can give the same line other arguments on
+		// another platform.
+		if t := s.report.Target; res.GOOS != t.GOOS || res.GOARCH != t.GOARCH {
+			return fmt.Errorf("%w: the tests would run on %s/%s, and the scan's target is %s/%s: run on the target, or read the target's run with --from", errUsage, res.GOOS, res.GOARCH, t.GOOS, t.GOARCH)
 		}
 		// A profile the command doesn't write is from an earlier run.
 		before, statErr := os.Stat(*coverprofile)
@@ -544,10 +551,13 @@ type attributor struct {
 	// scanned are the scanned packages, whose files the report names
 	// relative to the scanned directory.
 	scanned map[string]bool
+	// testGraph has each package's imports in the tested packages' test
+	// binaries, test variants and test-only packages included, by path.
+	testGraph map[string][]string
 }
 
 func newAttributor(s scanResult, goroot string) *attributor {
-	a := &attributor{s: s, goroot: goroot, byPath: map[string]listedPackage{}, closures: map[string]map[string]bool{}, scanned: map[string]bool{}}
+	a := &attributor{s: s, goroot: goroot, byPath: map[string]listedPackage{}, closures: map[string]map[string]bool{}, scanned: map[string]bool{}, testGraph: map[string][]string{}}
 	for _, p := range s.report.Scope.Packages {
 		a.scanned[p] = true
 	}
@@ -580,7 +590,8 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 		p, ok := pkgs[pkg]
 		switch {
 		case !unfinished:
-			return ok
+			// With -coverpkg, a package can have blocks and no tests.
+			return true
 		case coverpkg || !ownOnly:
 			return false
 		}
@@ -625,8 +636,8 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 			a.locate(&f, frames, msgPkg, l.text)
 			if l.test != "" {
 				explained[l.test] = true
-				if f.Use != nil {
-					if u := a.use(*f.Use); !slices.Contains(u.Observed.Tests, name+"."+l.test) {
+				for _, ref := range f.Uses {
+					if u := a.use(ref); !slices.Contains(u.Observed.Tests, name+"."+l.test) {
 						u.Observed.Tests = append(u.Observed.Tests, name+"."+l.test)
 					}
 				}
@@ -649,6 +660,33 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 			}) {
 				res.OtherFailures++
 			}
+		}
+	}
+
+	// An error's candidates come from its test binary, which links the
+	// tests' imports, and they can be outside the scanned build.
+	var tested []string
+	for _, k := range order {
+		if f := byKey[k]; f.tests && !slices.Contains(tested, f.Package) {
+			tested = append(tested, f.Package)
+		}
+	}
+	if len(tested) > 0 {
+		listing, err := goList(dir, a.s.env, tested, a.s.buildFlags, true)
+		if err != nil {
+			return err
+		}
+		for _, p := range listing {
+			path, _, _ := strings.Cut(p.ImportPath, " ")
+			for _, imp := range p.Imports {
+				imp, _, _ = strings.Cut(imp, " ")
+				a.testGraph[path] = append(a.testGraph[path], imp)
+			}
+		}
+	}
+	for _, k := range order {
+		if f := byKey[k]; f.tests {
+			a.candidates(f, f.Package)
 		}
 	}
 
@@ -770,12 +808,26 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 	for _, fn := range expected {
 		f.pkgs = append(f.pkgs, funcPackage(fn))
 	}
-	// An error comes from the tested package's test binary, which links its
-	// tests' imports too. A use the coverage shows didn't run can't have
-	// failed.
-	tests := f.Kind == failureError && from == f.Package
-	for i, u := range r.Uses {
-		if a.cover[i] != policy.ObservedNotReached && a.related(u, f.pkgs) && a.dependsOn(from, testedPackage(u), tests) {
+	// An error comes from the tested package's test binary, whose graph
+	// attribute loads before it finds the candidates.
+	if f.Kind == failureError && from == f.Package {
+		f.tests = true
+		return
+	}
+	a.candidates(f, from)
+}
+
+// candidates sets f's candidates: the related uses in from or its
+// dependencies, or for an error, in the tested package's test binary.
+// A use the coverage shows didn't run can't have failed, and a test file's
+// use counts only in its own package's test binary.
+func (a *attributor) candidates(f *runFailure, from string) {
+	for i, u := range a.s.report.Uses {
+		test := strings.HasSuffix(u.File, "_test.go")
+		if a.cover[i] == policy.ObservedNotReached || !a.related(u, f.pkgs) || test && (!f.tests || testedPackage(u) != from) {
+			continue
+		}
+		if a.dependsOn(from, testedPackage(u), f.tests) {
 			f.Candidates = append(f.Candidates, refOf(u))
 		}
 	}
@@ -864,18 +916,18 @@ func (a *attributor) related(u policy.Use, pkgs []string) bool {
 }
 
 // dependsOn reports whether package from, or a package it imports, is
-// pkg, with tests its tests' imports too. A package outside the scanned
-// build could import anything.
+// pkg. With tests, the graph is from's test binary's, external test
+// package included. A package outside the scanned build could import
+// anything.
 func (a *attributor) dependsOn(from, pkg string, tests bool) bool {
-	start, ok := a.byPath[from]
-	if !ok {
+	if _, ok := a.byPath[from]; !ok {
 		return true
 	}
 	key := from
 	todo := []string{from}
 	if tests {
 		key += " tests"
-		todo = slices.Concat(todo, start.TestImports, start.XTestImports)
+		todo = append(todo, from+"_test")
 	}
 	deps, ok := a.closures[key]
 	if !ok {
@@ -888,6 +940,9 @@ func (a *attributor) dependsOn(from, pkg string, tests bool) bool {
 			}
 			deps[p] = true
 			todo = append(todo, a.byPath[p].Imports...)
+			if tests {
+				todo = append(todo, a.testGraph[p]...)
+			}
 		}
 		a.closures[key] = deps
 	}

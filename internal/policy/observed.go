@@ -104,10 +104,11 @@ var onlyRejections = []onlyRejection{
 // whose uses can cause it, as types.Func.FullName names them, or nil when no
 // rule does. The same message can come from a use the Security Policy
 // forbids, so a caller has to find a use of one of the functions. An empty
-// v, when the target's module isn't known, gets every rejection.
+// v, when the target's module isn't known, gets only the rejections of
+// every module.
 func ExpectedRejection(v, msg string) (rules, functions []string) {
 	for _, r := range onlyRejections {
-		if (v == "" || slices.Contains(r.modules, v)) && strings.Contains(msg, r.message) {
+		if (slices.Contains(r.modules, v) || v == "" && slices.Equal(r.modules, allModules)) && strings.Contains(msg, r.message) {
 			rules, functions = append(rules, r.rules...), append(functions, r.functions...)
 		}
 	}
