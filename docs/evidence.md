@@ -10,15 +10,19 @@ Every build check finding, use, and linked package in a report has an `evidence`
 | `referenced` | Package syntax and types: a call of a cryptography function, a function value such as `f := hmac.New`, or a method of a type that implements a cryptography interface. | That the source of a scanned package or a dependency refers to the function, and with which arguments, where fipsy can resolve them. | Whether the program reaches the reference or calls it. |
 | `reachable` | `fipsy scan`'s reachability: a path in the source from an entry point to a dependency's use, through calls, function references, package variables, and the methods of the types the code uses. | That such a path exists. | Whether the program takes the path. Reachability overapproximates: input or configuration can keep a path from running. A `crypto/fips140.Enabled()` guard is folded only as [FIPS 140-3 mode guards](reachability.md#fips-140-3-mode-guards) describes. |
 | `linked` | Symbol table or pclntab of the binary, and its C symbols. | That a function implementing cryptography outside the module is in the shipped build for this platform and set of tags. | Whether the function runs, and how it's called. A binary has no arguments, such as key sizes or nonces. |
+| `observed` | `fipsy run`: a panic under `GODEBUG=fips140=only` whose call site is the use ([fipsy run](commands.md#fipsy-run)). | That the run executed the use, and `fips140=only` rejected it. | Uses the tests don't execute, and uses that fail with an error, which has no stack. Code can swallow an error, a panic ends its test binary, and Go describes `fips140=only` as a best-effort mode that may have false positives or false negatives. |
 
 Which results carry which kind:
 
 - Build check findings carry `declared`, in `fipsy scan` and `fipsy binary`.
 - Every use from `fipsy scan` that is a reference in source carries `referenced`. A dependency's implementation use, which stands for a package that a rule classifies in full ([Implementations](reachability.md#implementations)), points at the implementation's code rather than at a reference, so it carries only `reachable`, or no kind when it isn't reachable. A dependency's use whose [reach state](#reach-states) is `reachable` carries `reachable`. A use in the scanned packages never does, because fipsy doesn't check whether anything reaches it. Neither does an `unproven`, `guarded`, or `unreachable` use.
 - Each `fipsy-vet` diagnostic is a `referenced` use. fipsy-vet has no reachability.
+- In `fipsy run`, a use that a panic's call site is also carries `observed`. Its `observed` field holds what the run showed of it, whatever its evidence.
 - `fipsy binary`'s `linked` entries carry `linked`. Only [outside-module](uses.md#classes) rules and [c-crypto](reference/rules.md#c-crypto) apply to linked functions, because every other class depends on how a function is called.
 
-No report combines kinds from both commands. `fipsy scan` reads source and `fipsy binary` reads a binary, so a use is never shown as both referenced and linked. A [waiver](waivers.md) isn't evidence: a use's `waived` field records it, and the use keeps its class and evidence. [Waiver problems](waivers.md#waiver-problems) have no `evidence` list. fipsy never runs the program, so it has no evidence of what a run does.
+No report combines source and binary kinds. `fipsy scan` and `fipsy run` read source and `fipsy binary` reads a binary, so a use is never shown as both referenced and linked. A [waiver](waivers.md) isn't evidence: a use's `waived` field records it, and the use keeps its class and evidence. [Waiver problems](waivers.md#waiver-problems) have no `evidence` list. Only `fipsy run` runs anything, and it runs tests, not the program.
+
+`observed` doesn't change a use's class or reach state, and a scan's `summary` doesn't count it. A use can be `unreachable` and failed, because tests call code that no entry point reaches. A run report counts the uses by class and result in `observed_summary`, and the [run checks](reference/rules.md#run-checks) report where the run and the classes disagree.
 
 ## Build checks
 
