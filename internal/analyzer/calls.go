@@ -876,7 +876,7 @@ func (k *checker) hashKind(e ast.Expr, depth int) (kind int, name string) {
 		fn := funcOf(k.pass, e.Sel)
 		if fn != nil && fn.FullName() == hashNew {
 			_, name := hashArgument(k.pass, e, fn)
-			if _, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok {
+			if _, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.AllDeps, k.cfg.Packages); ok {
 				return hashReported, ""
 			}
 			if k.hashNewApproved(name) {
@@ -1917,7 +1917,7 @@ func (k *checker) cryptoHash(a *argFindings, e ast.Expr, label, bad, unknown str
 		a.notAllowed(bad, label+": "+arg)
 		return 0
 	}
-	if r, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages); ok && instantiates {
+	if r, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.AllDeps, k.cfg.Packages); ok && instantiates {
 		a.notKnown(r.ID, label+": "+arg)
 	}
 	return size
@@ -2065,7 +2065,7 @@ func (k *checker) pssRandom(e ast.Expr) bool {
 // no rule reports it, and every program that links the package keeps the
 // standard library's registration (Config.HashKept).
 func (k *checker) hashNewApproved(name string) bool {
-	_, reported := policy.HashRule(name, k.cfg.Deps, k.cfg.Packages)
+	_, reported := policy.HashRule(name, k.cfg.Deps, k.cfg.AllDeps, k.cfg.Packages)
 	return !reported && k.hashKept(name)
 }
 

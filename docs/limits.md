@@ -94,8 +94,8 @@ See [fipsy-vet](commands.md#fipsy-vet).
 
 ## Dependency versions
 
-- Whether a `golang.org/x/crypto` function forwards to the standard library depends on the Go module's version. `fipsy scan` and `fipsy binary` take it from the build, and `fipsy-vet` from the nearest `go.mod` and `go.work`.
-- A replacement with the same path and a version counts as that version. A replacement with another path, such as a fork, or with a directory counts as not forwarding, and so does a version that isn't valid semver. Their uses are `outside-module`.
+- Whether a `golang.org/x/crypto` function forwards to the standard library depends on the Go module's version. `fipsy scan` and `fipsy binary` take it from the build, and `fipsy-vet` from the nearest `go.mod` and `go.work`. With `GO111MODULE=off`, the go command ignores `go.mod`, so `fipsy-vet` has no versions and counts every `golang.org/x/crypto` package as not forwarding.
+- A replacement with the same path and a version counts as that version. A replacement with another path, such as a fork, or with a directory counts as not forwarding, and so does a version that isn't valid semver, or another module in the build whose path is a prefix of the package's, such as a module `golang.org/x/crypto/sha3`. Their uses are `outside-module`.
 - A pseudo-version counts by semver order: a commit after a tag but before the forwarding release counts as not forwarding. The versions are in [x-hkdf](reference/rules.md#x-hkdf), [x-pbkdf2](reference/rules.md#x-pbkdf2), [x-sha3](reference/rules.md#x-sha3), and [x-ed25519](reference/rules.md#x-ed25519).
 
 ## Policy data

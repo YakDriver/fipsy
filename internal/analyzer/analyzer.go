@@ -26,6 +26,9 @@ type Config struct {
 	// version, an x/crypto function that forwards to the standard library in
 	// later versions counts as implementing the algorithm itself.
 	Deps map[string]string
+	// AllDeps is set when Deps lists every module that provides a package
+	// to the build, so a module it doesn't list isn't in the build.
+	AllDeps bool
 	// Packages holds the build's package paths, as for policy.HashRule, or
 	// is nil when they aren't known.
 	Packages map[string]bool
@@ -151,9 +154,22 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	in := inspector.New(files)
 	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
 	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
+	// forwarding is the declaration of a golang.org/x/crypto function that
+	// forwards to the standard library at this version, while the walk is
+	// in it. Each file has its own range of positions, but the files'
+	// ranges needn't be in the walk's order, so only containment counts.
+	var forwarding *ast.FuncDecl
 	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
+		if forwarding != nil && forwarding.Pos() <= c.Node().Pos() && c.Node().End() <= forwarding.End() {
+			continue
+		}
+		forwarding = nil
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl:
+			if fn, ok := pass.TypesInfo.Defs[n.Name].(*types.Func); ok && policy.Forwards(pass.Pkg.Path(), symbolName(fn), cfg.Deps) {
+				forwarding = n
+				continue
+			}
 			fn, r, ok := implementation(pass, n)
 			if std || !ok {
 				continue
@@ -171,7 +187,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 			if fn := funcOf(pass, n.Sel); fn != nil && fn.FullName() == hashNew {
 				arg, name := hashArgument(pass, n, fn)
 				before := len(uses)
-				if r, ok := policy.HashRule(name, cfg.Deps, cfg.Packages); ok {
+				if r, ok := policy.HashRule(name, cfg.Deps, cfg.AllDeps, cfg.Packages); ok {
 					add(n.Sel.Pos(), fn, arg, "", r)
 				} else if r, ok := policy.ApprovedRule(fn.Pkg().Path(), symbolName(fn), cfg.Module); ok && k.hashKept(name) {
 					add(n.Sel.Pos(), fn, arg, "", r)

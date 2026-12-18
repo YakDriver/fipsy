@@ -922,6 +922,43 @@ func ImplementationRule(pkg string) (Rule, bool) {
 	return Rule{}, false
 }
 
+// Forwards reports whether function fn of package pkg, as in a Go symbol
+// name, is a golang.org/x/crypto function that forwards to the standard
+// library at the version in deps, which is as for RuleFor. Its body is the
+// call it forwards, with its caller's arguments, so the caller's call is the
+// use, and the body's references aren't uses of their own. Only the rule's
+// own package forwards, not the packages below it.
+func Forwards(pkg, fn string, deps map[string]string) bool {
+	return slices.ContainsFunc(rules, func(r Rule) bool {
+		if len(r.forwards) == 0 || pkg != strings.TrimSuffix(r.Package, "/") || !r.forwardsFn(fn) {
+			return false
+		}
+		v, _ := provider(deps, xCrypto, pkg)
+		return !versionBefore(v, r.forwardsFrom)
+	})
+}
+
+// xCrypto is the module whose packages forward to the standard library at
+// some versions.
+const xCrypto = "golang.org/x/crypto"
+
+// provider returns the version in deps of module, which can provide package
+// pkg, and whether any module in deps can: one whose path is pkg's or a
+// prefix of it. When a module other than module can, the version is "",
+// which counts as one fipsy doesn't know.
+func provider(deps map[string]string, module, pkg string) (v string, listed bool) {
+	v = deps[module]
+	for m := range deps {
+		if pkg == m || strings.HasPrefix(pkg, m+"/") {
+			listed = true
+			if m != module {
+				v = ""
+			}
+		}
+	}
+	return v, listed
+}
+
 // RuleFor returns the rule for function fn of package pkg, both as in a Go
 // symbol name ("crypto/md5" and "Sum", or "(*digest).Write"). deps maps module
 // paths to versions, or to "=> path version" for a replacement. ok is false
@@ -932,8 +969,10 @@ func RuleFor(pkg, fn string, deps map[string]string) (r Rule, ok bool) {
 		if !r.matches(pkg) || r.fn != nil && !r.fn(fn) {
 			continue
 		}
-		if r.forwardsFn(fn) && !versionBefore(deps["golang.org/x/crypto"], r.forwardsFrom) {
-			return Rule{}, false
+		if r.forwardsFn(fn) {
+			if v, _ := provider(deps, xCrypto, pkg); !versionBefore(v, r.forwardsFrom) {
+				return Rule{}, false
+			}
 		}
 		return r, true
 	}
@@ -1043,24 +1082,29 @@ var hashPackages = map[string]string{
 // from which they stopped. The rest of x/crypto registers only hashes the
 // module doesn't provide (MD4, RIPEMD-160, BLAKE2), which are findings anyway.
 var hashRegistrars = []struct {
-	pkg, until string
-	hashes     []string
+	module, pkg, until string
+	hashes             []string
 }{
-	{pkg: "golang.org/x/crypto/sha3", until: "v0.44.0", hashes: []string{"SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512"}},
+	{module: "golang.org/x/crypto", pkg: "golang.org/x/crypto/sha3", until: "v0.44.0", hashes: []string{"SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512"}},
 }
 
 // HashRule returns the rule for (crypto.Hash).New on the crypto.Hash constant
 // name, such as "MD5". New returns the implementation registered last, so an
 // approved hash gets the hash-registered rule when a package that registers
 // its own may be in the build. pkgs holds the build's package paths, or is
-// nil when the build isn't known. deps is as for RuleFor.
+// nil when the build isn't known. deps is as for RuleFor. allDeps reports
+// whether deps lists every module that provides a package to the build, as
+// go.mod does from Go 1.17, so that a module it doesn't list isn't in the
+// build.
 //
 // ok is false for an approved hash with no other registration. An empty or
 // unrecognized name gets the hash-unknown rule.
-func HashRule(name string, deps map[string]string, pkgs map[string]bool) (r Rule, ok bool) {
+func HashRule(name string, deps map[string]string, allDeps bool, pkgs map[string]bool) (r Rule, ok bool) {
 	if _, ok := approvedHashes[name]; ok {
 		for _, h := range hashRegistrars {
-			if slices.Contains(h.hashes, name) && (pkgs == nil || pkgs[h.pkg]) && versionBefore(deps["golang.org/x/crypto"], h.until) {
+			v, listed := provider(deps, h.module, h.pkg)
+			inBuild := pkgs[h.pkg] || pkgs == nil && (listed || !allDeps)
+			if slices.Contains(h.hashes, name) && inBuild && versionBefore(v, h.until) {
 				return ruleByID("hash-registered"), true
 			}
 		}

@@ -24,8 +24,8 @@ Some `golang.org/x/crypto` packages forward to the standard library from a given
 
 - The version is the build's `golang.org/x/crypto` version. A replacement with another path or a local directory, or a version that isn't valid, counts as one that doesn't forward.
 - A forwarding function has no `outside-module` rule. A call to it gets the argument checks of its [approved service](reference/approved-services.md), such as [`x-hkdf-5581`](reference/approved-services.md#x-hkdf-5581), when it has one, and is `unassessed` otherwise.
-- These packages aren't [implementations](#implementations), so the rules run on them as on any dependency. Their call into the standard library is a dependency use, classified by the standard library's rules, and its path goes through the wrapper.
-- The wrapper passes its parameters on, so the standard library call's arguments are unknown. For example, `golang.org/x/crypto/hkdf.Extract` calls `crypto/hkdf.Extract(h, secret, salt)`, which is an [`hkdf-unknown`](reference/rules.md#hkdf-unknown) use. When a program reaches it, it fails the scan by default, even when the program's own call to `hkdf.Extract` is approved.
+- These packages aren't [implementations](#implementations), so the rules run on them as on any dependency, except in the forwarding functions themselves at versions that forward. A forwarding function's body is the standard library call it forwards, with its caller's arguments, so the caller's call is the use. For example, `golang.org/x/crypto/hkdf.Extract` calls `crypto/hkdf.Extract(h, secret, salt)`, which isn't a use of its own.
+- The other functions of these packages are dependency code like any other. In `golang.org/x/crypto/hkdf`, for example, `Expand` implements HKDF with `crypto/hmac`, and that call is a use with the standard library's rules.
 
 ## Entry points
 

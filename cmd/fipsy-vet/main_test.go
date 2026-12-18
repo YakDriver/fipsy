@@ -121,6 +121,10 @@ func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 // mldsaGo calls ML-DSA, which only module v1.26.0 has.
 const mldsaGo = "package main\n\nimport \"crypto/mldsa\"\n\nfunc main() { mldsa.GenerateKey(mldsa.MLDSA65()) }\n"
 
+// sha3HashGo makes SHA3-256 with (crypto.Hash).New, which an old
+// golang.org/x/crypto/sha3 in the build would replace.
+const sha3HashGo = "package main\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc main() {\n\t_ = crypto.SHA3_256.New()\n}\n"
+
 // vetCase is a module that fipsy-vet checks and what it should report.
 type vetCase struct {
 	name  string
@@ -226,6 +230,45 @@ func TestVet(t *testing.T) {
 			name:  "-fipsy.config",
 			files: map[string]string{"other.hcl": "policy {\n  fail_on = []\n}\n"},
 			args:  []string{"-fipsy.config=other.hcl"},
+		},
+		{
+			// Since Go 1.17, go.mod lists every module that provides a
+			// package to the build, so no x/crypto/sha3 can register SHA-3.
+			name:       "SHA-3 from crypto.Hash without x/crypto",
+			standalone: true,
+			files:      map[string]string{"main.go": sha3HashGo},
+			notWant:    []string{"SHA3_256"},
+		},
+		{
+			// Before Go 1.17, go.mod needn't list an indirect dependency.
+			name:       "SHA-3 from crypto.Hash with go 1.16",
+			standalone: true,
+			files:      map[string]string{"go.mod": "module demo\n\ngo 1.16\n", "main.go": sha3HashGo},
+			want:       []string{"main.go:9:22: (crypto.Hash).New with crypto.SHA3_256 (unknown)"},
+			failed:     true,
+		},
+		{
+			// In GOPATH mode, go.mod doesn't choose the build's packages.
+			name:       "SHA-3 from crypto.Hash in GOPATH mode",
+			standalone: true,
+			files:      map[string]string{"main.go": sha3HashGo},
+			args:       []string{"GO111MODULE=off"},
+			want:       []string{"main.go:9:22: (crypto.Hash).New with crypto.SHA3_256 (unknown)"},
+			failed:     true,
+		},
+		{
+			// A dependency's go.mod lists its own build's modules, not the
+			// main module's.
+			name: "SHA-3 from crypto.Hash in a dependency",
+			files: map[string]string{
+				"go.mod":     "module demo\n\ngo 1.27.5\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ./lib\n",
+				"main.go":    "package main\n\nimport \"example.com/lib\"\n\nfunc main() { lib.F() }\n",
+				"lib/go.mod": "module example.com/lib\n\ngo 1.27.5\n",
+				"lib/lib.go": "package lib\n\nimport (\n\t\"crypto\"\n\t_ \"crypto/sha3\"\n)\n\nfunc F() {\n\t_ = crypto.SHA3_256.New()\n}\n",
+			},
+			args:   []string{"example.com/lib"},
+			want:   []string{"lib.go:9:22: (crypto.Hash).New with crypto.SHA3_256 (unknown)"},
+			failed: true,
 		},
 		{
 			name:       "ML-DSA with target module v1.0.0",
@@ -430,12 +473,20 @@ replace example.com/r => ../work-r
 		// A local x/crypto, which is a main module of the workspace.
 		"crypto/go.mod": "module golang.org/x/crypto\n\ngo 1.27.5\n",
 	})
+	old := writeModule(t, map[string]string{"go.mod": "module old\n\ngo 1.16\n\nrequire golang.org/x/crypto v0.43.0\n"})
+	none := writeModule(t, map[string]string{"go.mod": "module none\n"})
+	oldWorkspace := writeModule(t, map[string]string{
+		"go.work":  "go 1.27.5\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod": "module a\n\ngo 1.27.5\n",
+		"b/go.mod": "module b\n\ngo 1.16\n",
+	})
 	tests := []struct {
 		name, mod, work string
 		want            map[string]string
+		wantAll         bool
 	}{
 		{
-			name: "module", mod: module,
+			name: "module", mod: module, wantAll: true,
 			want: map[string]string{
 				// The replacement is for another version.
 				"golang.org/x/crypto": "v0.43.0",
@@ -447,6 +498,7 @@ replace example.com/r => ../work-r
 			},
 		},
 		{
+			// The workspace can select versions no go.mod lists.
 			name: "workspace", mod: filepath.Join(workspace, "a"), work: filepath.Join(workspace, "go.work"),
 			want: map[string]string{
 				// The workspace has x/crypto's source, which has no version,
@@ -458,17 +510,25 @@ replace example.com/r => ../work-r
 				"b":             "",
 			},
 		},
+		// Before go 1.17, go.mod needn't list every module in the build. A
+		// go.mod without a go directive is go 1.16.
+		{name: "go 1.16", mod: old, want: map[string]string{"golang.org/x/crypto": "v0.43.0", "old": ""}},
+		{name: "no go directive", mod: none, want: map[string]string{"none": ""}},
+		{
+			name: "workspace with a go 1.16 module", mod: filepath.Join(oldWorkspace, "a"), work: filepath.Join(oldWorkspace, "go.work"),
+			want: map[string]string{"a": "", "b": ""},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := buildDeps(tt.mod, tt.work)
+			got, all, err := buildDeps(tt.mod, tt.work)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !maps.Equal(got, tt.want) {
-				t.Errorf("buildDeps = %v, want %v", got, tt.want)
+			if !maps.Equal(got, tt.want) || all != tt.wantAll {
+				t.Errorf("buildDeps = %v, %t; want %v, %t", got, all, tt.want, tt.wantAll)
 			}
 		})
 	}
@@ -560,7 +620,7 @@ func TestBuildDeps_workspaceVersions(t *testing.T) {
 		"a/go.mod": "module a\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.43.0\n",
 		"b/go.mod": "module b\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n",
 	})
-	got, err := buildDeps(filepath.Join(dir, "a"), filepath.Join(dir, "go.work"))
+	got, _, err := buildDeps(filepath.Join(dir, "a"), filepath.Join(dir, "go.work"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +651,7 @@ func TestBuildDeps_modfile(t *testing.T) {
 			t.Setenv("GOFLAGS", tt.goflags)
 			t.Setenv("GOPROXY", "off")
 			t.Setenv("GOWORK", "off")
-			got, err := buildDeps(dir, "")
+			got, _, err := buildDeps(dir, "")
 			if err != nil {
 				t.Fatal(err)
 			}
