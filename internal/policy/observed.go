@@ -68,34 +68,39 @@ var RunRules = []BuildRule{
 }
 
 // onlyRejection is a failure under fips140=only of a use the Security
-// Policy allows. rules' Only fields explain it.
+// Policy allows. rules' Only fields explain it, and packages are the
+// packages whose uses can cause it.
 type onlyRejection struct {
-	rules   []string
-	modules []string
-	message string
+	rules    []string
+	modules  []string
+	packages []string
+	message  string
 }
+
+const gcmRejection = "crypto/cipher: use of GCM with arbitrary IVs is not allowed in " + OnlyMarker
 
 // onlyRejections are the rejections that the differential test lists as
 // differences.
 var onlyRejections = []onlyRejection{
+	{rules: []string{"gcm-nonce"}, modules: allModules, packages: []string{"crypto/cipher"}, message: gcmRejection},
+	{rules: []string{"hpke-gcm-nonce"}, modules: v10, packages: []string{"crypto/hpke"}, message: gcmRejection},
 	{
-		rules: []string{"gcm-nonce", "hpke-gcm-nonce"}, modules: allModules,
-		message: "crypto/cipher: use of GCM with arbitrary IVs is not allowed in " + OnlyMarker,
-	},
-	{
-		rules: []string{"pbkdf2-key"}, modules: v10,
+		rules: []string{"pbkdf2-key"}, modules: v10, packages: []string{"crypto/pbkdf2"},
 		message: "crypto/pbkdf2: use of keys shorter than 112 bits is not allowed in " + OnlyMarker,
 	},
 }
 
 // ExpectedRejection returns the rules whose Only field explains msg, a
-// failure under fips140=only with module version v, or nil when none does.
-// An empty v, when the target's module isn't known, gets every rejection.
-func ExpectedRejection(v, msg string) []string {
+// failure under fips140=only with module version v, and the packages whose
+// uses can cause it, or nil when no rule does. The same message can come
+// from a use the Security Policy forbids, so a caller has to find a use of
+// one of the packages. An empty v, when the target's module isn't known,
+// gets every rejection.
+func ExpectedRejection(v, msg string) (rules, packages []string) {
 	for _, r := range onlyRejections {
 		if (v == "" || slices.Contains(r.modules, v)) && strings.Contains(msg, r.message) {
-			return slices.Clone(r.rules)
+			rules, packages = append(rules, r.rules...), append(packages, r.packages...)
 		}
 	}
-	return nil
+	return rules, packages
 }

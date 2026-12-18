@@ -13,8 +13,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | no |
 | `outside-module` | Cryptography the module doesn't provide. | 4 | 0 | 0 | 0 | no |
 | `unknown` | A value that decides the class isn't known statically. | 0 | 0 | 0 | 0 | no |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | no |
-| `approved` | An approved service of the module, with every deciding argument known and allowed. | 1 | 0 | 0 | 0 | never |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 2 | 0 | 0 | 0 | no |
+| `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | 0 | 0 | never |
 
 Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
 
@@ -198,6 +198,16 @@ A use is approved only when its function is listed here for the target's module,
 </details>
 
 <details>
+<summary>2 run checks</summary>
+
+| ID | Level | Check | Source |
+|---|---|---|---|
+| `observed-approved` | fail | A panic under GODEBUG=fips140=only has its call site at an approved use, so the run rejected what fipsy approves. | [source](https://go.dev/doc/security/fips140#the-fips140-godebug-option) |
+| `observed-unexplained` | fail | A failure under GODEBUG=fips140=only, outside test code, that no use explains: no use of the failing package, or of an algorithm it names, is anything but approved. | [source](https://go.dev/doc/security/fips140#the-fips140-godebug-option) |
+
+</details>
+
+<details>
 <summary>3 exempt types</summary>
 
 These types implement an interface that a rule covers, but they aren't cryptography, or they only wrap cryptography that a rule classifies where it's made.
@@ -222,9 +232,9 @@ Every use whose class is a finding, or that the policy fails on, by position, th
 
 | Location | Class | Rule | Use | Finding | Reach | Waived |
 |---|---|---|---|---|---|---|
-| `app/app.go:11:17` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
-| `app/app.go:17:14` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
-| `app/app.go:28:12` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
+| `app/app.go:13:17` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
+| `app/app.go:19:14` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
+| `app/app.go:30:12` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 | `panics/panics.go:11:21` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 
 ### Dependency paths
@@ -241,7 +251,7 @@ None.
 
 ### Run under fips140=only
 
-fipsy read a saved run from `testdata/run/disagree.json`. **The stream doesn't record its environment, so GODEBUG=fips140=only is assumed, not verified.** Evidence: observed.
+fipsy read a saved run from `disagree.json`. **The stream doesn't record its environment, so GODEBUG=fips140=only is assumed, not verified.** Evidence: observed.
 
 | Package | Result | Note |
 |---|---|---|
@@ -254,14 +264,14 @@ Uses by class and what the run showed of them. A failed use is a panic's call si
 | `not-allowed` | 0 | 0 | 0 | 0 |
 | `outside-module` | 0 | 2 | 0 | 2 |
 | `unknown` | 0 | 0 | 0 | 0 |
-| `unassessed` | 0 | 0 | 0 | 1 |
-| `approved` | 1 | 0 | 0 | 0 |
+| `unassessed` | 0 | 0 | 0 | 2 |
+| `approved` | 1 | 0 | 0 | 1 |
 
 | Kind | Package | Tests | At | Message | Use or candidates | Run check |
 |---|---|---|---|---|---|---|
-| error | `example.com/run/app` | TestSwallowed | `app/app_test.go:16` | crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode, use NewGCMWithRandomNonce | Candidates: none. Expected: fips140=only rejects this even where the Security Policy allows it (gcm-nonce, hpke-gcm-nonce). | none |
+| error | `example.com/run/app` | TestSwallowed | `app/app_test.go:16` | crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode, use NewGCMWithRandomNonce | Candidates: app/app.go:41:22 aes-5581 (approved). Expected: fips140=only rejects this even where the Security Policy allows it (gcm-nonce). | none |
 | error | `example.com/run/app` | TestErrors | `app/app_test.go:11` | crypto/dsa: use of DSA is not allowed in FIPS 140-only mode | Candidates: none. | **fail** `observed-unexplained` |
-| panic | `example.com/run/app` | TestSum | `app/app.go:22` | crypto/sha256: use of SHA-256 is not allowed in FIPS 140-only mode | `app/app.go:22:14` `sha256-5581` (approved) | **fail** `observed-approved` |
+| panic | `example.com/run/app` | TestSum | `app/app.go:24` | crypto/sha256: use of SHA-256 is not allowed in FIPS 140-only mode | `app/app.go:24:14` `sha256-5581` (approved) | **fail** `observed-approved` |
 
 1 test failed without a fips140=only message, which fipsy can't attribute.
 
@@ -275,6 +285,7 @@ By package and function. The JSON report gives each use's position.
 
 | Package | Rule | Function | Uses |
 |---|---|---|---|
+| `example.com/run/app` | `aes-5581` | `crypto/cipher.NewGCM` | 1 |
 | `example.com/run/app` | `sha256-5581` | `crypto/sha256.Sum256` | 1 |
 
 ### Unassessed uses
@@ -283,6 +294,7 @@ By package and function. The JSON report gives each use's position.
 
 | Package | Rule | Function | Uses |
 |---|---|---|---|
+| `example.com/run/app` | `unassessed` | `crypto/aes.NewCipher` | 1 |
 | `example.com/run/panics` | `unassessed` | `crypto/hmac.New` | 1 |
 
 ## Exceptions
@@ -317,9 +329,9 @@ Notes:
 - **Config:** `none`
 - **Policy:** fail on no class; test files excluded; required module `none`; entry points `auto` (exported)
 
-Run it in the directory fipsy ran in, with the same source, config, and module cache. Patterns and GOFLAGS paths are relative to the `-C` directory if it had one, and so is where the tests run, while the stream and profile paths are relative to where fipsy ran. The scan runs offline, so the same inputs and the same stream and profile give the same report. Tests needn't give the same stream twice, so to repeat a report, save the stream with `--save` and read it with `--from`.
+Run it in the directory the scan ran in, which is its `-C` directory if it had one: patterns, GOFLAGS paths, and the stream and profile paths are relative to it, and the tests run there. Use the same source, config, and module cache. The scan runs offline, so the same inputs, stream, and profile give the same report. Tests needn't give the same stream twice, so to repeat a report, save the stream with `--save` and read it with `--from`.
 
 ```sh
-GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy run --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --entry-points auto --fail-on '' --date 2026-12-14 --coverprofile testdata/run/disagree.cover --from testdata/run/disagree.json ./...
+GOAMD64=v1 GOWORK=off CGO_ENABLED=0 GOEXPERIMENT='' GOFLAGS='' fipsy run --format markdown --gofips140 v1.26.0-cd900eea --goos linux --goarch amd64 --tags '' --include-tests=false --entry-points auto --fail-on '' --date 2026-12-14 --coverprofile disagree.cover --from disagree.json ./...
 ```
 

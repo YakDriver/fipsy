@@ -211,9 +211,9 @@ A use's `result` is one of:
 |---|---|
 | `mode` | `command` when fipsy ran the command, or `from` when it read a saved stream. |
 | `command` | Optional. The command, for `command`. |
-| `from` | Optional. The stream file, for `from`, as given. |
+| `from` | Optional. The stream file, for `from`, relative to the scanned directory. |
 | `stream_sha256` | SHA-256 of the `go test -json` stream. |
-| `coverprofile` | The coverage profile, as given, or empty. |
+| `coverprofile` | The coverage profile, relative to the scanned directory, or empty. |
 | `coverprofile_sha256` | Optional. SHA-256 of the profile. |
 | `GODEBUG` | What fipsy set for the command, or empty for `from`. |
 | `godebug_verified` | Whether fipsy set `fips140=only` itself. It's false for a saved stream. |
@@ -232,9 +232,9 @@ A use's `result` is one of:
 | `message` | The message, from the prefix of the package that rejected the operation. |
 | `file`, `line` | A panic's call site, or the test log line that printed an error. Empty when there's neither. |
 | `in_build` | False when the failure counts against no use: a panic in test code or outside the scanned build, an error in a tested package outside the scanned build, or an error that only the tested package's test files can explain. |
-| `use` | Optional. The use at a panic's call site, with `file`, `line`, `column`, `rule`, and `class`. |
+| `use` | Optional. The one use at a panic's call site, with `file`, `line`, `column`, `rule`, and `class`. |
 | `candidates` | Without `use`, the uses that could have failed, each as `use` is. |
-| `expected` | Optional. The rules whose `only` field explains the failure: one that `fips140=only` rejects even where the Security Policy allows it. |
+| `expected` | Optional. The rules whose `only` field explains the failure: one that `fips140=only` rejects even where the Security Policy allows it, with a use that can cause it as `use` or a candidate. |
 | `findings` | Run checks the failure fails. |
 
 ### Binary report
@@ -331,7 +331,7 @@ A scan's audit summary has these sections:
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
 | Reproduce | fipsy and the Go toolchain, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
 
-A run's audit summary is a scan's, titled `fipsy run report`. Its Summary adds the failures that fail a run check. Its Results add a Run under fips140=only section, before Waiver problems: the run, the packages' results, the uses by class and result, and the failures. Its Limitations add `observed`. Its Reproduce gives the `fipsy run` command.
+A run's audit summary is a scan's, titled `fipsy run report`. Its Summary adds the failures that fail a run check, and its Criteria the run checks. Its Results add a Run under fips140=only section, before Waiver problems: the run, the packages' results, the uses by class and result, and the failures. Its Limitations add `observed`. Its Reproduce gives the `fipsy run` command.
 
 A binary's audit summary has the same sections. Its Summary says that linked packages don't change the result. Its Scope names the file, its SHA-256, and the main Go module. Its Results have the build settings and the packages linked outside the module. Its Exceptions say that `fipsy binary` doesn't apply waivers. Its Reproduce gives the file's SHA-256 and the command.
 

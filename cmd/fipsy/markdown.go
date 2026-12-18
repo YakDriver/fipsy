@@ -239,6 +239,15 @@ func mdCriteria(b *strings.Builder, c criteria, module string) {
 		}
 		mdTable(b, []string{"ID", "Class", "Reason", "Source"}, rows)
 	})
+	if len(c.Run) > 0 {
+		mdDetails(b, count(len(c.Run), "run check"), func() {
+			var rows [][]string
+			for _, r := range c.Run {
+				rows = append(rows, []string{mdCode(r.ID), md(r.Level), md(r.Check), mdSource(r.Source)})
+			}
+			mdTable(b, []string{"ID", "Level", "Check", "Source"}, rows)
+		})
+	}
 	var exempt [][]string
 	for _, r := range other {
 		for _, e := range r.Exempt {
@@ -612,7 +621,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	if r.Run == nil {
 		b.WriteString("\nRun it in the directory the scan ran in, which is its `-C` directory if it had one: patterns and GOFLAGS paths are relative to it. Use the same source, config, and module cache. The scan runs offline, so the same inputs give the same report.\n\n")
 	} else {
-		b.WriteString("\nRun it in the directory fipsy ran in, with the same source, config, and module cache. Patterns and GOFLAGS paths are relative to the `-C` directory if it had one, and so is where the tests run, while the stream and profile paths are relative to where fipsy ran. The scan runs offline, so the same inputs and the same stream and profile give the same report. Tests needn't give the same stream twice, so to repeat a report, save the stream with `--save` and read it with `--from`.\n\n")
+		b.WriteString("\nRun it in the directory the scan ran in, which is its `-C` directory if it had one: patterns, GOFLAGS paths, and the stream and profile paths are relative to it, and the tests run there. Use the same source, config, and module cache. The scan runs offline, so the same inputs, stream, and profile give the same report. Tests needn't give the same stream twice, so to repeat a report, save the stream with `--save` and read it with `--from`.\n\n")
 	}
 	command, err := r.command()
 	if err != nil {

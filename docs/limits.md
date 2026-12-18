@@ -107,6 +107,8 @@ See [fipsy-vet](commands.md#fipsy-vet).
 - A saved stream doesn't record its environment. With `--from`, fipsy assumes `fips140=only` and can't check it.
 - Under `fips140=only`, `crypto/tls` refuses settings that aren't approved with errors that have no marker, so fipsy counts those failures but can't attribute them.
 - Coverage covers only the packages the tests instrument: dependencies need `-coverpkg`.
+- A stack has no column, so two calls of one function on a line are both candidates, and neither gets `observed` evidence.
+- fipsy sets the scan's `GOFIPS140` and tags for the command, but can't see build flags in the command's arguments, such as `-tags` or `-overlay`.
 
 ## Policy data
 

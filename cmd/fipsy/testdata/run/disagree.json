@@ -29,7 +29,7 @@ go test: a line that isn't JSON
 {"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"crypto/sha256.Sum256({0x3, 0x1, 0x1})\n"}
 {"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\tcrypto/sha256/sha256.go:40 +0x144\n"}
 {"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"example.com/run/app.Sum()\n"}
-{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\texample.com/run/app/app.go:22 +0x7c\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\texample.com/run/app/app.go:24 +0x7c\n"}
 {"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"example.com/run/app.TestSum(0x4?)\n"}
 {"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\texample.com/run/app/app_test.go:6 +0x1c\n"}
 {"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"testing.tRunner(0x4, 0x5)\n"}

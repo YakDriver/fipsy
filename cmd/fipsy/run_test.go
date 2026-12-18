@@ -109,8 +109,8 @@ func TestRun_command(t *testing.T) {
 	for _, c := range e.Candidates {
 		cands = append(cands, c.Line)
 	}
-	if e.File != "app/app_test.go" || e.Line != 11 || e.Use != nil || !slices.Equal(cands, []int{11, 17}) || len(e.Findings) != 0 {
-		t.Errorf("error = %+v, want candidates at lines 11 and 17", e)
+	if e.File != "app/app_test.go" || e.Line != 11 || e.Use != nil || !slices.Equal(cands, []int{13, 19}) || len(e.Findings) != 0 {
+		t.Errorf("error = %+v, want candidates at lines 13 and 19", e)
 	}
 
 	// Test code's panic and error count against no use.
@@ -128,9 +128,10 @@ func TestRun_command(t *testing.T) {
 		fn   string
 		want string
 	}{
-		{"app/app.go", 22, "crypto/sha256.Sum256", policy.ObservedReached},
-		{"app/app.go", 17, "crypto/sha1.New", policy.ObservedReached},
-		{"app/app.go", 28, "crypto/sha1.Sum", policy.ObservedNotReached},
+		{"app/app.go", 24, "crypto/sha256.Sum256", policy.ObservedReached},
+		{"app/app.go", 41, "crypto/cipher.NewGCM", policy.ObservedNotReached},
+		{"app/app.go", 19, "crypto/sha1.New", policy.ObservedReached},
+		{"app/app.go", 30, "crypto/sha1.Sum", policy.ObservedNotReached},
 		{"panics/panics.go", 11, "crypto/sha1.New", policy.ObservedUnknown},
 	} {
 		if u := useAt(t, r, tt.file, tt.line, tt.fn); u.Observed == nil || u.Observed.Result != tt.want {
@@ -138,7 +139,7 @@ func TestRun_command(t *testing.T) {
 		}
 	}
 	approved := r.ObservedSummary[slices.IndexFunc(r.ObservedSummary, func(c observedCount) bool { return c.Class == policy.ClassApproved })]
-	if approved != (observedCount{Class: policy.ClassApproved, Reached: 1}) {
+	if approved != (observedCount{Class: policy.ClassApproved, Reached: 1, NotReached: 1}) {
 		t.Errorf("approved observed = %+v", approved)
 	}
 
@@ -180,7 +181,7 @@ func TestRun_disagree(t *testing.T) {
 		t.Errorf("verified %t, other failures %d", r.Run.Verified, r.Run.OtherFailures)
 	}
 	// A panic ends app's binary, so a block it didn't count is unknown.
-	if u := useAt(t, r, "app/app.go", 28, "crypto/sha1.Sum"); u.Observed.Result != policy.ObservedUnknown {
+	if u := useAt(t, r, "app/app.go", 30, "crypto/sha1.Sum"); u.Observed.Result != policy.ObservedUnknown {
 		t.Errorf("untested use observed %+v, want unknown", u.Observed)
 	}
 }
@@ -387,20 +388,6 @@ func TestFuncNames(t *testing.T) {
 			t.Errorf("frameName(%q) = %q, want %q", tt.fn, got, tt.frame)
 		}
 	}
-	for _, tt := range []struct {
-		use, fn string
-		want    bool
-	}{
-		{"crypto/hmac.New", "crypto/hmac.New", true},
-		{"crypto/sha1.New", "crypto/hmac.New", false},
-		{"(hash.Hash).Sum", "crypto/sha1.(*digest).Sum", true},
-		{"(hash.Hash).Write", "crypto/sha1.(*digest).Sum", false},
-		{"(*gopkg.in/yaml.v3.T).M", "gopkg.in/yaml%2ev3.(*T).M", true},
-	} {
-		if got := sameFunc(tt.use, tt.fn); got != tt.want {
-			t.Errorf("sameFunc(%q, %q) = %t, want %t", tt.use, tt.fn, got, tt.want)
-		}
-	}
 }
 
 func TestRunEnv(t *testing.T) {
@@ -409,17 +396,21 @@ func TestRunEnv(t *testing.T) {
 	tests := []struct {
 		environ     []string
 		gofips140   string
+		buildFlags  []string
 		want        []string
 		wantGODEBUG string
 	}{
-		{[]string{"HOME=/h"}, "", []string{"HOME=/h", "GODEBUG=fips140=only"}, "fips140=only"},
-		{[]string{"GODEBUG=fips140=on,x=1", "GOFIPS140=v1.0.0"}, "v1.26.0", []string{"GODEBUG=fips140=on,x=1,fips140=only", "GOFIPS140=v1.26.0"}, "fips140=on,x=1,fips140=only"},
-		{[]string{"GODEBUG=", "GOFIPS140=v1.0.0"}, "", []string{"GOFIPS140=v1.0.0", "GODEBUG=fips140=only"}, "fips140=only"},
+		{[]string{"HOME=/h"}, "", nil, []string{"HOME=/h", "GODEBUG=fips140=only"}, "fips140=only"},
+		{[]string{"GODEBUG=fips140=on,x=1", "GOFIPS140=v1.0.0"}, "v1.26.0", nil, []string{"GODEBUG=fips140=on,x=1,fips140=only", "GOFIPS140=v1.26.0"}, "fips140=on,x=1,fips140=only"},
+		{[]string{"GODEBUG=", "GOFIPS140=v1.0.0", "GOFLAGS=-mod=mod"}, "", nil, []string{"GOFIPS140=v1.0.0", "GOFLAGS=-mod=mod", "GODEBUG=fips140=only"}, "fips140=only"},
+		// The scan's tags come last in GOFLAGS, where the last -tags wins.
+		{[]string{"GOFLAGS=-tags=a -mod=mod"}, "", []string{"-tags=b,c"}, []string{"GODEBUG=fips140=only", "GOFLAGS=-tags=a -mod=mod -tags=b,c"}, "fips140=only"},
+		{nil, "", []string{"-tags="}, []string{"GODEBUG=fips140=only", "GOFLAGS=-tags="}, "fips140=only"},
 	}
 	for _, tt := range tests {
-		got, godebug := runEnv(tt.environ, tt.gofips140)
+		got, godebug := runEnv(tt.environ, tt.gofips140, tt.buildFlags)
 		if !slices.Equal(got, tt.want) || godebug != tt.wantGODEBUG {
-			t.Errorf("runEnv(%q, %q) = %q, %q, want %q, %q", tt.environ, tt.gofips140, got, godebug, tt.want, tt.wantGODEBUG)
+			t.Errorf("runEnv(%q, %q, %q) = %q, %q, want %q, %q", tt.environ, tt.gofips140, tt.buildFlags, got, godebug, tt.want, tt.wantGODEBUG)
 		}
 	}
 }
@@ -459,7 +450,8 @@ func TestReadStream(t *testing.T) {
 {"Action":"fail","Package":"b"}
 {"Action":"fail","Package":"c","FailedBuild":"c"}
 {"Action":"skip","Package":"d"}
-{"Action":"output","Package":"e","Output":"no newline"}
+{"Action":"output","Package":"e","Output":"\tcoverage: 0.0% of statements"}
+{"Action":"pass","Package":"e"}
 `
 	pkgs, err := readStream([]byte(stream))
 	if err != nil {
@@ -469,16 +461,134 @@ func TestReadStream(t *testing.T) {
 	for name, p := range pkgs {
 		got[name] = p.result
 	}
-	want := map[string]string{"a": runFail, "b": runPanic, "c": runBuildFail, "d": runSkip, "e": ""}
+	want := map[string]string{"a": runFail, "b": runPanic, "c": runBuildFail, "d": runSkip, "e": runPass}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("results = %q, want %q", got, want)
 	}
 	a := pkgs["a"]
 	wantLines := []testLine{{"TestA", "part one"}, {"TestA", "part two"}, {"", "coverage: 50.0% of statements in ./..."}}
-	if !reflect.DeepEqual(a.lines, wantLines) || !slices.Equal(a.failed, []string{"TestA"}) || !a.coverpkg || pkgs["b"].coverpkg {
+	if !reflect.DeepEqual(a.lines, wantLines) || !slices.Equal(a.failed, []string{"TestA"}) || !a.covered || !a.coverpkg {
 		t.Errorf("a = %+v", a)
 	}
-	if !reflect.DeepEqual(pkgs["e"].lines, []testLine{{"", "no newline"}}) {
-		t.Errorf("e lines = %+v", pkgs["e"].lines)
+	// A binary that exits early, as log.Fatal makes it, writes no coverage.
+	if b := pkgs["b"]; b.covered || finished(b) {
+		t.Errorf("b = %+v, want no coverage", b)
+	}
+	if e := pkgs["e"]; !reflect.DeepEqual(e.lines, []testLine{{"", "\tcoverage: 0.0% of statements"}}) || !finished(e) || e.coverpkg {
+		t.Errorf("e = %+v", e)
+	}
+
+	// A stream cut short has a package with no result.
+	if _, err := readStream([]byte(`{"Action":"start","Package":"a"}` + "\n")); err == nil || !strings.Contains(err.Error(), "no result for package a") {
+		t.Errorf("readStream of a cut stream: %v", err)
+	}
+}
+
+// testAttributor returns an attributor over uses, in a build of the main
+// module example.com/m at /src/m, scanned from there, with its packages
+// app, app/helper_test, a package whose path ends in _test, and
+// internal/helper, a dependency the scan didn't match.
+func testAttributor(uses ...policy.Use) *attributor {
+	m := &listedModule{Path: "example.com/m", Main: true, Dir: "/src/m"}
+	listing := []listedPackage{
+		{ImportPath: "example.com/m/app", Dir: "/src/m/app", Module: m, Imports: []string{"crypto/hmac", "example.com/m/internal/helper"}},
+		{ImportPath: "example.com/m/helper_test", Dir: "/src/m/helper_test", Module: m},
+		{ImportPath: "example.com/m/internal/helper", Dir: "/src/m/internal/helper", Module: m},
+		{ImportPath: "crypto/hmac", Standard: true},
+	}
+	r := scanReport{Uses: uses, Scope: scanScope{Packages: []string{"example.com/m/app", "example.com/m/helper_test"}}}
+	a := newAttributor(scanResult{report: r, root: "/src/m", listing: listing}, "/go")
+	a.cover = make([]string, len(uses))
+	return a
+}
+
+func TestLocate(t *testing.T) {
+	t.Parallel()
+
+	hmacAt := func(pkg, file string, line, col int, class string) policy.Use {
+		return policy.Use{Function: "crypto/hmac.New", Package: pkg, File: file, Line: line, Column: col, Class: class, Rule: "r"}
+	}
+	stack := func(fn, file string, line int) []frame {
+		return []frame{{fn: "crypto/hmac.New", file: "/go/src/crypto/hmac/hmac.go", line: 53}, {fn: fn, file: file, line: line}}
+	}
+	tests := []struct {
+		name    string
+		uses    []policy.Use
+		frames  []frame
+		inBuild bool
+		use     bool
+		cands   int
+	}{
+		{"one use", []policy.Use{hmacAt("example.com/m/app", "app/a.go", 10, 7, policy.ClassApproved)}, stack("example.com/m/app.F", "/src/m/app/a.go", 10), true, true, 0},
+		// A stack has no column, so either call could have panicked.
+		{"two on the line", []policy.Use{
+			hmacAt("example.com/m/app", "app/a.go", 10, 7, policy.ClassApproved),
+			hmacAt("example.com/m/app", "app/a.go", 10, 40, policy.ClassNotAllowed),
+		}, stack("example.com/m/app.F", "/src/m/app/a.go", 10), true, false, 2},
+		// A package whose path ends in _test isn't an external test.
+		{"package named _test", []policy.Use{hmacAt("example.com/m/helper_test", "helper_test/h.go", 5, 2, policy.ClassApproved)}, stack("example.com/m/helper_test.F", "/src/m/helper_test/h.go", 5), true, true, 0},
+		// A dependency in the main module is named within its module.
+		{"main module dependency", []policy.Use{hmacAt("example.com/m/internal/helper", "example.com/m/internal/helper/h.go", 3, 2, policy.ClassApproved)}, stack("example.com/m/internal/helper.F", "/src/m/internal/helper/h.go", 3), true, true, 0},
+		{"trimpath", []policy.Use{hmacAt("example.com/m/app", "app/a.go", 10, 7, policy.ClassApproved)}, stack("example.com/m/app.F", "example.com/m/app/a.go", 10), true, true, 0},
+		{"external test", nil, stack("example.com/m/app_test.TestF", "/src/m/app/a_test.go", 8), false, false, 0},
+	}
+	for _, tt := range tests {
+		a := testAttributor(tt.uses...)
+		f := runFailure{Package: "example.com/m/app", Kind: failurePanic, Message: "crypto/hmac: use of hash functions other than SHA-2 or SHA-3 is not allowed in FIPS 140-only mode"}
+		a.locate(&f, tt.frames, "crypto/hmac", "")
+		if f.InBuild != tt.inBuild || (f.Use != nil) != tt.use || len(f.Candidates) != tt.cands {
+			t.Errorf("%s: in build %t, use %+v, candidates %+v; want %t, %t, %d", tt.name, f.InBuild, f.Use, f.Candidates, tt.inBuild, tt.use, tt.cands)
+		}
+	}
+
+	// A method of another type with the same name isn't the call.
+	a := testAttributor(policy.Use{Function: "(*crypto/rsa.PrivateKey).Sign", Package: "example.com/m/app", File: "app/a.go", Line: 4, Class: policy.ClassApproved})
+	f := runFailure{Package: "example.com/m/app", Kind: failurePanic}
+	a.locate(&f, []frame{{fn: "crypto/ecdsa.(*PrivateKey).Sign", file: "/go/src/crypto/ecdsa/ecdsa.go", line: 1}, {fn: "example.com/m/app.F", file: "/src/m/app/a.go", line: 4}}, "crypto/ecdsa", "")
+	if f.Use != nil {
+		t.Errorf("ecdsa's Sign matched rsa's: %+v", f.Use)
+	}
+
+	// In a module whose path has no dot, a frame outside GOROOT isn't the
+	// standard library's.
+	if a.standard(frame{fn: "app_test.TestX", file: "/src/app/a_test.go"}) || !a.standard(frame{fn: "testing.tRunner", file: "testing/testing.go"}) {
+		t.Error("standard: a dotless module's absolute frame, or -trimpath's testing frame, is wrong")
+	}
+}
+
+func TestJudge(t *testing.T) {
+	t.Parallel()
+
+	gcm := "crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode, use NewGCMWithRandomNonce"
+	newGCM := policy.Use{Function: "crypto/cipher.NewGCM", Package: "example.com/m/app", File: "app/a.go", Line: 3, Class: policy.ClassApproved, Rule: "aes-5581"}
+	sha := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/app", File: "app/a_test.go", Line: 3, Class: policy.ClassNotAllowed}
+	extTest := sha
+	extTest.Package = "example.com/m/app_test"
+	tests := []struct {
+		name     string
+		uses     []policy.Use
+		testUses []policy.Use
+		msg      string
+		expected bool
+		findings []string
+		inBuild  bool
+	}{
+		// The message alone doesn't show the Security Policy allows it.
+		{"gcm without a use", nil, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true},
+		{"gcm decryption", []policy.Use{newGCM}, nil, gcm, true, []string{}, true},
+		{"test file", nil, []policy.Use{sha}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
+		{"external test package", nil, []policy.Use{extTest}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
+	}
+	for _, tt := range tests {
+		a := testAttributor(tt.uses...)
+		a.s.report.Module = &policy.Module{Version: "v1.26.0"}
+		a.testUses = tt.testUses
+		f := runFailure{Package: "example.com/m/app", Kind: failureError, Message: tt.msg, Findings: []string{}}
+		_, pkg := failureMessage(tt.msg)
+		a.locate(&f, nil, pkg, "")
+		a.judge(&f)
+		if (f.Expected != nil) != tt.expected || !slices.Equal(f.Findings, tt.findings) || f.InBuild != tt.inBuild {
+			t.Errorf("%s: expected %q, findings %q, in build %t; want %t, %q, %t", tt.name, f.Expected, f.Findings, f.InBuild, tt.expected, tt.findings, tt.inBuild)
+		}
 	}
 }

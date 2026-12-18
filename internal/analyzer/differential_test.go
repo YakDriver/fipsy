@@ -174,7 +174,7 @@ func TestDifferential(t *testing.T) {
 					// fipsy run doesn't report the rejections listed here, and
 					// only those, when fipsy reports nothing else for the use.
 					if outcome == "rejected" && len(rules) == 0 {
-						expected := policy.ExpectedRejection(module, got.msg)
+						expected, _ := policy.ExpectedRejection(module, got.msg)
 						switch {
 						case listed && !slices.Contains(expected, d.rule):
 							t.Errorf("%s: policy.ExpectedRejection(%s, %q) = %q, want %s", name, module, got.msg, expected, d.rule)

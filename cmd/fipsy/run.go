@@ -155,14 +155,32 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res := runResult{Mode: "from", From: *from, Coverprofile: *coverprofile}
+	// The report names files relative to the scanned directory, so its
+	// command repeats there.
+	inRoot := func(file string) (string, error) {
+		if file == "" {
+			return "", nil
+		}
+		abs, err := filepath.Abs(file)
+		if err != nil {
+			return "", err
+		}
+		return rootPath(s.root, abs), nil
+	}
+	res := runResult{Mode: "from"}
+	if res.From, err = inRoot(*from); err != nil {
+		return err
+	}
+	if res.Coverprofile, err = inRoot(*coverprofile); err != nil {
+		return err
+	}
 	var stream []byte
 	if *from != "" {
 		if stream, err = os.ReadFile(*from); err != nil {
 			return err
 		}
 	} else {
-		env, godebug := runEnv(os.Environ(), s.env["GOFIPS140"])
+		env, godebug := runEnv(os.Environ(), s.env["GOFIPS140"], s.buildFlags)
 		res.Mode, res.Command, res.GODEBUG, res.Verified = "command", command, godebug, true
 		if res.GOOS, res.GOARCH, err = hostPlatform(*fl.dir); err != nil {
 			return err
@@ -212,10 +230,12 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 }
 
 // runEnv returns environ with fips140=only last in GODEBUG, where the last
-// setting wins, and GOFIPS140 replaced by gofips140 when it isn't empty, so
-// the run tests the module the scan assessed. It returns GODEBUG too.
-func runEnv(environ []string, gofips140 string) (env []string, godebug string) {
+// setting wins, GOFIPS140 replaced by gofips140 when it isn't empty, and
+// buildFlags, the scan's -tags, last in GOFLAGS, so the tests build what
+// the scan assessed. It returns GODEBUG too.
+func runEnv(environ []string, gofips140 string, buildFlags []string) (env []string, godebug string) {
 	godebug = "fips140=only"
+	goflags := strings.Join(buildFlags, " ")
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
 		switch {
@@ -226,12 +246,20 @@ func runEnv(environ []string, gofips140 string) (env []string, godebug string) {
 			continue
 		case k == "GOFIPS140" && gofips140 != "":
 			continue
+		case k == "GOFLAGS" && goflags != "":
+			if v != "" {
+				goflags = v + " " + goflags
+			}
+			continue
 		}
 		env = append(env, kv)
 	}
 	env = append(env, "GODEBUG="+godebug)
 	if gofips140 != "" {
 		env = append(env, "GOFIPS140="+gofips140)
+	}
+	if goflags != "" {
+		env = append(env, "GOFLAGS="+goflags)
 	}
 	return env, godebug
 }
@@ -288,20 +316,22 @@ type testPackage struct {
 	failed []string
 	// pending is output not yet ended by a newline.
 	pending testLine
-	// coverpkg is whether the package's coverage covers packages given
-	// by -coverpkg, as its "coverage: ... of statements in" line says.
-	coverpkg bool
+	// covered is whether the test binary wrote its coverage, as its
+	// "coverage:" line says, and coverpkg whether that covers the packages
+	// -coverpkg gives, as "coverage: ... of statements in" says.
+	covered, coverpkg bool
 }
 
-// finished reports whether p's test binary ran to its end, and so wrote
-// its coverage.
+// finished reports whether p's test binary wrote its coverage. A binary
+// that panics or exits early, as log.Fatal does, doesn't.
 func finished(p *testPackage) bool {
-	return p.result != runPanic && p.result != runBuildFail
+	return p.covered && p.result != runPanic && p.result != runBuildFail
 }
 
 // readStream reads a go test -json stream into its packages. Lines that
 // aren't JSON, such as a build tool's own output, are skipped. A stream with
-// no test events is an error, because there'd be nothing to report.
+// no test events is an error, because there'd be nothing to report, and so
+// is a package with no result, because the stream was cut short.
 func readStream(b []byte) (map[string]*testPackage, error) {
 	pkgs := map[string]*testPackage{}
 	for line := range bytes.Lines(b) {
@@ -342,7 +372,11 @@ func readStream(b []byte) (map[string]*testPackage, error) {
 	if len(pkgs) == 0 {
 		return nil, errors.New("the run has no go test -json events: run go test with -json")
 	}
-	for _, p := range pkgs {
+	for _, name := range slices.Sorted(maps.Keys(pkgs)) {
+		p := pkgs[name]
+		if p.result == "" {
+			return nil, fmt.Errorf("the run has no result for package %s: the stream is incomplete", name)
+		}
 		if p.pending.text != "" {
 			p.lines = append(p.lines, p.pending)
 		}
@@ -352,9 +386,12 @@ func readStream(b []byte) (map[string]*testPackage, error) {
 		}) {
 			p.result = runPanic
 		}
-		p.coverpkg = slices.ContainsFunc(p.lines, func(l testLine) bool {
-			return l.test == "" && strings.HasPrefix(l.text, "coverage: ") && strings.Contains(l.text, " of statements in ")
-		})
+		for _, l := range p.lines {
+			if i := strings.Index(l.text, "coverage: "); l.test == "" && i >= 0 {
+				p.covered = true
+				p.coverpkg = p.coverpkg || strings.Contains(l.text[i:], " of statements in ")
+			}
+		}
 	}
 	return pkgs, nil
 }
@@ -487,10 +524,16 @@ type attributor struct {
 	testUses []policy.Use
 	// cover is each use's result from the coverage profile.
 	cover []string
+	// scanned are the scanned packages, whose files the report names
+	// relative to the scanned directory.
+	scanned map[string]bool
 }
 
 func newAttributor(s scanResult, goroot string) *attributor {
-	a := &attributor{s: s, goroot: goroot, byPath: map[string]listedPackage{}, closures: map[string]map[string]bool{}}
+	a := &attributor{s: s, goroot: goroot, byPath: map[string]listedPackage{}, closures: map[string]map[string]bool{}, scanned: map[string]bool{}}
+	for _, p := range s.report.Scope.Packages {
+		a.scanned[p] = true
+	}
 	for _, p := range s.listing {
 		a.byPath[p.ImportPath] = p
 	}
@@ -505,13 +548,13 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 	unfinished, coverpkg := false, false
 	for _, name := range slices.Sorted(maps.Keys(pkgs)) {
 		p := pkgs[name]
-		res.Packages = append(res.Packages, runPackage{Package: name, Result: cmp.Or(p.result, runFail)})
+		res.Packages = append(res.Packages, runPackage{Package: name, Result: p.result})
 		unfinished = unfinished || !finished(p)
 		coverpkg = coverpkg || p.coverpkg
 	}
 	// A test binary that didn't finish wrote no coverage. Without
 	// -coverpkg, only a package's own binary counts its blocks, and with
-	// it, any binary can.
+	// it, any binary can. A package with no tests still writes its zeros.
 	reliable := func(pkg string) bool {
 		if coverpkg {
 			return !unfinished
@@ -628,10 +671,10 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 
 // locate sets where f happened and what it matches. A panic's call site is
 // the first frame outside the standard library, and the use there, called
-// for the function in the frame inside it, is the match. An error, or a
-// panic with no use at its call site, has candidates instead: the uses of
-// msgPkg, the package that the message names, or of the package of the
-// frame inside the call site.
+// for the function in the frame inside it, is the match when it's the only
+// one. An error, or a panic with no single use at its call site, has
+// candidates instead: the uses of msgPkg, the package that the message
+// names, or of the package of the frame inside the call site.
 func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) {
 	r := &a.s.report
 	// A failure in a package the scan doesn't cover counts against no use,
@@ -639,25 +682,30 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 	_, f.InBuild = a.byPath[f.Package]
 	f.pkgs = []string{msgPkg}
 	from := f.Package
+	var matches []int
 	if call := slices.IndexFunc(frames, func(fr frame) bool { return !a.standard(fr) }); call >= 0 {
 		fr := frames[call]
-		from = strings.TrimSuffix(funcPackage(fr.fn), "_test")
-		p, known := a.byPath[from]
-		f.File, f.Line = a.reportFile(p, fr.file), fr.line
+		path, p, known := a.framePackage(fr.fn)
+		from = p.ImportPath
+		f.File, f.Line = a.reportFile(path, p, fr.file), fr.line
 		f.InBuild = known && (!strings.HasSuffix(fr.file, "_test.go") || r.Inputs.IncludeTests)
 		if !f.InBuild {
 			return
 		}
 		inner := ""
-		if call > 0 {
-			inner = frames[call-1].fn
+		if inside := frames[:call]; len(inside) > 0 {
+			inner = inside[len(inside)-1].fn
 			f.pkgs = append(f.pkgs, funcPackage(inner))
 		}
-		for i := range r.Uses {
-			u := &r.Uses[i]
-			if u.File != f.File || u.Line != f.Line || !sameFunc(u.Function, inner) {
-				continue
+		for i, u := range r.Uses {
+			if u.File == f.File && u.Line == f.Line && frameName(u.Function) == strings.ReplaceAll(inner, "%2e", ".") {
+				matches = append(matches, i)
 			}
+		}
+		// A stack has no column, so two calls of the function on the line
+		// are both candidates.
+		if len(matches) == 1 {
+			u := &r.Uses[matches[0]]
 			ref := refOf(*u)
 			f.Use = &ref
 			if u.Observed == nil {
@@ -668,31 +716,46 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 		}
 	} else if m := testLogLine.FindStringSubmatch(text); m != nil && f.Kind == failureError {
 		if p, ok := a.byPath[f.Package]; ok {
-			f.File = a.reportFile(p, filepath.Join(p.Dir, m[1]))
+			f.File = a.reportFile(f.Package, p, filepath.Join(p.Dir, m[1]))
 		} else {
 			f.File = m[1]
 		}
 		f.Line, _ = strconv.Atoi(m[2])
 	}
+	if len(matches) > 1 {
+		for _, i := range matches {
+			f.Candidates = append(f.Candidates, refOf(r.Uses[i]))
+		}
+		return
+	}
+	_, expected := policy.ExpectedRejection(moduleVersion(r.Module), f.Message)
+	f.pkgs = append(f.pkgs, expected...)
 	// A use the coverage shows didn't run can't have failed.
 	for i, u := range r.Uses {
-		if a.cover[i] != policy.ObservedNotReached && a.related(u, f.pkgs) && a.dependsOn(from, u.Package) {
+		if a.cover[i] != policy.ObservedNotReached && a.related(u, f.pkgs) && a.dependsOn(from, testedPackage(u)) {
 			f.Candidates = append(f.Candidates, refOf(u))
 		}
 	}
 }
 
-// explained reports whether a failure without a use at its call site is
-// explained: a candidate isn't approved, or the Security Policy allows what
-// fips140=only rejects.
+// explained reports whether a failure without a single use at its call
+// site is explained: a candidate isn't approved, or a candidate is a use
+// of a package that can cause a rejection the Security Policy allows.
 func (a *attributor) explained(f *runFailure) bool {
-	return slices.ContainsFunc(f.Candidates, func(c useRef) bool { return c.Class != policy.ClassApproved }) ||
-		policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message) != nil
+	_, expected := policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
+	return slices.ContainsFunc(f.Candidates, func(c useRef) bool {
+		return c.Class != policy.ClassApproved || slices.Contains(expected, funcPackage(a.use(c).Function))
+	})
 }
 
 // judge sets the rules that explain f and the run checks it fails.
 func (a *attributor) judge(f *runFailure) {
-	f.Expected = policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
+	rules, pkgs := policy.ExpectedRejection(moduleVersion(a.s.report.Module), f.Message)
+	switch {
+	case f.Use != nil && slices.Contains(pkgs, funcPackage(a.use(*f.Use).Function)),
+		f.Use == nil && slices.ContainsFunc(f.Candidates, func(c useRef) bool { return slices.Contains(pkgs, funcPackage(a.use(c).Function)) }):
+		f.Expected = rules
+	}
 	switch {
 	case !f.InBuild:
 	case f.Use != nil:
@@ -701,7 +764,7 @@ func (a *attributor) judge(f *runFailure) {
 		}
 	case a.explained(f):
 	case f.Kind == failureError && slices.ContainsFunc(a.testUses, func(u policy.Use) bool {
-		return u.Package == f.Package && a.related(u, f.pkgs)
+		return testedPackage(u) == f.Package && a.related(u, f.pkgs)
 	}):
 		f.InBuild = false
 	default:
@@ -709,23 +772,37 @@ func (a *attributor) judge(f *runFailure) {
 	}
 }
 
+// testedPackage returns the package that go test reports u's failures
+// under: the package under test for a use in an external test package,
+// which has its own path ending in _test.
+func testedPackage(u policy.Use) string {
+	if strings.HasSuffix(u.File, "_test.go") {
+		return strings.TrimSuffix(u.Package, "_test")
+	}
+	return u.Package
+}
+
+// framePackage returns the package of fn, a stack frame's function, and
+// its listing, trying the package under test for an external test
+// package's frame. ok is false when neither is in the scanned build.
+func (a *attributor) framePackage(fn string) (path string, p listedPackage, ok bool) {
+	path = funcPackage(fn)
+	if p, ok = a.byPath[path]; ok {
+		return path, p, true
+	}
+	if under, ext := strings.CutSuffix(path, "_test"); ext {
+		if p, ok = a.byPath[under]; ok {
+			return path, p, true
+		}
+	}
+	return path, listedPackage{ImportPath: path}, false
+}
+
 // use returns the report's use that ref points at.
 func (a *attributor) use(ref useRef) *policy.Use {
 	r := &a.s.report
 	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return refOf(u) == ref })
 	return &r.Uses[i]
-}
-
-// sameFunc reports whether use, a use's function as types.Func.FullName
-// names it, is fn, the function a stack frame calls. An interface method's
-// use matches any method of that name.
-func sameFunc(use, fn string) bool {
-	fn = strings.ReplaceAll(fn, "%2e", ".")
-	if frameName(use) == fn {
-		return true
-	}
-	_, method, ok := strings.Cut(use, ").")
-	return ok && strings.HasSuffix(fn, "."+method)
 }
 
 // related reports whether u could fail with a message from one of pkgs:
@@ -761,26 +838,25 @@ func (a *attributor) dependsOn(from, pkg string) bool {
 	return deps[pkg]
 }
 
-// standard reports whether fr is in the standard library, by its package
-// in the build, else its file under GOROOT, else a first path element
-// without a dot, as with -trimpath.
+// standard reports whether fr is in the standard library: by its package
+// in the build, else by its file, under GOROOT or not, else, for a
+// -trimpath file, by a first path element without a dot.
 func (a *attributor) standard(fr frame) bool {
-	pkg := funcPackage(fr.fn)
-	if p, ok := a.byPath[pkg]; ok {
+	if _, p, ok := a.framePackage(fr.fn); ok {
 		return p.Standard
 	}
-	if a.goroot != "" && strings.HasPrefix(fr.file, a.goroot+string(filepath.Separator)) {
-		return true
+	if filepath.IsAbs(fr.file) {
+		return a.goroot != "" && strings.HasPrefix(fr.file, a.goroot+string(filepath.Separator))
 	}
-	first, _, _ := strings.Cut(pkg, "/")
+	first, _, _ := strings.Cut(funcPackage(fr.fn), "/")
 	return !strings.Contains(first, ".")
 }
 
-// reportFile names file, of package p, as the report names a use's file:
-// relative to the scanned directory for the main module, and as
-// path@version/file for another. A -trimpath stack names a file by its
-// module path already.
-func (a *attributor) reportFile(p listedPackage, file string) string {
+// reportFile names file, of package p at path, as the report names a use's
+// file: relative to the scanned directory for a scanned package, and
+// otherwise within its Go module, as path@version/file, or path/file for a
+// main module. A -trimpath stack names a file within its module already.
+func (a *attributor) reportFile(path string, p listedPackage, file string) string {
 	m := p.Module
 	if m == nil {
 		return relPath(a.s.root, file)
@@ -792,7 +868,7 @@ func (a *attributor) reportFile(p listedPackage, file string) string {
 		}
 		file = filepath.Join(m.Dir, filepath.FromSlash(rel))
 	}
-	if m.Main {
+	if a.scanned[path] || a.scanned[strings.TrimSuffix(path, "_test")] {
 		return relPath(a.s.root, file)
 	}
 	rel, err := filepath.Rel(m.Dir, file)
@@ -835,7 +911,7 @@ func (a *attributor) readProfile(profile []byte) (map[string][]coverBlock, error
 		if !ok {
 			continue
 		}
-		file := a.reportFile(p, filepath.Join(p.Dir, path.Base(name)))
+		file := a.reportFile(p.ImportPath, p, filepath.Join(p.Dir, path.Base(name)))
 		blocks[file] = append(blocks[file], b)
 	}
 	return blocks, nil
