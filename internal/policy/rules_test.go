@@ -343,6 +343,13 @@ func TestHashRule(t *testing.T) {
 		{name: "SHA3_256", deps: none, want: "hash-registered"},
 		{name: "SHA3_256", deps: old, allDeps: true, want: "hash-registered"},
 		{name: "SHA3_256", deps: none, allDeps: true, pkgs: sha3, want: "hash-registered"},
+		// Another module can provide golang.org/x/crypto/sha3, at a
+		// version fipsy doesn't know, even beside a current x/crypto.
+		{name: "SHA3_256", deps: map[string]string{"golang.org/x/crypto/sha3": ""}, allDeps: true, want: "hash-registered"},
+		{name: "SHA3_256", deps: map[string]string{"golang.org/x/crypto": "v0.59.0", "golang.org/x/crypto/sha3": "v1.0.0"}, allDeps: true, want: "hash-registered"},
+		{name: "SHA3_256", deps: map[string]string{"golang.org/x/crypto": "v0.59.0", "golang.org/x/crypto/sha3": "v1.0.0"}, pkgs: sha3, want: "hash-registered"},
+		{name: "SHA3_256", deps: map[string]string{"golang.org/x": "v1.0.0"}, allDeps: true, want: "hash-registered"},
+		{name: "SHA3_256", deps: map[string]string{"golang.org/x/cryptography": "v1.0.0"}, allDeps: true, want: ""},
 	}...)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

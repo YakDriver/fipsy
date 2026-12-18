@@ -156,15 +156,14 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
 	// forwarding is the declaration of a golang.org/x/crypto function that
 	// forwards to the standard library at this version, while the walk is
-	// in it.
+	// in it. Each file has its own range of positions, but the files'
+	// ranges needn't be in the walk's order, so only containment counts.
 	var forwarding *ast.FuncDecl
 	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
-		if forwarding != nil && c.Node().Pos() >= forwarding.End() {
-			forwarding = nil
-		}
-		if forwarding != nil {
+		if forwarding != nil && forwarding.Pos() <= c.Node().Pos() && c.Node().End() <= forwarding.End() {
 			continue
 		}
+		forwarding = nil
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl:
 			if fn, ok := pass.TypesInfo.Defs[n.Name].(*types.Func); ok && policy.Forwards(pass.Pkg.Path(), symbolName(fn), cfg.Deps) {

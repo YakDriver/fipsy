@@ -303,7 +303,10 @@ func goroot() (string, error) {
 // version, and any other replacement is "=> path version". all reports
 // whether the versions are of every module that provides a package to the
 // build, which go.mod lists from go 1.17 on. Before, it needn't list
-// indirect dependencies, whose versions are then missing.
+// indirect dependencies, whose versions are then missing. A workspace's
+// modules list their own builds, but the workspace can select a higher
+// version of a dependency, which can need a module none of them lists, so
+// all is false in a workspace.
 //
 // In the workspace work, a version is the highest that any workspace
 // module requires, which is what minimal version selection picks from
@@ -341,7 +344,7 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 	// The main modules: the module, or the workspace's. Their source is
 	// local and has no version, whatever another module requires.
 	var mains []string
-	all = true
+	all = work == ""
 	for _, m := range mods {
 		data, err := readFile(m.dir, m.file)
 		if err != nil {

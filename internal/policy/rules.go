@@ -1074,7 +1074,17 @@ var hashRegistrars = []struct {
 func HashRule(name string, deps map[string]string, allDeps bool, pkgs map[string]bool) (r Rule, ok bool) {
 	if _, ok := approvedHashes[name]; ok {
 		for _, h := range hashRegistrars {
-			v, listed := deps[h.module]
+			// Any module whose path is a prefix of the package's can
+			// provide it. Another module's has no version fipsy knows.
+			v, listed := deps[h.module], false
+			for m := range deps {
+				if h.pkg == m || strings.HasPrefix(h.pkg, m+"/") {
+					listed = true
+					if m != h.module {
+						v = ""
+					}
+				}
+			}
 			inBuild := pkgs[h.pkg] || pkgs == nil && (listed || !allDeps)
 			if slices.Contains(h.hashes, name) && inBuild && versionBefore(v, h.until) {
 				return ruleByID("hash-registered"), true

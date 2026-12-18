@@ -475,7 +475,8 @@ replace example.com/r => ../work-r
 			},
 		},
 		{
-			name: "workspace", mod: filepath.Join(workspace, "a"), work: filepath.Join(workspace, "go.work"), wantAll: true,
+			// The workspace can select versions no go.mod lists.
+			name: "workspace", mod: filepath.Join(workspace, "a"), work: filepath.Join(workspace, "go.work"),
 			want: map[string]string{
 				// The workspace has x/crypto's source, which has no version,
 				// whatever its modules require.
