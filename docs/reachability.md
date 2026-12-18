@@ -157,7 +157,7 @@ Each step names a node and the edge from the step before it:
 
 | Edge | Meaning |
 |---|---|
-| `entry point` | First step: a root, or for an unproven use, the code fipsy can't follow, such as a function named in a `//go:linkname` directive. |
+| `entry point` | First step: an entry point, or code fipsy can't follow, such as a function named in a `//go:linkname` directive. An unproven use's path starts at the second. A guarded use's path can start at either. |
 | `calls` | The step before calls this function. |
 | `refers to` | The step before refers to this function or variable without calling it, such as a function value or a variable read. |
 | `uses type` | The step before has an expression of this type. |

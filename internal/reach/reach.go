@@ -51,9 +51,9 @@ const (
 	EdgeContains = "contains"
 	EdgeAssembly = "may call from assembly"
 	EdgeGuarded  = "runs only outside FIPS 140-3 mode"
-	// EdgeRoot starts a path: at an entry point, or for an unproven use,
-	// at code that only code fipsy can't follow calls. Report schema 1
-	// gives both this edge, and the use's reach state tells them apart.
+	// EdgeRoot starts a path: at an entry point, or at code that only code
+	// fipsy can't follow calls. An unproven path starts at the second, and
+	// a guarded one at either. Report schema 1 gives both this edge.
 	EdgeRoot = "entry point"
 )
 
