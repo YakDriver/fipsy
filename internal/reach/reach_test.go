@@ -292,10 +292,10 @@ func TestReach_pathPositions(t *testing.T) {
 			{Name: name, Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/decl.go", Line: line, Column: 5},
 		}
 	}
-	// An unproven path starts at code fipsy can't follow, not at an entry
-	// point.
+	// An unproven path starts at code fipsy can't follow, with the edge an
+	// entry point has: report schema 1 gives both the same one.
 	tests["r/lib.fromPushed"] = []policy.Step{
-		{Name: "r/lib.pushed", Kind: reach.KindFunction, Edge: reach.EdgeUnfollowed, File: "lib/lib.go", Line: 64, Column: 6},
+		{Name: "r/lib.pushed", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "lib/lib.go", Line: 64, Column: 6},
 		{Name: "r/lib.fromPushed", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/lib.go", Line: 66, Column: 6},
 	}
 	for fn, want := range tests {

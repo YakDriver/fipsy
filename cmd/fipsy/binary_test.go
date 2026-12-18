@@ -91,6 +91,8 @@ func TestBinary(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
 				t.Fatalf("stdout isn't JSON: %v\n%s", err, stdout.String())
 			}
+			// hello links nothing outside the module.
+			noNull(t, stdout.Bytes())
 			var fails []string
 			for _, f := range r.Findings {
 				if f.Level == "fail" {

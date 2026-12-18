@@ -1703,8 +1703,9 @@ func TestScan_configModule(t *testing.T) {
 	}
 }
 
-// TestScan_noNull checks that a JSON report has no null but module, which
-// is null when GOFIPS140 selects none fipsy knows: an empty list is [].
+// TestScan_noNull checks that a scan's JSON report has no null but module,
+// which is null when GOFIPS140 selects none fipsy knows: an empty list is
+// [].
 func TestScan_noNull(t *testing.T) {
 	t.Parallel()
 
@@ -1723,30 +1724,42 @@ func TestScan_noNull(t *testing.T) {
 			if code := exitCode(run(slices.Concat([]string{"scan", "-C", dir, "--format", "json", "--gofips140", "latest"}, validatedTarget), &stdout, &stderr), &stderr); code == 2 {
 				t.Fatalf("exit code 2\n%s", stderr.String())
 			}
-			var v any
-			if err := json.Unmarshal(stdout.Bytes(), &v); err != nil {
-				t.Fatal(err)
-			}
-			var walk func(path string, v any)
-			walk = func(path string, v any) {
-				switch x := v.(type) {
-				case nil:
-					if path != ".module" {
-						t.Errorf("%s is null", path)
-					}
-				case map[string]any:
-					for k, e := range x {
-						walk(path+"."+k, e)
-					}
-				case []any:
-					for i, e := range x {
-						walk(fmt.Sprintf("%s[%d]", path, i), e)
-					}
-				}
-			}
-			walk("", v)
+			noNull(t, stdout.Bytes())
 		})
 	}
+	// No package has a Go module.
+	if b, err := json.Marshal(scanScopeFor(nil, nil, nil, nil, 0, []string{policy.EntryMain}, nil, false, false)); err != nil || bytes.Contains(b, []byte("null")) {
+		t.Errorf("scope of nothing = %s, %v; want no null", b, err)
+	}
+}
+
+// noNull fails t for each null in the JSON report data but module, which
+// is null when the target selects no module fipsy knows.
+func noNull(t *testing.T, data []byte) {
+	t.Helper()
+
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch x := v.(type) {
+		case nil:
+			if path != ".module" {
+				t.Errorf("%s is null", path)
+			}
+		case map[string]any:
+			for k, e := range x {
+				walk(path+"."+k, e)
+			}
+		case []any:
+			for i, e := range x {
+				walk(fmt.Sprintf("%s[%d]", path, i), e)
+			}
+		}
+	}
+	walk("", v)
 }
 
 // TestScan_configModuleLibrary checks that without a main package, the

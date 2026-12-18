@@ -238,12 +238,12 @@ func entryText(kinds []string, exported int) string {
 // exported the packages whose exported API is one. foldFIPS says whether
 // fips140.Enabled() guards were folded.
 func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported []string, includeTests, foldFIPS bool) scanScope {
-	// A list in the JSON report is [] when it's empty, not null.
-	if deps == nil {
-		deps = []string{}
-	}
-	if depMods == nil {
-		depMods = []string{}
+	// A list in the JSON report is [] when it's empty, not null, as mods
+	// is when no package has a Go module, such as with GO111MODULE=off.
+	for _, l := range []*[]string{&pkgs, &mods, &deps, &depMods, &kinds} {
+		if *l == nil {
+			*l = []string{}
+		}
 	}
 	s := scanScope{
 		In: []scopeItem{
