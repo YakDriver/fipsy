@@ -323,6 +323,40 @@ func counted(u policy.Use, failOn []string) bool {
 	return (u.Class == policy.ClassApproved || u.Class == policy.ClassUnassessed) && !slices.Contains(failOn, u.Class)
 }
 
+// mdTraces writes where the arguments of each use that argument checks
+// read came from, by class, collapsed. A dependency's uses that don't run
+// are counted by module instead.
+func mdTraces(b *strings.Builder, uses []policy.Use) {
+	b.WriteString("### Argument traces\n\n")
+	byClass := map[string][][]string{}
+	for _, u := range uses {
+		if len(u.Traces) == 0 || notRun(u) {
+			continue
+		}
+		for _, t := range u.Traces {
+			steps := make([]string, len(t.Steps))
+			for i, st := range t.Steps {
+				steps[i] = mdCode(st.Expr) + " at " + mdCode(fmt.Sprintf("%s:%d", st.File, st.Line))
+			}
+			byClass[u.Class] = append(byClass[u.Class], []string{useLocation(u), mdCode(u.Rule), mdCode(u.Function), md(t.Argument), strings.Join(steps, " ← "), md(t.Stopped)})
+		}
+	}
+	if len(byClass) == 0 {
+		b.WriteString("No use has an argument check that read a call's arguments.\n\n")
+		return
+	}
+	b.WriteString("Where each argument of a call that argument checks read came from: the argument at the call, then the value assigned to each local variable fipsy followed, to the expression that made it. Stopped says why fipsy didn't follow the last step, as for a parameter.\n\n")
+	for _, class := range policy.Classes {
+		rows := byClass[class]
+		if len(rows) == 0 {
+			continue
+		}
+		mdDetails(b, fmt.Sprintf("%s: %s", class, count(len(rows), "argument")), func() {
+			mdTable(b, []string{"Location", "Rule", "Function", "Argument", "Trace", "Stopped"}, rows)
+		})
+	}
+}
+
 // mdPath writes a path from an entry point as code spans joined by arrows,
 // with how each step after the first is reached unless it's a call.
 func mdPath(steps []policy.Step) string {
@@ -537,6 +571,8 @@ func (r scanReport) markdown(w io.Writer) error {
 		}
 		mdTable(&b, []string{"Module", "Class", "Function", "Guard", "Uses"}, rows)
 	}
+
+	mdTraces(&b, r.Uses)
 
 	if r.Run != nil {
 		r.runMarkdown(&b)

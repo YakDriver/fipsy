@@ -31,10 +31,10 @@ Uses (evidence: referenced, and reachable for a dependency's use that an entry p
     Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
   panics/panics.go:11:21: OUTSIDE-MODULE sha1: crypto/sha1.New: SHA-1: not an approved algorithm of the module
     Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
-Approved uses by function, with positions in the JSON report:
+Approved uses by function, with positions and argument traces in the JSON report:
   crypto/cipher.NewGCM: 1 use
   crypto/sha256.Sum256: 1 use
-Unassessed uses by function, with positions in the JSON report:
+Unassessed uses by function, with positions and argument traces in the JSON report:
   crypto/aes.NewCipher: 1 use
   crypto/hmac.New: 1 use
 Run (evidence: observed): read from disagree.json, GODEBUG=fips140=only assumed, not verified

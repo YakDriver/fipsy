@@ -187,7 +187,7 @@ func TestScan_text(t *testing.T) {
 		"scan/plain: DefaultGODEBUG=cryptocustomrand=1,fips140=on",
 		"Uses by class: 0 not-allowed, 1 outside-module, 1 unknown, 0 unassessed, 1 approved\nUses (evidence: referenced, and reachable for a dependency's use that an entry point reaches):\n  lib/lib.go:13:13: OUTSIDE-MODULE md5: crypto/md5.Sum: MD5: ",
 		"  lib/lib.go:18:9: UNKNOWN hash-unknown: (crypto.Hash).New with h: ",
-		"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
+		"Approved uses by function, with positions and argument traces in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 		"Note: GOFIPS140 can't be declared in source.",
 	} {
 		if !strings.Contains(stdout.String(), want) {
@@ -854,8 +854,8 @@ func TestScan_failOnUnassessed(t *testing.T) {
 				// A waived use is listed, so its waiver shows.
 				"Uses (evidence: referenced, and reachable for a dependency's use that an entry point reaches):\n  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
 				"    WAIVED non-security at main.go:10: a cache key\n",
-				"Unassessed uses by function, with positions in the JSON report:\n  crypto/sha3.SumSHAKE128: 1 use\n",
-				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
+				"Unassessed uses by function, with positions and argument traces in the JSON report:\n  crypto/sha3.SumSHAKE128: 1 use\n",
+				"Approved uses by function, with positions and argument traces in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 			},
 			wantNot: "main.go:9:7",
 		},
@@ -866,7 +866,7 @@ func TestScan_failOnUnassessed(t *testing.T) {
 				"  main.go:11:7: UNASSESSED unassessed: crypto/sha3.SumSHAKE128: ",
 				"    WAIVED non-security at main.go:10: a cache key\n",
 				// Approved never fails, so it's still counted.
-				"Approved uses by function, with positions in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
+				"Approved uses by function, with positions and argument traces in the JSON report:\n  crypto/sha256.Sum256: 1 use\n",
 			},
 			wantNot: "Unassessed uses by function",
 		},
@@ -2260,5 +2260,42 @@ func TestScan_reportText(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}
+	}
+}
+
+// TestScan_traces checks that a trace's files are named as its use's: a
+// scanned package's relative to the scanned directory, and a dependency's
+// within its module.
+func TestScan_traces(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"main.go": "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n\n\t\"example.com/dep\"\n)\n\n" +
+			"func main() {\n\tkey := make([]byte, 32)\n\thmac.New(sha256.New, key)\n\tdep.MAC()\n}\n",
+		"dep/dep.go": "package dep\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n)\n\n" +
+			"func MAC() {\n\tshort := make([]byte, 10)\n\thmac.New(sha256.New, short)\n}\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	type step struct {
+		expr, file string
+		line       int
+	}
+	got := map[string][]step{}
+	for _, u := range r.Uses {
+		for _, tr := range u.Traces {
+			if tr.Argument != "key" {
+				continue
+			}
+			for _, st := range tr.Steps {
+				got[u.File] = append(got[u.File], step{st.Expr, st.File, st.Line})
+			}
+		}
+	}
+	want := map[string][]step{
+		"main.go":                       {{"key", "main.go", 12}, {"make([]byte, 32)", "main.go", 11}},
+		"example.com/dep@v0.1.0/dep.go": {{"short", "example.com/dep@v0.1.0/dep.go", 10}, {"make([]byte, 10)", "example.com/dep@v0.1.0/dep.go", 9}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("key traces = %+v, want %+v\n%s", got, want, stderr)
 	}
 }

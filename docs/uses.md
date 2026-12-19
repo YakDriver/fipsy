@@ -76,6 +76,18 @@ fipsy doesn't resolve:
 
 A check either reports or only decides approval, and the reference says which for each: its Unresolved column names a rule or says `unassessed`. For a check that reports, a value fipsy can't resolve makes the use the rule's unknown rule, such as [`hmac-unknown`](reference/rules.md#hmac-unknown), with the unresolved expressions in the use's `argument`. For a check that only decides approval, such as the output length of `sha3.SumSHAKE128`, an unresolved value leaves the use `unassessed`, which doesn't fail by default. When a resolved value breaks a rule, the use gets that rule instead, such as [`hmac-key`](reference/rules.md#hmac-key), and no unknown rule. A use with any unresolved deciding argument is never approved. An approval can need a minimum that no rule enforces for the module: below it the use is `unassessed`, not a finding, as for PBKDF2 with modules v1.0.0 and v1.0.1 ([`pbkdf2-5247`](reference/approved-services.md#pbkdf2-5247)).
 
+### Argument traces
+
+A call whose arguments a check read has a `traces` list in the JSON report: one trace for each argument, and for a method, its receiver, named by the function's parameters. A trace shows where the value came from, so a reviewer can check an `approved` or `unknown` result without repeating fipsy's work:
+
+- the argument at the call, such as `key`;
+- the value assigned to each local variable fipsy followed, by the rules above, such as `make([]byte, 10)` at `main.go:12`;
+- why fipsy stopped, when it did: a parameter, a field, an element of a slice, array, or map, a package-level variable of the package, a named result, a type switch or `range` variable, a variable assigned more than once, changed by `++`, `--`, or an assignment operator, or whose address is taken, a later result of a call with several results, a variable declared without a value, or eight variables already followed.
+
+The last step is the value's origin unless the trace stopped. An origin can be a constant, a literal, another package's variable, such as `crypto/rand.Reader`, or a call, such as `rsa.GenerateKey(rand.Reader, 3072)`. Whether fipsy resolved the value is the use's class and `argument`, not the trace. fipsy reads the receiver of `(crypto.Hash).New` only as a constant at the call, so that trace stops at a variable. A trace follows the argument's own variables, not those inside its origin, such as the `n` in `make([]byte, n)`.
+
+The text report shows the traces of each listed use that go past the call or stop. The Markdown report has them all under Argument traces, by class.
+
 ## Keys and digests
 
 RSA and ECDSA signatures, RSA encryption, and ECDH shared secrets depend on where the key came from. fipsy traces a key through local variables, `&`, `*`, type assertions, the `PublicKey` field, and the private key's `Public` method, to a call of `crypto/rsa.GenerateKey`, `crypto/rsa.GenerateMultiPrimeKey`, `crypto/ecdsa.GenerateKey`, or `(crypto/ecdh.Curve).GenerateKey`.

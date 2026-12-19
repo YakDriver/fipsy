@@ -104,6 +104,33 @@ type Use struct {
 	Waived *Waived `json:"waived,omitempty"`
 	// Observed is what fipsy run saw of the use, or nil outside fipsy run.
 	Observed *Observed `json:"observed,omitempty"`
+	// Traces show, for a call that argument checks read, where each of its
+	// arguments came from.
+	Traces []Trace `json:"traces,omitempty"`
+}
+
+// Trace is how fipsy followed an argument of a call, from the call to the
+// expression that made its value: through each local variable assigned
+// once, as the argument checks follow values.
+type Trace struct {
+	// Argument is the parameter's name, such as "key", or "receiver".
+	Argument string `json:"argument"`
+	// Steps are the argument at the call, then the value assigned to each
+	// variable followed. The last is the origin, unless Stopped is set.
+	Steps []TraceStep `json:"steps"`
+	// Stopped says why fipsy didn't follow the last step, such as "a
+	// parameter" or "assigned 2 times". It's empty when the last step is
+	// the origin.
+	Stopped string `json:"stopped,omitempty"`
+}
+
+// TraceStep is an expression on a trace, at its position with //line
+// adjustments. The file is named as a use's is.
+type TraceStep struct {
+	Expr   string `json:"expr"`
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
 }
 
 // Kinds of entry point (docs/design/initial.md, Reachability).

@@ -1,0 +1,80 @@
+// Package traces has a call of hmac.New for each way a trace ends. Each
+// call is on a line that names its case in a comment.
+package traces
+
+import (
+	"crypto"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+)
+
+type config struct{ key []byte }
+
+var packageKey = make([]byte, 32)
+
+func cases(param []byte, c config, keys [][]byte, h crypto.Hash) {
+	hmac.New(sha256.New, make([]byte, 32)) // atCall
+
+	k1 := make([]byte, 32)
+	k2 := k1
+	hmac.New(sha256.New, k2) // twoVariables
+
+	hmac.New(sha256.New, param) // parameter
+
+	hmac.New(sha256.New, c.key) // field
+
+	hmac.New(sha256.New, keys[0]) // element
+
+	hmac.New(sha256.New, packageKey) // packageVariable
+
+	twice := make([]byte, 16)
+	twice = make([]byte, 32)
+	hmac.New(sha256.New, twice) // assignedTwice
+
+	var empty []byte
+	hmac.New(sha256.New, empty) // noValue
+
+	a, b := two()
+	hmac.New(sha256.New, a) // firstResult
+	hmac.New(sha256.New, b) // secondResult
+
+	addr := make([]byte, 32)
+	take(&addr)
+	hmac.New(sha256.New, addr) // addressTaken
+
+	for _, r := range keys {
+		hmac.New(sha256.New, r) // rangeVariable
+	}
+
+	// The other package's variable is an origin: the checks know it by name.
+	rsa.GenerateKey(rand.Reader, 3072) // otherPackage
+
+	// The check reads a crypto.Hash only from a constant at the call.
+	h.New()             // hashVariable
+	crypto.SHA256.New() // hashConstant
+}
+
+func two() ([]byte, []byte) { return nil, nil }
+
+func take(*[]byte) {}
+
+func named() (r []byte) {
+	hmac.New(sha256.New, r) // namedResult
+	return r
+}
+
+func deep() {
+	v0 := make([]byte, 32)
+	v1 := v0
+	v2 := v1
+	v3 := v2
+	v4 := v3
+	v5 := v4
+	v6 := v5
+	v7 := v6
+	v8 := v7
+	v9 := v8
+	hmac.New(sha256.New, v9) // tooDeep
+}

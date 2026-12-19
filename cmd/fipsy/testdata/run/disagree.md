@@ -249,6 +249,29 @@ None.
 
 None.
 
+### Argument traces
+
+Where each argument of a call that argument checks read came from: the argument at the call, then the value assigned to each local variable fipsy followed, to the expression that made it. Stopped says why fipsy didn't follow the last step, as for a parameter.
+
+<details>
+<summary>unassessed: 2 arguments</summary>
+
+| Location | Rule | Function | Argument | Trace | Stopped |
+|---|---|---|---|---|---|
+| `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | h | `sha1.New` at `panics/panics.go:11` |  |
+| `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | key | `[]byte("0123456789abcdef")` at `panics/panics.go:11` |  |
+
+</details>
+
+<details>
+<summary>approved: 1 argument</summary>
+
+| Location | Rule | Function | Argument | Trace | Stopped |
+|---|---|---|---|---|---|
+| `app/app.go:41:22` | `aes-5581` | `crypto/cipher.NewGCM` | cipher | `block` at `app/app.go:41` ← `aes.NewCipher(make([]byte, 16))` at `app/app.go:37` |  |
+
+</details>
+
 ### Run under fips140=only
 
 fipsy read a saved run from `disagree.json`. **The stream doesn't record its environment, so GODEBUG=fips140=only is assumed, not verified.** Evidence: observed.

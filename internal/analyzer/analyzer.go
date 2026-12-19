@@ -195,6 +195,14 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 				if len(uses) == before {
 					add(n.Sel.Pos(), fn, arg, "", policy.UnassessedRule())
 				}
+				// The receiver is the hash, unless it's a method expression's
+				// type, crypto.Hash.New.
+				if !pass.TypesInfo.Types[n.X].IsType() {
+					traces := []policy.Trace{k.trace("receiver", n.X, false)}
+					for i := before; i < len(uses); i++ {
+						uses[i].Traces = traces
+					}
+				}
 			}
 		case *ast.Ident:
 			fn := funcOf(pass, n)
@@ -230,6 +238,14 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 					add(n.Pos(), fn, "", "", policy.UnassessedRule())
 				default:
 					add(n.Pos(), fn, "", "", r)
+				}
+			}
+			// A call whose arguments a check read shows where they came from.
+			if call, ok := callAt(c); ok && args != argsUnchecked {
+				recv, arg := k.operands(c, n, call.Node().(*ast.CallExpr))
+				traces := k.traces(fn, recv, arg)
+				for i := before; i < len(uses); i++ {
+					uses[i].Traces = traces
 				}
 			}
 		}

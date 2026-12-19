@@ -154,6 +154,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `path` | Optional. A shortest path to the owner, each step with `name`, `kind`, `edge`, and optionally `file`, `line`, and `column` ([Paths](reachability.md#paths)). |
 | `entry_points` | Optional. For a reachable or guarded dependency use, the kinds of entry point that reach it in that state. |
 | `waived` | Optional. The waiver that applies ([waived](#waived)). |
+| `traces` | Optional. For a call whose arguments a check read, where each argument came from, each with `argument`, the parameter's name or `receiver`; `steps`, each with `expr`, `file`, `line`, and `column`, from the call to the origin; and optionally `stopped`, why fipsy didn't follow the last step ([Argument traces](uses.md#argument-traces)). The file is named as the use's is. |
 | `observed` | Optional. In a run report, what the run showed of the use ([Run report](#run-report)). |
 
 #### waived
@@ -307,7 +308,7 @@ A scan's text report has, in order:
 3. the criteria, by ID;
 4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`, or with no main package, the target's;
 5. `Uses by class`, the summary;
-6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, its reach or path, the kinds of entry point when there's more than one, and its waiver;
+6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, each argument trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, and its waiver;
 7. `approved` and `unassessed` uses that `fail_on` doesn't name, counted by function;
 8. unwaived dependency uses that are unreachable, counted by module, and those that are guarded, counted by module and guard;
 9. waiver findings;
@@ -327,7 +328,7 @@ A scan's audit summary has these sections:
 | Summary | Result, pass or fail, with each reason it fails, and a table of the classes with what each means, its counts, and whether it fails unwaived. |
 | Scope | Target build, the module and its certificate, what was covered and not, and the scanned and dependency packages and Go modules. |
 | Criteria | Approved services for the target's module, then the build checks, the rules, and the exempt types. |
-| Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable and guarded dependency uses, waived ones included. Dependency paths. Unreachable dependency uses and guarded dependency uses, counted by module. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
+| Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable and guarded dependency uses, waived ones included. Dependency paths. Unreachable dependency uses and guarded dependency uses, counted by module. Argument traces, by class, of every use but those. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
 | Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against. |
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
 | Reproduce | fipsy and the Go toolchain, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |

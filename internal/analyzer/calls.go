@@ -26,7 +26,9 @@ const maxDepth = 8
 type locals struct {
 	// assigns holds each assignment's value, or nil when it isn't a plain
 	// one: a parameter, an increment, a range variable, or an address taken.
+	// why says, for each nil, what kind of assignment it is, for a trace.
 	assigns map[*types.Var][]ast.Expr
+	why     map[*types.Var][]string
 	// methods lists the methods called on the variable.
 	methods map[*types.Var][]string
 	// escapes is set when the variable is used other than as the receiver
@@ -44,7 +46,7 @@ type locals struct {
 
 func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 	l := &locals{
-		assigns: map[*types.Var][]ast.Expr{}, methods: map[*types.Var][]string{},
+		assigns: map[*types.Var][]ast.Expr{}, why: map[*types.Var][]string{}, methods: map[*types.Var][]string{},
 		escapes: map[*types.Var]bool{}, reads: map[*types.Var]int{}, uses: map[*types.Var][]inspector.Cursor{},
 		results: map[*types.Var]bool{},
 	}
@@ -63,7 +65,7 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 	// each takes the switched value.
 	for c := range in.Root().Preorder((*ast.CaseClause)(nil)) {
 		if v, ok := pass.TypesInfo.Implicits[c.Node()].(*types.Var); ok {
-			l.assigns[v] = append(l.assigns[v], nil)
+			l.assign(v, nil, "a type switch's case variable")
 		}
 	}
 	for c := range in.Root().Preorder((*ast.Ident)(nil)) {
@@ -88,37 +90,42 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 		switch p := pc.Node().(type) {
 		case *ast.AssignStmt:
 			if i := slices.Index(p.Lhs, n.(ast.Expr)); i >= 0 {
+				why := "changed by an assignment operator, such as +="
 				var value ast.Expr
 				if p.Tok == token.DEFINE || p.Tok == token.ASSIGN {
-					value = valueAt(p.Rhs, len(p.Lhs), i)
+					value, why = valueAt(p.Rhs, len(p.Lhs), i), "a result of a call with several results"
 				}
-				l.assigns[v] = append(l.assigns[v], value)
+				l.assign(v, value, why)
 				continue
 			}
 		case *ast.ValueSpec:
 			if i := slices.Index(p.Names, id); i >= 0 && n == id {
-				l.assigns[v] = append(l.assigns[v], valueAt(p.Values, len(p.Names), i))
+				why := "a result of a call with several results"
+				if len(p.Values) == 0 {
+					why = "declared without a value"
+				}
+				l.assign(v, valueAt(p.Values, len(p.Names), i), why)
 				continue
 			}
 		case *ast.IncDecStmt:
-			l.assigns[v] = append(l.assigns[v], nil)
+			l.assign(v, nil, "changed by ++ or --")
 			continue
 		case *ast.UnaryExpr:
 			if p.Op == token.AND {
-				l.assigns[v] = append(l.assigns[v], nil)
+				l.assign(v, nil, "its address is taken, so code can change it")
 				l.escapes[v] = true
 				continue
 			}
 		case *ast.RangeStmt:
 			if p.Key == n || p.Value == n {
-				l.assigns[v] = append(l.assigns[v], nil)
+				l.assign(v, nil, "a range variable")
 				continue
 			}
 		case *ast.SelectorExpr:
 			// A pointer method of a variable that isn't a pointer takes its
 			// address, as &v does, so the method can assign to it.
 			if p.X == n && takesAddress(pass, p, v) {
-				l.assigns[v] = append(l.assigns[v], nil)
+				l.assign(v, nil, "a pointer method's receiver, so the method can change it")
 			}
 			if call, ok := pc.Parent().Node().(*ast.CallExpr); ok && p.X == n && call.Fun == p {
 				l.methods[v] = append(l.methods[v], p.Sel.Name)
@@ -127,14 +134,32 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 			}
 		}
 		if _, ok := pass.TypesInfo.Defs[id]; ok && n == id {
-			// A parameter, a result, or a type switch variable.
-			l.assigns[v] = append(l.assigns[v], nil)
+			why := "a type switch variable"
+			switch {
+			case l.results[v]:
+				why = "a named result"
+			case pc.Node() != nil:
+				if _, ok := pc.Node().(*ast.Field); ok {
+					why = "a parameter"
+				}
+			}
+			l.assign(v, nil, why)
 			continue
 		}
 		l.escapes[v] = true
 		l.reads[v]++
 	}
 	return l
+}
+
+// assign records an assignment to v of value, or of nil with why, what kind
+// of assignment it is.
+func (l *locals) assign(v *types.Var, value ast.Expr, why string) {
+	if value != nil {
+		why = ""
+	}
+	l.assigns[v] = append(l.assigns[v], value)
+	l.why[v] = append(l.why[v], why)
 }
 
 // takesAddress reports whether sel, a selector on variable v, is a method
@@ -168,6 +193,80 @@ func (l *locals) value(v *types.Var) ast.Expr {
 		return a[0]
 	}
 	return nil
+}
+
+// trace follows e, the argument of a call that the parameter name takes,
+// through the local variables assigned once that the checks follow, to the
+// expression that made its value, or to where fipsy stops. With follow
+// false, as for a check that reads only a constant, it doesn't follow
+// variables.
+func (k *checker) trace(name string, e ast.Expr, follow bool) policy.Trace {
+	t := policy.Trace{Argument: name}
+	for depth := 0; ; depth++ {
+		e = ast.Unparen(e)
+		p := k.pass.Fset.Position(e.Pos())
+		t.Steps = append(t.Steps, policy.TraceStep{Expr: types.ExprString(e), File: p.Filename, Line: p.Line, Column: p.Column})
+		var id *ast.Ident
+		switch x := e.(type) {
+		case *ast.SelectorExpr:
+			// Another package's variable, such as crypto/rand.Reader, is
+			// an origin: the checks know it by name.
+			if s, ok := k.pass.TypesInfo.Selections[x]; ok && s.Kind() == types.FieldVal {
+				t.Stopped = "a field, which fipsy doesn't follow"
+			}
+			return t
+		case *ast.IndexExpr:
+			t.Stopped = "an element of a slice, array, or map, which fipsy doesn't follow"
+			return t
+		case *ast.Ident:
+			id = x
+		default:
+			return t
+		}
+		v := localVar(k.pass, id)
+		if v == nil {
+			// The package's own variables aren't followed.
+			if g, ok := k.pass.TypesInfo.Uses[id].(*types.Var); ok && !g.IsField() && g.Pkg() == k.pass.Pkg {
+				t.Stopped = "a package-level variable, which code anywhere in the package can change"
+			}
+			return t
+		}
+		switch a, why := k.locals.assigns[v], k.locals.why[v]; {
+		case !follow:
+			t.Stopped = "a variable: fipsy reads this value only from a constant at the call"
+		case depth == maxDepth:
+			t.Stopped = "fipsy follows at most " + strconv.Itoa(maxDepth) + " variables"
+		case len(a) != 1:
+			t.Stopped = "assigned " + strconv.Itoa(len(a)) + " times"
+			if i := slices.IndexFunc(why, func(w string) bool { return w != "" }); i >= 0 {
+				t.Stopped += ", and " + why[i]
+			}
+		case a[0] == nil:
+			t.Stopped = why[0]
+		default:
+			e = a[0]
+			continue
+		}
+		return t
+	}
+}
+
+// traces traces each of a call's arguments, args as from operands, named by
+// fn's parameters, and its receiver, recv, if it has one.
+func (k *checker) traces(fn *types.Func, recv ast.Expr, args func(int) ast.Expr) []policy.Trace {
+	var out []policy.Trace
+	if recv != nil {
+		out = append(out, k.trace("receiver", recv, true))
+	}
+	params := fn.Signature().Params()
+	for i := 0; args(i) != nil; i++ {
+		name := "argument " + strconv.Itoa(i+1)
+		if j := min(i, params.Len()-1); j >= 0 && params.At(j).Name() != "" && params.At(j).Name() != "_" {
+			name = params.At(j).Name()
+		}
+		out = append(out, k.trace(name, args(i), true))
+	}
+	return out
 }
 
 // localVar returns the local variable id names, or nil.
