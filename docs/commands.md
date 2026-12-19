@@ -13,8 +13,9 @@ go install github.com/YakDriver/fipsy/cmd/fipsy-vet@latest
 |---|---|
 | `fipsy scan [flags] [packages]` | Build settings of the main packages, and uses in the source of the scanned packages and their dependencies. |
 | `fipsy binary [flags] <file>` | Build settings recorded in a built program, and the cryptography linked into it. |
+| `fipsy run [flags] [packages] -- command` | What `fipsy scan` checks, and which uses fail when the tests run under `GODEBUG=fips140=only`. |
 | `fipsy rules [flags]` | Nothing. Lists the build checks and rules. |
-| `fipsy explain [flags] <id>` | Nothing. Explains one rule, build check, or waiver problem. |
+| `fipsy explain [flags] <id>` | Nothing. Explains one rule, build check, waiver problem, or run check. |
 | `fipsy version [flags]` | Nothing. Shows fipsy's version. |
 | `fipsy help` | Nothing. Shows the usage. |
 | `fipsy-vet [flags] <packages>` | Uses in the packages' own source, one package at a time. |
@@ -78,6 +79,48 @@ fipsy binary [flags] <file>
 - C symbols: dynamic imports, and the symbol table when the binary has one. A Wasm module has none.
 
 `fipsy binary` doesn't read fipsy.hcl, source, or waivers, and doesn't run the go command. It shows no arguments, such as key sizes, and has no `module-required` check. Linked functions are evidence that code is in the binary, not that it runs, and they never fail the command.
+
+## fipsy run
+
+```sh
+fipsy run [flags] [packages] -- go test -json [test flags] [test packages]
+fipsy run [flags] --from file [packages]
+```
+
+`fipsy run` scans as `fipsy scan` does, and adds what a run of tests under `GODEBUG=fips140=only` shows: which uses failed, which ran, and which didn't. In that mode, the standard library's cryptography returns an error or panics for what isn't approved. Go describes it as a best-effort mode for testing that may have false positives or false negatives ([The fips140 GODEBUG option](https://go.dev/doc/security/fips140#the-fips140-godebug-option)). The report is a scan report with [run fields](reports.md#run-report), and the [run checks](reference/rules.md#run-checks) compare the run with the classes.
+
+**Arguments.** Package patterns, as for `fipsy scan`, then `--` and the command, which has to write `go test -json` output to standard output. Everything after the first `--` is the command's, so a pattern can't follow `--` as it can for `fipsy scan`. With `--from`, there's no command.
+
+`fipsy run` takes every [`fipsy scan` flag](#fipsy-scan) but `--format sarif`, and these:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--from file` | none | Read a saved `go test -json` stream instead of running a command. |
+| `--coverprofile file` | none | Read the coverage profile that the tests write, or wrote, with `-coverprofile`. Without it, a use is failed or unknown. |
+| `--save file` | none | Save the command's standard output, the `go test -json` stream, to `file`, for `--from`. |
+
+`--from`, `--coverprofile`, and `--save` are relative to where fipsy runs, not to `-C`. The report records `--from` and `--coverprofile` relative to the `-C` directory, as it does every other path, so its command repeats there.
+
+**Running the command.** fipsy scans first, so a scan error stops it before the tests run. Then it runs the command in the `-C` directory with fipsy's environment, plus:
+
+- `fips140=only` added at the end of `GODEBUG`, where the last setting wins;
+- `GOFIPS140` set to the scan's, when `--gofips140` or `target.gofips140` sets it, so the tests use the module the scan checked;
+- the scan's `-tags`, when `--tags` or `target.tags` sets them, added at the end of the effective `go env GOFLAGS`, where the last `-tags` wins. The value includes the go env file's, which the variable would otherwise replace.
+
+A `-tags` or `-overlay` in the command's own arguments overrides `GOFLAGS`, and fipsy can't see it. The tests then build other source than the scan read, and a use at the same line can be a different call, so build the tests with the scan's settings.
+
+The command's standard error passes through. A non-zero exit is expected, because tests fail under `fips140=only`. A command that doesn't start, or whose output has no `go test -json` events or a package with no result, is an error. So is a `--coverprofile` that the command didn't write, which would be from an earlier run. fipsy doesn't change the command's arguments or make it run offline. The tests have to run on the scan's target platform, because build constraints can give a line other arguments elsewhere, so a target other than `go env GOOS` and `GOARCH` is a usage error. To check another platform's run, save its stream there and read it with `--from`. The report records the platform.
+
+**Saved streams.** A `go test -json` stream doesn't record its environment, so with `--from`, fipsy assumes it ran under `fips140=only`, and the report says that it didn't verify it. A run without `fips140=only` has no failures and looks clean. Lines that aren't JSON are skipped.
+
+**What it attributes.** A failure is a line of test output with `FIPS 140-only mode` or `unavailable in FIPS 140-3 Go Cryptographic Module`, the markers of the standard library's messages. fipsy groups failures by package, kind, message, and place.
+
+- A **panic** has a stack. Its call site is the first frame outside the standard library, past any `golang.org/x/crypto` function that [forwards](reachability.md#forwarding-in-golangorgxcrypto) to the standard library at the build's version, because the call of the wrapper is the use. When the uses at that frame's line that refer to the function in the frame inside it are all at one column, they failed: they get `observed` evidence. One call can be more than one rule's use, such as an HMAC with a short key and SHA-1. A stack has no column, so uses at two columns are candidates instead. A call site in a `_test.go` file, or in a package outside the scanned build, counts against no use, unless `--include-tests` puts test files in the scan.
+- An **error** has no stack, so it matches no use. Its place is the test log line that printed it, if any. An error in a tested package outside the scanned build counts against no use.
+- A failure that matches no use has **candidates**: the uses of the package that the message names, such as `crypto/sha1`, or of the package of the frame inside the call site, and the uses whose argument names that package's algorithm, such as `crypto.SHA1`. They're limited to the failing code's package and its dependencies, and for an error, to the tested package's test binary, from `go list -deps -test`, which links its tests' imports too, even outside the scanned build. A use in a test file is a candidate only for an error from its own package's tests. They leave out uses that the coverage shows didn't run. For an error, the tested package's test files are analyzed too, because a test can cause an error itself.
+- A failure the Security Policy can allow, such as GCM decryption with the caller's nonces, is **expected** when a use of a function that can cause it is the match or a candidate: `cipher.NewGCM` and the other constructors that take the caller's nonces, but not `NewGCMWithRandomNonce`, or with module v1.0.x, HPKE's AES-GCM. With the module unknown, only a rejection that every module allows is expected. Its rules' `only` fields explain it. The same message comes from GCM encryption with the caller's nonces, which isn't allowed, so the message alone doesn't make it expected.
+
+**Coverage.** With `--coverprofile`, a use is `reached` when a block that holds it ran, and `not-reached` when the blocks that hold it didn't. A test binary writes its coverage when it finishes, and prints a `coverage:` line. One that panics, exits early, as `log.Fatal` makes it, or doesn't build, writes none. When every binary finished, a zero count holds for any package in the profile. Otherwise, a use's blocks can't show it didn't run if they're in an unfinished binary's package, or in any package unless a finished binary with tests printed a `coverage:` line that shows the tests ran without `-coverpkg`. A package with no tests prints the same line either way. A use then counts as `unknown`, and so does a use outside every block, such as in a package-level variable's initializer. Dependencies' blocks are in the profile only with `-coverpkg`.
 
 ## fipsy rules
 
@@ -188,6 +231,16 @@ Every `fipsy` command exits 0 for `-h`. An error message goes to standard error,
 - A dependency's use fails when it's `reachable` or [`unproven`](reachability.md#unproven-uses). It doesn't fail when it's `unreachable` or `guarded`.
 - A use that an expired waiver block matches isn't waived by that block. It can fail, and the block is a `waiver-expired` problem.
 - Errors include: a bad flag, `--date`, `--fail-on`, `--entry-points`, or format; a [config error](configuration.md#errors); a go command failure, such as a module that isn't local or an unsupported GOOS/GOARCH; a package that fails to load or type-check; an invalid `//go:debug`; a GOFIPS140 the toolchain doesn't have; an entry-point choice with no package to start from; and a SARIF report over 25,000 results or 10,000 code-flow steps.
+
+### fipsy run
+
+| Code | When |
+|---|---|
+| 0 | None of the conditions for 1. |
+| 1 | Any condition for 1 for `fipsy scan`, above, or a failure fails a [run check](reference/rules.md#run-checks). |
+| 2 | An error, as for `fipsy scan`, or: no command and no `--from`, both, `--save` without a command, a target platform other than the one the tests run on, a command that doesn't start, a `--coverprofile` it didn't write, a stream with no `go test -json` events or with a package that has no result, a profile that can't be read, or `--format sarif`. |
+
+The tests' own exit code doesn't change fipsy's.
 
 ### fipsy binary
 

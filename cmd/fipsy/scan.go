@@ -62,6 +62,10 @@ type scanReport struct {
 	// the scan.
 	Waivers []policy.WaiverFinding `json:"waiver_findings"`
 	Notes   []string               `json:"notes"`
+	// Run is what fipsy run saw, and ObservedSummary counts each class's
+	// uses by their result in it. A scan has neither.
+	Run             *runResult      `json:"run,omitempty"`
+	ObservedSummary []observedCount `json:"observed_summary,omitempty"`
 }
 
 // classCount is how many uses have a class, how many of those are waived,
@@ -294,38 +298,102 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 
 func cmdScan(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	f := addFormat(fs, formatMarkdown, formatSARIF)
-	dir := fs.String("C", "", "change to `dir` before scanning")
-	gofips140 := fs.String("gofips140", "", "GOFIPS140 of the target build (default: go env GOFIPS140)")
-	goos := fs.String("goos", "", "GOOS of the target build (default: go env GOOS)")
-	goarch := fs.String("goarch", "", "GOARCH of the target build (default: go env GOARCH)")
-	tagsFlag := fs.String("tags", "", "comma-separated build `tags` of the target build")
-	includeTests := fs.Bool("include-tests", false, "report uses in test files too")
-	entryFlag := fs.String("entry-points", "", "where reachability starts: "+strings.Join(config.EntryChoices, ", ")+" (default auto: main for main packages, exported for packages other modules can import)")
-	failOnFlag := fs.String("fail-on", "", "comma-separated `classes` of use that fail the scan (default "+strings.Join(policy.DefaultFailOn, ",")+")")
-	dateFlag := fs.String("date", "", "the `day`, YYYY-MM-DD, that waiver expiry is checked against (default today)")
+	fl := addScanFlags(fs, formatMarkdown, formatSARIF)
 	if help, err := parse(fs, args, stderr); help || err != nil {
 		return err
 	}
+	s, err := scan(fl, flagsSet(fs), fs.Args())
+	if err != nil {
+		return err
+	}
+	r := s.report
+	out := func(w io.Writer) error {
+		// A result needs a location, and go.work or go.mod is where the
+		// build checks' settings are chosen.
+		mains := map[string]string{}
+		for _, p := range s.listing {
+			if m := p.Module; m != nil && m.Main {
+				mains[m.Path] = m.Dir
+			}
+		}
+		return r.sarif(w, newSarifTree(s.root, mains, rootPath(s.root, s.goDebugFile), r.Inputs.Config))
+	}
+	if *fl.format != formatSARIF {
+		out = func(w io.Writer) error { return emit(w, *fl.format, r, r.text, r.markdown) }
+	}
+	if err := out(stdout); err != nil {
+		return err
+	}
+	if r.failed() {
+		return errFindings
+	}
+	return nil
+}
+
+// scanFlags are the flags that fipsy scan and fipsy run share.
+type scanFlags struct {
+	format                                                        *format
+	dir, gofips140, goos, goarch, tags, entryPoints, failOn, date *string
+	includeTests                                                  *bool
+}
+
+// addScanFlags registers the scan flags on fs, with the formats in more
+// besides JSON and text.
+func addScanFlags(fs *flag.FlagSet, more ...format) scanFlags {
+	return scanFlags{
+		format:       addFormat(fs, more...),
+		dir:          fs.String("C", "", "change to `dir` before scanning"),
+		gofips140:    fs.String("gofips140", "", "GOFIPS140 of the target build (default: go env GOFIPS140)"),
+		goos:         fs.String("goos", "", "GOOS of the target build (default: go env GOOS)"),
+		goarch:       fs.String("goarch", "", "GOARCH of the target build (default: go env GOARCH)"),
+		tags:         fs.String("tags", "", "comma-separated build `tags` of the target build"),
+		includeTests: fs.Bool("include-tests", false, "report uses in test files too"),
+		entryPoints:  fs.String("entry-points", "", "where reachability starts: "+strings.Join(config.EntryChoices, ", ")+" (default auto: main for main packages, exported for packages other modules can import)"),
+		failOn:       fs.String("fail-on", "", "comma-separated `classes` of use that fail the scan (default "+strings.Join(policy.DefaultFailOn, ",")+")"),
+		date:         fs.String("date", "", "the `day`, YYYY-MM-DD, that waiver expiry is checked against (default today)"),
+	}
+}
+
+// flagsSet returns the names of the flags set on fs's command line.
+func flagsSet(fs *flag.FlagSet) map[string]bool {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	date := *dateFlag
+	return set
+}
+
+// scanResult is a scan's report and what else writing it, or fipsy run,
+// needs from the scan.
+type scanResult struct {
+	report scanReport
+	// root is the scanned directory, with symlinks resolved.
+	root string
+	// listing is go list's view of the build.
+	listing     []listedPackage
+	goDebugFile string
+	env         goEnvOverrides
+	buildFlags  []string
+	cfg         analyzer.Config
+}
+
+// scan scans patterns, or the config's patterns, with the flags in fl, of
+// which set names those on the command line.
+func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, error) {
+	date := *fl.date
 	if !set["date"] {
 		date = time.Now().Format(time.DateOnly)
 	}
 	if _, err := time.Parse(time.DateOnly, date); err != nil {
-		return fmt.Errorf("%w: --date %q isn't a date: use YYYY-MM-DD", errUsage, date)
+		return scanResult{}, fmt.Errorf("%w: --date %q isn't a date: use YYYY-MM-DD", errUsage, date)
 	}
 
 	// Flags override fipsy.hcl, which overrides the defaults.
-	conf, err := loadConfig(*dir)
+	conf, err := loadConfig(*fl.dir)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
-	patterns := fs.Args()
 	if len(patterns) == 0 {
-		if patterns, err = conf.Patterns(cmp.Or(*dir, ".")); err != nil {
-			return err
+		if patterns, err = conf.Patterns(cmp.Or(*fl.dir, ".")); err != nil {
+			return scanResult{}, err
 		}
 	}
 	if len(patterns) == 0 {
@@ -334,9 +402,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	// Tags that are set, even to none, replace any -tags in GOFLAGS.
 	tags, tagsSet := conf.Target.Tags, conf.Target.TagsSet
 	if set["tags"] {
-		tags, tagsSet = slices.DeleteFunc(strings.Split(*tagsFlag, ","), func(t string) bool { return t == "" }), true
+		tags, tagsSet = slices.DeleteFunc(strings.Split(*fl.tags, ","), func(t string) bool { return t == "" }), true
 		if err := config.CheckTags(tags); err != nil {
-			return fmt.Errorf("%w: --tags: %w", errUsage, err)
+			return scanResult{}, fmt.Errorf("%w: --tags: %w", errUsage, err)
 		}
 	}
 	var buildFlags []string
@@ -344,25 +412,25 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		buildFlags = []string{"-tags=" + strings.Join(tags, ",")}
 	}
 	if !set["include-tests"] {
-		*includeTests = conf.Policy.IncludeTests
+		*fl.includeTests = conf.Policy.IncludeTests
 	}
 	entryChoice := conf.Policy.EntryPoints
 	if set["entry-points"] {
-		if err := config.CheckEntryPoints(*entryFlag); err != nil {
-			return fmt.Errorf("%w: --entry-points: %w", errUsage, err)
+		if err := config.CheckEntryPoints(*fl.entryPoints); err != nil {
+			return scanResult{}, fmt.Errorf("%w: --entry-points: %w", errUsage, err)
 		}
-		entryChoice = *entryFlag
+		entryChoice = *fl.entryPoints
 	}
 	failOn := conf.Policy.FailOn
 	if set["fail-on"] {
 		// Only an empty value means no class. Every listed class has to be
 		// valid, so a typo such as "," can't clear the policy.
 		failOn = []string{}
-		if *failOnFlag != "" {
-			failOn = strings.Split(*failOnFlag, ",")
+		if *fl.failOn != "" {
+			failOn = strings.Split(*fl.failOn, ",")
 		}
 		if err := config.CheckClasses(failOn); err != nil {
-			return fmt.Errorf("%w: --fail-on: %w", errUsage, err)
+			return scanResult{}, fmt.Errorf("%w: --fail-on: %w", errUsage, err)
 		}
 	}
 
@@ -375,37 +443,37 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		return fileValue
 	}
 	env := goEnvOverrides{
-		"GOFIPS140": pick("gofips140", *gofips140, conf.Target.GOFIPS140),
-		"GOOS":      pick("goos", *goos, conf.Target.GOOS),
-		"GOARCH":    pick("goarch", *goarch, conf.Target.GOARCH),
+		"GOFIPS140": pick("gofips140", *fl.gofips140, conf.Target.GOFIPS140),
+		"GOOS":      pick("goos", *fl.goos, conf.Target.GOOS),
+		"GOARCH":    pick("goarch", *fl.goarch, conf.Target.GOARCH),
 	}
-	target, goDebugFile, workspace, err := scanTarget(*dir, env)
+	target, goDebugFile, workspace, err := scanTarget(*fl.dir, env)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
 	if tagsSet {
 		target.Tags = strings.Join(tags, ",")
 	}
-	pkgs, libs, listing, cfg, err := buildPackages(*dir, env, patterns, buildFlags, *includeTests)
+	pkgs, libs, listing, cfg, err := buildPackages(*fl.dir, env, patterns, buildFlags, *fl.includeTests)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
 	kinds, err := entryKinds(entryChoice, len(pkgs), len(libs), patterns)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
-	if *includeTests {
+	if *fl.includeTests {
 		kinds = append(kinds, policy.EntryTests)
 	}
 	slices.SortFunc(pkgs, func(a, b listedPackage) int { return strings.Compare(a.ImportPath, b.ImportPath) })
 	// The go command reports paths with symlinks resolved, such as
 	// /private/tmp for /tmp on macOS, so resolve the root the same way.
-	root, err := filepath.Abs(*dir)
+	root, err := filepath.Abs(*fl.dir)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
 	if root, err = filepath.EvalSymlinks(root); err != nil {
-		return err
+		return scanResult{}, err
 	}
 
 	// godebug lines come from the workspace's go.work, or else the main
@@ -413,14 +481,14 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	var fileLines []goDebugLine
 	if goDebugFile != "" {
 		if fileLines, err = goModGoDebug(goDebugFile); err != nil {
-			return err
+			return scanResult{}, err
 		}
 	}
 
 	base := policy.CheckBuild(target)
 	inputs := scanInputs{
 		Patterns: patterns, Config: rootPath(root, conf.File), Sources: []config.Source{},
-		FailOn: failOn, IncludeTests: *includeTests, EntryPoints: entryChoice, Module: conf.Policy.Module, GOWORK: "off", Date: date,
+		FailOn: failOn, IncludeTests: *fl.includeTests, EntryPoints: entryChoice, Module: conf.Policy.Module, GOWORK: "off", Date: date,
 	}
 	if workspace != "" {
 		inputs.GOWORK = rootPath(root, workspace)
@@ -459,10 +527,10 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 
 		lines, err := sourceGoDebug(p)
 		if err != nil {
-			return err
+			return scanResult{}, err
 		}
 		if err := checkGoDebug(p.DefaultGODEBUG, lines); err != nil {
-			return err
+			return scanResult{}, err
 		}
 		for i := range fileLines {
 			fileLines[i].File = rootPath(root, fileLines[i].File)
@@ -515,13 +583,13 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 			delete(cfg.HashKept, path)
 		}
 	}
-	src, err := sourceUses(*dir, env, patterns, buildFlags, cfg, &g, api)
+	src, err := sourceUses(*fl.dir, env, patterns, buildFlags, cfg, &g, api)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
-	deps, err := dependencyUses(*dir, env, dependencyPaths(listing, src.packages), buildFlags, cfg, &g)
+	deps, err := dependencyUses(*fl.dir, env, dependencyPaths(listing, src.packages), buildFlags, cfg, &g)
 	if err != nil {
-		return err
+		return scanResult{}, err
 	}
 	sets := entrySets(listing, pkgs, src.api, kinds, &g)
 	res, parts := reachEntries(sets, &g)
@@ -537,7 +605,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
-	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *includeTests, g.FoldFIPS)
+	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *fl.includeTests, g.FoldFIPS)
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports, moduleVersion(base.Module))...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
@@ -576,28 +644,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	slices.SortFunc(r.Waivers, compareWaivers)
-
-	out := func(w io.Writer) error {
-		// A result needs a location, and go.work or go.mod is where the
-		// build checks' settings are chosen.
-		mains := map[string]string{}
-		for _, p := range listing {
-			if m := p.Module; m != nil && m.Main {
-				mains[m.Path] = m.Dir
-			}
-		}
-		return r.sarif(w, newSarifTree(root, mains, rootPath(root, goDebugFile), r.Inputs.Config))
-	}
-	if *f != formatSARIF {
-		out = func(w io.Writer) error { return emit(w, *f, r, r.text, r.markdown) }
-	}
-	if err := out(stdout); err != nil {
-		return err
-	}
-	if r.failed() {
-		return errFindings
-	}
-	return nil
+	return scanResult{report: r, root: root, listing: listing, goDebugFile: goDebugFile, env: env, buildFlags: buildFlags, cfg: cfg}, nil
 }
 
 // failingPackages returns the main packages with a failing build check.
@@ -635,9 +682,9 @@ func guardSite(u policy.Use) string {
 }
 
 // failed reports whether the scan fails: a build check fails, an unwaived
-// use has a class in fail_on, or a waiver has a problem.
+// use has a class in fail_on, a waiver has a problem, or a run check fails.
 func (r scanReport) failed() bool {
-	return len(r.failingPackages()) > 0 || r.targetFails() || len(r.failingUses()) > 0 || len(r.Waivers) > 0
+	return len(r.failingPackages()) > 0 || r.targetFails() || len(r.failingUses()) > 0 || len(r.Waivers) > 0 || r.runFails()
 }
 
 // targetFails reports whether a build check of the target as a whole
@@ -795,6 +842,9 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	for _, w := range r.Waivers {
 		fmt.Fprintf(&b, "  %s:%d:%d: FAIL %s: %s\n", w.File, w.Line, w.Column, w.Rule, w.Message)
+	}
+	if r.Run != nil {
+		r.runText(&b)
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "Note: %s\n", n)

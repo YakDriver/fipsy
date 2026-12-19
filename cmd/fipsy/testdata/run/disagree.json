@@ -1,0 +1,40 @@
+go test: a line that isn't JSON
+{"Action":"start","Package":"example.com/run/app"}
+{"Action":"run","Package":"example.com/run/app","Test":"TestSwallowed"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSwallowed","Output":"=== RUN   TestSwallowed\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSwallowed","Output":"    app_test.go:16: crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode, use NewGCMWithRandomNonce\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSwallowed","Output":"--- PASS: TestSwallowed (0.00s)\n"}
+{"Action":"pass","Package":"example.com/run/app","Test":"TestSwallowed"}
+{"Action":"run","Package":"example.com/run/app","Test":"TestErrors"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestErrors","Output":"=== RUN   TestErrors\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestErrors","Output":"    app_test.go:11: open: crypto/dsa: use of DSA is not allowed in FIPS 140-only mode\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestErrors","Output":"--- FAIL: TestErrors (0.00s)\n"}
+{"Action":"fail","Package":"example.com/run/app","Test":"TestErrors"}
+{"Action":"run","Package":"example.com/run/app","Test":"TestOther"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestOther","Output":"=== RUN   TestOther\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestOther","Output":"    app_test.go:20: tls: no cipher suite supported by both client and server\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestOther","Output":"--- FAIL: TestOther (0.00s)\n"}
+{"Action":"fail","Package":"example.com/run/app","Test":"TestOther"}
+{"Action":"run","Package":"example.com/run/app","Test":"TestSum"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"=== RUN   TestSum\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"--- FAIL: TestSum (0.00s)\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"panic: crypto/sha256: use of SHA-256 is not allowed "}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"in FIPS 140-only mode [recovered, repanicked]\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"goroutine 7 [running]:\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"testing.tRunner.func1.2({0x1, 0x2})\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\ttesting/testing.go:2125 +0x1a0\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"panic({0x1?, 0x2?})\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\truntime/panic.go:859 +0x120\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"crypto/sha256.Sum256({0x3, 0x1, 0x1})\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\tcrypto/sha256/sha256.go:40 +0x144\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"example.com/run/app.Sum()\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\texample.com/run/app/app.go:24 +0x7c\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"example.com/run/app.TestSum(0x4?)\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\texample.com/run/app/app_test.go:6 +0x1c\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"testing.tRunner(0x4, 0x5)\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\ttesting/testing.go:2195 +0xc4\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Action":"output","Package":"example.com/run/app","Test":"TestSum","Output":"\ttesting/testing.go:2260 +0x3b8\n"}
+{"Action":"output","Package":"example.com/run/app","Output":"FAIL\texample.com/run/app\t0.010s\n"}
+{"Action":"fail","Package":"example.com/run/app","Elapsed":0.01}

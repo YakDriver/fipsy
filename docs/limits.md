@@ -98,6 +98,18 @@ See [fipsy-vet](commands.md#fipsy-vet).
 - A replacement with the same path and a version counts as that version. A replacement with another path, such as a fork, or with a directory counts as not forwarding, and so does a version that isn't valid semver, or another module in the build whose path is a prefix of the package's, such as a module `golang.org/x/crypto/sha3`. Their uses are `outside-module`.
 - A pseudo-version counts by semver order: a commit after a tag but before the forwarding release counts as not forwarding. The versions are in [x-hkdf](reference/rules.md#x-hkdf), [x-pbkdf2](reference/rules.md#x-pbkdf2), [x-sha3](reference/rules.md#x-sha3), and [x-ed25519](reference/rules.md#x-ed25519).
 
+## fipsy run
+
+- `fips140=only` is a best-effort testing mode: Go says it may have false positives or false negatives ([The fips140 GODEBUG option](https://go.dev/doc/security/fips140#the-fips140-godebug-option)). A run says nothing about code its tests don't execute.
+- Most of the standard library's rejections are errors, which have no stack. An error matches no use, so it gives no use `observed` evidence. Its candidates, and the run checks, rest on which packages and arguments the message and the uses name.
+- Code can swallow an error, so a `reached` use isn't one that passed.
+- A panic ends its test binary: that package's later tests don't run, and it writes no coverage.
+- A saved stream doesn't record its environment. With `--from`, fipsy assumes `fips140=only` and can't check it.
+- Under `fips140=only`, `crypto/tls` refuses settings that aren't approved with errors that have no marker, so fipsy counts those failures but can't attribute them.
+- Coverage covers only the packages the tests instrument: dependencies need `-coverpkg`.
+- A stack has no column, so two calls of one function on a line are both candidates, and neither gets `observed` evidence.
+- fipsy sets the scan's `GOFIPS140` and tags for the command, but can't see build flags in the command's arguments, such as `-tags` or `-overlay`.
+
 ## Policy data
 
 - Module versions, certificates, statuses, sunset dates, and platforms ship with fipsy and were last checked on the date in [Modules](reference/modules.md). A later change, such as a certificate moving to historical or a new module, isn't seen until fipsy's data is updated. Reports record the date as `policy_checked` in their `fipsy` field.

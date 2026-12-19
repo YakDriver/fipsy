@@ -6,6 +6,7 @@ Each command writes its report in the formats `--format` names. Every format of 
 |---|---|---|
 | `fipsy scan` | `json`, `text`, `markdown`, `sarif` | `json` |
 | `fipsy binary` | `json`, `text`, `markdown` | `json` |
+| `fipsy run` | `json`, `text`, `markdown` | `json` |
 | `fipsy rules` | `json`, `text` | `json` |
 | `fipsy explain` | `text`, `json` | `text` |
 | `fipsy version` | `json`, `text` | `json` |
@@ -20,7 +21,7 @@ A field the tables below call optional is left out when it's empty. Other fields
 
 ### fipsy
 
-`fipsy scan` and `fipsy binary` reports have a `fipsy` object, and `fipsy version` prints the same object. It comes from fipsy's own build info.
+`fipsy scan`, `fipsy run`, and `fipsy binary` reports have a `fipsy` object, and `fipsy version` prints the same object. It comes from fipsy's own build info.
 
 | Field | Meaning |
 |---|---|
@@ -107,6 +108,7 @@ A Go module is named `path@version`, or `path` for a main module, with ` => ` an
 |---|---|
 | `build` | Build checks that can run for the target's module, each with `id`, `level` (`fail` or `warn`), `check`, and `source`. Checks that need a module, such as `module-not-newest`, are left out when it isn't known. With `policy.module`, it includes `module-required`. With no main package, it lists only `module-required`, or nothing, because the importer chooses the other settings. |
 | `uses` | Source rules that can apply for the target's module, so with a known module, not those for an unknown one, such as `mldsa-module-unknown`. Each has `id`, `class`, `modules`, `package`, `reason`, and `source`, and optionally `only`, `functions` (for an approved service), and `exempt` (types the rule doesn't apply to, each with `type`, `reason`, and `source`). |
+| `run` | Optional. In a run report, the [run checks](reference/rules.md#run-checks), each with `id`, `level`, `check`, and `source`. |
 
 [Rules](reference/rules.md) and [Approved services](reference/approved-services.md) hold the same data.
 
@@ -152,6 +154,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `path` | Optional. A shortest path to the owner, each step with `name`, `kind`, `edge`, and optionally `file`, `line`, and `column` ([Paths](reachability.md#paths)). |
 | `entry_points` | Optional. For a reachable or guarded dependency use, the kinds of entry point that reach it in that state. |
 | `waived` | Optional. The waiver that applies ([waived](#waived)). |
+| `observed` | Optional. In a run report, what the run showed of the use ([Run report](#run-report)). |
 
 #### waived
 
@@ -179,6 +182,61 @@ A waiver finding has no `source` or `evidence`.
 `uses` lists the scanned packages' uses first, then the dependencies'. Within each, uses sort by `module`, `file`, `line`, `column`, `rule`, `function`, `argument`, `package`, and then the waiver, an unwaived use first. With tests included, a use that a package and its test variant both have is listed once.
 
 `waiver_findings` sort by `file`, `line`, `column`, `rule`, `package`, and `message`.
+
+### Run report
+
+`fipsy run`'s report is a scan report with these fields too. A scan report has none of them.
+
+| Field | Meaning |
+|---|---|
+| `run` | What the run was and what it showed ([run](#run)). |
+| `observed_summary` | One entry for each class, in the order of `summary`, with `class` and how many of its uses were `failed`, `reached`, `not_reached`, and `unknown` in the run. |
+| `uses[].observed` | What the run showed of the use: `result`, and for a failed use, `tests`, as `package.Test`, and `message`. |
+| `criteria.run` | The run checks. |
+
+A use's `result` is one of:
+
+| Result | Meaning |
+|---|---|
+| `failed` | A panic's call site is the use. The use's `evidence` has `observed`. |
+| `reached` | Coverage counted a block that holds the use, and no failure matched it. It doesn't show the use passed: an error has no stack, so it matches no use. |
+| `not-reached` | Coverage holds the use's blocks, and none of them ran. |
+| `unknown` | The run has no coverage for the use. |
+
+[fipsy run](commands.md#fipsy-run) says how fipsy attributes failures and reads coverage.
+
+#### run
+
+| Field | Meaning |
+|---|---|
+| `mode` | `command` when fipsy ran the command, or `from` when it read a saved stream. |
+| `command` | Optional. The command, for `command`. |
+| `from` | Optional. The stream file, for `from`, relative to the scanned directory. |
+| `stream_sha256` | SHA-256 of the `go test -json` stream. |
+| `coverprofile` | The coverage profile, relative to the scanned directory, or empty. |
+| `coverprofile_sha256` | Optional. SHA-256 of the profile. |
+| `GODEBUG` | What fipsy set for the command, or empty for `from`. |
+| `godebug_verified` | Whether fipsy set `fips140=only` itself. It's false for a saved stream. |
+| `GOOS`, `GOARCH` | Optional. The platform the command ran on, for `command`. |
+| `packages` | Each tested package, with `package` and `result`: `pass`, `fail`, `skip`, `panic` when its test binary ended in a panic or fatal error, so its later tests and coverage are missing, or `build-fail`. |
+| `failures` | Each failure under `fips140=only` ([failures](#failures)). |
+| `other_failures` | How many tests failed without a `fips140=only` message, which fipsy can't attribute. Under `fips140=only`, `crypto/tls` refuses settings that aren't approved with errors that have no marker. |
+
+#### failures
+
+| Field | Meaning |
+|---|---|
+| `package` | Tested package that printed it. |
+| `tests` | Tests that printed it. |
+| `kind` | `panic` or `error`. |
+| `message` | The message, from the prefix of the package that rejected the operation. |
+| `file`, `line` | A panic's call site, or the test log line that printed an error. Empty when there's neither. |
+| `in_build` | False when the failure counts against no use: a panic in test code or outside the scanned build, an error in a tested package outside the scanned build, or an error that only the tested package's test files can explain. |
+| `use` | Optional. The use at a panic's call site, with `file`, `line`, `column`, `rule`, and `class`. |
+| `uses` | Optional. With `use`, every rule's use of that call, `use` first, when one call is more than one rule's use. |
+| `candidates` | Without `use`, the uses that could have failed, each as `use` is. |
+| `expected` | Optional. The rules whose `only` field explains the failure: one that `fips140=only` rejects even where the Security Policy allows it, with a use that can cause it as `use` or a candidate. |
+| `findings` | Run checks the failure fails. |
 
 ### Binary report
 
@@ -252,7 +310,9 @@ A scan's text report has, in order:
 6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, its reach or path, the kinds of entry point when there's more than one, and its waiver;
 7. `approved` and `unassessed` uses that `fail_on` doesn't name, counted by function;
 8. unwaived dependency uses that are unreachable, counted by module, and those that are guarded, counted by module and guard;
-9. waiver findings, and the notes.
+9. waiver findings;
+10. for `fipsy run`, the run: its command or stream, the packages' results, the uses by class and result, each failure with its use or candidates and any run check it fails, and the tests that failed without a marker;
+11. the notes.
 
 A binary's text report has the fipsy line, the file, its SHA-256 and build settings, the module, the scope, the criteria by ID, the build check findings, and the packages linked outside the module, with one line for consecutive packages of one Go module with the same reason. `fipsy rules` lists each build check and rule with its source. `fipsy explain` prints the rule, its evidence and source, what it covers, its checks, what keeps a use from being approved, the fix, and the waiver forms.
 
@@ -271,6 +331,8 @@ A scan's audit summary has these sections:
 | Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against. |
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
 | Reproduce | fipsy and the Go toolchain, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
+
+A run's audit summary is a scan's, titled `fipsy run report`. Its Summary adds the failures that fail a run check, and its Criteria the run checks. Its notes list the findings that ran without a matched failure, which don't fail anything. Its Reproduce command restores the run's `GODEBUG`, apart from the `fips140=only` that `fipsy run` adds. Its Results add a Run under fips140=only section, before Waiver problems: the run, the packages' results, the uses by class and result, and the failures. Its Limitations add `observed`. Its Reproduce gives the `fipsy run` command.
 
 A binary's audit summary has the same sections. Its Summary says that linked packages don't change the result. Its Scope names the file, its SHA-256, and the main Go module. Its Results have the build settings and the packages linked outside the module. Its Exceptions say that `fipsy binary` doesn't apply waivers. Its Reproduce gives the file's SHA-256 and the command.
 

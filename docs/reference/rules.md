@@ -1094,6 +1094,28 @@ A use no rule flags, which fipsy has no basis to approve. It fails a scan only w
 - Covers: A use of a function of crypto, a package below it, or golang.org/x/crypto that no other rule classifies.
 - Fix: Nothing is required: an unassessed use fails a scan only when fail\_on includes unassessed. For one that can be approved, see the approved services in fipsy rules and their checks in fipsy explain.
 
+## Run checks
+
+A run check compares a `fipsy run` under GODEBUG=fips140=only with the classes. Each fails a run, and waivers don't apply.
+
+### observed-approved
+
+**fail.** A panic under GODEBUG=fips140=only has its call site at an approved use, so the run rejected what fipsy approves.
+
+- Evidence: observed
+- Source: [source](https://go.dev/doc/security/fips140#the-fips140-godebug-option)
+- Covers: Each panic in a fipsy run whose first frame outside the standard library is an approved use's line and function. A failure that the Security Policy allows, such as GCM decryption with the caller's nonces, is expected and isn't reported.
+- Fix: fipsy approved a use that fips140=only rejects. Check the use's arguments, and report it at https://github.com/YakDriver/fipsy/issues with the use and the panic.
+
+### observed-unexplained
+
+**fail.** A failure under GODEBUG=fips140=only, outside test code, that no use explains: no use of the failing package, or of an algorithm it names, is anything but approved.
+
+- Evidence: observed
+- Source: [source](https://go.dev/doc/security/fips140#the-fips140-godebug-option)
+- Covers: Each failure in a fipsy run, a panic whose call site no use is or an error, which has no stack, whose candidate uses are all approved or missing: uses of the failing package, or with an argument that names its algorithm, in the failing code's package or its dependencies. A panic in test code, an error that a test file's uses can explain, and a failure that the Security Policy allows aren't reported.
+- Fix: Find the call in the failure's test, and check whether fipsy scans its package and the build it's in. If it does, report the failure at https://github.com/YakDriver/fipsy/issues.
+
 ## Waiver problems
 
 A problem with a waiver always fails a scan, and can't be waived.

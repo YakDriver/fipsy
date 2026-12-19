@@ -11,7 +11,7 @@ import (
 )
 
 // explainIDs returns every ID that Explain covers: the rules, the build
-// checks, module-required, and the waiver problems.
+// checks, module-required, the waiver problems, and the run checks.
 func explainIDs() []string {
 	var ids []string
 	for _, r := range policy.Rules() {
@@ -23,6 +23,9 @@ func explainIDs() []string {
 	ids = append(ids, policy.RuleModuleRequired)
 	for _, w := range policy.WaiverRules {
 		ids = append(ids, w.ID)
+	}
+	for _, r := range policy.RunRules {
+		ids = append(ids, r.ID)
 	}
 	return ids
 }

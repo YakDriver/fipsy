@@ -1,6 +1,6 @@
 # fipsy design
 
-Status: milestones 1 to 4 are built. This document records the design and why it was chosen. The [reference documentation](../index.md) describes what fipsy does now, and where the two differ, the reference is right. Some parts here are plans that aren't built: `observed` evidence and `fipsy run` (milestone 6), `tls.Config` classification, waivers for `fips140.WithoutEnforcement`, and shipped suggestions for known dependency uses. Decisions made since the first draft are under [Decisions](#decisions). [research.md](research.md) has the sources and measurements this design relies on.
+Status: milestones 1 to 6 are built. This document records the design and why it was chosen. The [reference documentation](../index.md) describes what fipsy does now, and where the two differ, the reference is right. Some parts here are plans that aren't built: `tls.Config` classification, waivers for `fips140.WithoutEnforcement`, and shipped suggestions for known dependency uses. Decisions made since the first draft are under [Decisions](#decisions). [research.md](research.md) has the sources and measurements this design relies on.
 
 ## Problem
 
@@ -280,8 +280,8 @@ Proposed packaging, in this order:
 2. **Rules and the first-party analyzer** (built). The rule table from the sources above, fixtures, the differential test against `only`, and `fipsy-vet`.
 3. **Dependencies** (built). Reachability from the entry points, with FIPS branch folding, call paths, and detection of other implementations. Measure time and finding counts on terraform-provider-aws.
 4. **Waivers and reports** (built). HCL and inline waivers, stale and expired checks, and JSON, text, Markdown, and SARIF output.
-5. **Reference documentation.** Audit the code against the docs, and publish reference pages, with the rules generated from the policy data, on GitHub Pages.
-6. **Runtime evidence.** `run`, mapping `only` stacks to inventory uses, and coverage of which uses tests reached.
+5. **Reference documentation** (built). Audit the code against the docs, and publish reference pages, with the rules generated from the policy data, on GitHub Pages.
+6. **Runtime evidence** (built). `run`, mapping `only` stacks to inventory uses, and coverage of which uses tests reached.
 7. **Other scans**, below, when a real use needs one.
 
 ## Other scans
@@ -315,5 +315,6 @@ Each reuses the inventory and adds a policy or a small input scanner. None adds 
 - **2026-12-14: Reachability over the import subset.** fipsy classifies every use first, then builds SSA only for packages that can import a failing use and follows calls, function references, and interface conversions from the entry points. Whole-program CHA and VTA peak at 23.8 to 25.4 GB resident on terraform-provider-aws, and limiting VTA to the functions between entry points and crypto calls lost real paths (#45).
 - **2026-12-14: Reachability from syntax summaries.** #47 applies the reference rule to per-package summaries of syntax instead of SSA, so dependency packages load in batches and their syntax is freed. A type counts when any expression has it. A package variable holds what a call-free initializer or assignment stores in it. On terraform-provider-aws, a scan takes 31 s and 6.3 GB, and finds the same reachable dependency findings outside `x/crypto` as the import-subset spike (#47).
 - **2026-12-14: Fold `fips140.Enabled()` in FIPS mode only.** When every main package runs in FIPS 140-3 mode by default, a guard's skipped code is `guarded` and doesn't fail. Otherwise both branches count. fipsy doesn't fold to `false` when FIPS mode is off, because the build check fails then anyway, and the findings should show what would run once it's on (#48).
+- **2026-12-18: Observed evidence from panics only.** `fipsy run` is a scan plus a run under `GODEBUG=fips140=only`, and exits as a scan does, with two run checks that always fail: `observed-approved` and `observed-unexplained`. Only a panic's call site gives a use `observed` evidence. Errors, which are most of the standard library's rejections, have no stack, so they get candidate uses and never evidence: rewriting the standard library's error sites with `-overlay` would change the build under test and break with each release. A use that coverage counted is `reached`, not passing, because code can swallow an error. Coverage never makes a use `not-reached` when a binary that could have counted it didn't finish. `observed` stays out of the classes and `summary`. `--from` reads a saved stream for CI, and says it can't verify the GODEBUG. The differential test's rejections of uses the Security Policy allows moved into the policy, so a run expects them (#72).
 
 [goblog]: https://go.dev/blog/fips140

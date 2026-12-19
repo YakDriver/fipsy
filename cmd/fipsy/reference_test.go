@@ -161,6 +161,14 @@ func referenceRules(t *testing.T) string {
 		}
 	}
 
+	b.WriteString("## Run checks\n\n")
+	b.WriteString("A run check compares a `fipsy run` under GODEBUG=fips140=only with the classes. Each fails a run, and waivers don't apply.\n\n")
+	for _, c := range policy.RunRules {
+		r := mustExplain(t, c.ID)
+		fmt.Fprintf(&b, "### %s\n\n**%s.** %s\n\n", c.ID, c.Level, mdProse(c.Check))
+		writeExplanation(&b, r, mdSource(c.Source))
+	}
+
 	b.WriteString("## Waiver problems\n\n")
 	b.WriteString("A problem with a waiver always fails a scan, and can't be waived.\n\n")
 	for _, w := range policy.WaiverRules {
