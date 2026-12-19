@@ -79,6 +79,7 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 					u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
 				}
 				u.Module, u.File = moduleIDOrEmpty(m), moduleFile(m, u.File)
+				u.Traces = traceFiles(u.Traces, func(f string) string { return moduleFile(m, f) })
 				out.uses = append(out.uses, u)
 			}
 			for _, w := range res.Waivers {

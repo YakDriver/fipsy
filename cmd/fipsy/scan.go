@@ -609,6 +609,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports, moduleVersion(base.Module))...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
+		r.Uses[i].Traces = traceFiles(r.Uses[i].Traces, func(f string) string { return relPath(root, f) })
 		switch w := r.Uses[i].Waived; {
 		case w == nil:
 		case w.Name != "":
@@ -645,6 +646,20 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	}
 	slices.SortFunc(r.Waivers, compareWaivers)
 	return scanResult{report: r, root: root, listing: listing, goDebugFile: goDebugFile, env: env, buildFlags: buildFlags, cfg: cfg}, nil
+}
+
+// traceFiles returns traces with each step's file named by name, as its
+// use's file is. The analyzer shares one trace among a call's uses, so it
+// copies them.
+func traceFiles(traces []policy.Trace, name func(string) string) []policy.Trace {
+	out := slices.Clone(traces)
+	for i := range out {
+		out[i].Steps = slices.Clone(out[i].Steps)
+		for j := range out[i].Steps {
+			out[i].Steps[j].File = name(out[i].Steps[j].File)
+		}
+	}
+	return out
 }
 
 // failingPackages returns the main packages with a failing build check.
@@ -790,6 +805,14 @@ func (r scanReport) text(w io.Writer) error {
 		}
 		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
 			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
+		// A use whose argument decided it shows every trace, so the
+		// deciding one is among them. Otherwise a trace that goes past the
+		// call or stops has a line: the line above shows the rest.
+		for _, t := range u.Traces {
+			if u.Argument != "" || len(t.Steps) > 1 || t.Stopped != "" {
+				fmt.Fprintf(&b, "    Trace %s\n", traceText(t))
+			}
+		}
 		switch {
 		case u.Reach == policy.ReachUnproven && len(u.Path) == 0:
 			fmt.Fprintf(&b, "    Reach: unproven: fipsy has no summary of %s, so it can't show nothing calls it.\n", u.Caller)
@@ -820,7 +843,7 @@ func (r scanReport) text(w io.Writer) error {
 		if len(byFunc[class]) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "%s uses by function, with positions in the JSON report:\n", strings.ToUpper(class[:1])+class[1:])
+		fmt.Fprintf(&b, "%s uses by function, with positions and argument traces in the JSON report:\n", strings.ToUpper(class[:1])+class[1:])
 		for _, fn := range slices.Sorted(maps.Keys(byFunc[class])) {
 			fmt.Fprintf(&b, "  %s: %s\n", fn, count(byFunc[class][fn], "use"))
 		}
@@ -875,6 +898,20 @@ func writeSummary(b *strings.Builder, summary []classCount) {
 		}
 	}
 	fmt.Fprintf(b, "Uses by class: %s\n", strings.Join(parts, ", "))
+}
+
+// traceText writes a trace as "key: k (main.go:14) ← make([]byte, 10)
+// (main.go:12)", from the argument to its origin, and why it stopped.
+func traceText(t policy.Trace) string {
+	parts := make([]string, len(t.Steps))
+	for i, st := range t.Steps {
+		parts[i] = fmt.Sprintf("%s (%s:%d)", st.Expr, st.File, st.Line)
+	}
+	s := t.Argument + ": " + strings.Join(parts, " ← ")
+	if t.Stopped != "" {
+		s += "; stopped: " + t.Stopped
+	}
+	return s
 }
 
 // pathText writes a path from an entry point as "a → b → (refers to) c":

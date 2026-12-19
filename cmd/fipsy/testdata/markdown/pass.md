@@ -249,6 +249,22 @@ None.
 
 None.
 
+### Argument traces
+
+Where each argument of a call that argument checks read came from: the argument at the call, then the value assigned to each local variable fipsy followed, to the expression that made it. Stopped says why fipsy didn't follow the last step, as for a parameter.
+
+<details>
+<summary>approved: 4 arguments</summary>
+
+| Location | Rule | Function | Argument | Trace | Stopped |
+|---|---|---|---|---|---|
+| `main.go:15:7` | `hmac-5581` | `crypto/hmac.New` | hash | `sha256.New` at `main.go:15` |  |
+| `main.go:15:7` | `hmac-5581` | `crypto/hmac.New` | key | `make([]byte, 32)` at `main.go:15` |  |
+| `main.go:16:7` | `shake-5581` | `crypto/sha3.SumSHAKE128` | data | `nil` at `main.go:16` |  |
+| `main.go:16:7` | `shake-5581` | `crypto/sha3.SumSHAKE128` | length | `32` at `main.go:16` |  |
+
+</details>
+
 ### Waiver problems
 
 None.
