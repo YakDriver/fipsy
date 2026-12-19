@@ -4,6 +4,8 @@ package traces
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -77,4 +79,22 @@ func deep() {
 	v8 := v7
 	v9 := v8
 	hmac.New(sha256.New, v9) // tooDeep
+}
+
+// keys follows keys and digests as the key and digest checks do.
+func keys(msg, sig []byte) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 3072)
+	sum := sha256.Sum256(msg)
+	_ = rsa.VerifyPKCS1v15(&priv.PublicKey, crypto.SHA256, sum[:], sig) // publicKeyField
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	_, _ = ecdsa.SignASN1(rand.Reader, key, sum[:]) // sumSlice
+
+	h := sha256.New()
+	d := h.Sum(nil)
+	_ = ecdsa.VerifyASN1(&key.PublicKey, d, sig) // hashSum
+
+	written, _ := rsa.GenerateKey(rand.Reader, 3072)
+	written.PublicKey = rsa.PublicKey{}
+	_, _ = rsa.SignPKCS1v15(rand.Reader, written, crypto.SHA256, sum[:]) // changedKey
 }

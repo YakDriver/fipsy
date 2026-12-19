@@ -195,78 +195,184 @@ func (l *locals) value(v *types.Var) ast.Expr {
 	return nil
 }
 
+// What a trace follows, as the check that reads the argument does.
+const (
+	// traceValue follows local variables, as most checks do.
+	traceValue = iota
+	// traceConst follows nothing: the check reads only a constant.
+	traceConst
+	// traceKey follows an RSA, ECDSA, or ECDH key as keyOrigin does.
+	traceKey
+	// traceDigest follows an ECDSA digest as digest does, and traceHash
+	// the hash that made it, as heldHash does.
+	traceDigest
+	traceHash
+)
+
 // trace follows e, the argument of a call that the parameter name takes,
-// through the local variables assigned once that the checks follow, to the
-// expression that made its value, or to where fipsy stops. With follow
-// false, as for a check that reads only a constant, it doesn't follow
-// variables.
-func (k *checker) trace(name string, e ast.Expr, follow bool) policy.Trace {
+// to the expression that made its value, or to where fipsy stops, as the
+// check that reads it would, by kind.
+func (k *checker) trace(name string, e ast.Expr, kind int) policy.Trace {
 	t := policy.Trace{Argument: name}
 	for depth := 0; ; depth++ {
 		e = ast.Unparen(e)
 		p := k.pass.Fset.Position(e.Pos())
 		t.Steps = append(t.Steps, policy.TraceStep{Expr: types.ExprString(e), File: p.Filename, Line: p.Line, Column: p.Column})
-		var id *ast.Ident
-		switch x := e.(type) {
-		case *ast.SelectorExpr:
+		if depth == maxDepth {
+			t.Stopped = "fipsy follows at most " + strconv.Itoa(maxDepth) + " steps"
+			return t
+		}
+		next, stopped := k.traceNext(e, kind)
+		if t.Stopped = stopped; next == nil {
+			return t
+		}
+		// For a digest, a call that leads on is h.Sum(nil), to the hash.
+		if _, ok := e.(*ast.CallExpr); ok && kind == traceDigest {
+			kind = traceHash
+		}
+		e = next
+	}
+}
+
+// traceNext returns what a trace of kind follows e to, or nil with why it
+// stops there, which is empty at an origin.
+func (k *checker) traceNext(e ast.Expr, kind int) (next ast.Expr, stopped string) {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return k.traceVar(x, kind)
+	case *ast.SelectorExpr:
+		s, ok := k.pass.TypesInfo.Selections[x]
+		switch {
+		case !ok || s.Kind() != types.FieldVal:
 			// Another package's variable, such as crypto/rand.Reader, is
 			// an origin: the checks know it by name.
-			if s, ok := k.pass.TypesInfo.Selections[x]; ok && s.Kind() == types.FieldVal {
-				t.Stopped = "a field, which fipsy doesn't follow"
-			}
-			return t
-		case *ast.IndexExpr:
-			t.Stopped = "an element of a slice, array, or map, which fipsy doesn't follow"
-			return t
-		case *ast.Ident:
-			id = x
-		default:
-			return t
+			return nil, ""
+		case kind == traceKey && x.Sel.Name == "PublicKey":
+			return x.X, ""
 		}
-		v := localVar(k.pass, id)
-		if v == nil {
-			// The package's own variables aren't followed.
-			if g, ok := k.pass.TypesInfo.Uses[id].(*types.Var); ok && !g.IsField() && g.Pkg() == k.pass.Pkg {
-				t.Stopped = "a package-level variable, which code anywhere in the package can change"
-			}
-			return t
+		return nil, "a field, which fipsy doesn't follow"
+	case *ast.IndexExpr:
+		return nil, "an element of a slice, array, or map, which fipsy doesn't follow"
+	case *ast.UnaryExpr:
+		if kind == traceKey && x.Op == token.AND {
+			return x.X, ""
 		}
-		switch a, why := k.locals.assigns[v], k.locals.why[v]; {
-		case !follow:
-			t.Stopped = "a variable: fipsy reads this value only from a constant at the call"
-		case depth == maxDepth:
-			t.Stopped = "fipsy follows at most " + strconv.Itoa(maxDepth) + " variables"
-		case len(a) != 1:
-			t.Stopped = "assigned " + strconv.Itoa(len(a)) + " times"
-			if i := slices.IndexFunc(why, func(w string) bool { return w != "" }); i >= 0 {
-				t.Stopped += ", and " + why[i]
-			}
-		case a[0] == nil:
-			t.Stopped = why[0]
-		default:
-			e = a[0]
-			continue
+	case *ast.StarExpr:
+		if kind == traceKey {
+			return x.X, ""
 		}
-		return t
+	case *ast.TypeAssertExpr:
+		if kind == traceKey {
+			return x.X, ""
+		}
+	case *ast.SliceExpr:
+		// A slice of a whole array or slice is all of it.
+		if kind == traceDigest && x.Low == nil && x.High == nil && !x.Slice3 {
+			return x.X, ""
+		}
+	case *ast.CallExpr:
+		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			return nil, ""
+		}
+		sel, isSel := ast.Unparen(x.Fun).(*ast.SelectorExpr)
+		switch {
+		case kind == traceKey && slices.Contains(publicMethods, fn.FullName()) && isSel:
+			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodExpr {
+				if len(x.Args) == 1 {
+					return x.Args[0], ""
+				}
+				return nil, ""
+			}
+			return sel.X, ""
+		case kind == traceDigest && isSel && sel.Sel.Name == "Sum" && len(x.Args) == 1 && k.pass.TypesInfo.Types[x.Args[0]].IsNil():
+			return sel.X, ""
+		}
 	}
+	return nil, ""
+}
+
+// traceVar returns the value a trace of kind follows id to, or nil with why
+// it stops there.
+func (k *checker) traceVar(id *ast.Ident, kind int) (next ast.Expr, stopped string) {
+	v := localVar(k.pass, id)
+	if v == nil {
+		// The package's own variables aren't followed.
+		if g, ok := k.pass.TypesInfo.Uses[id].(*types.Var); ok && !g.IsField() && g.Pkg() == k.pass.Pkg {
+			return nil, "a package-level variable, which code anywhere in the package can change"
+		}
+		return nil, ""
+	}
+	a, why := k.locals.assigns[v], k.locals.why[v]
+	switch {
+	case kind == traceConst:
+		return nil, "a variable: fipsy reads this value only from a constant at the call"
+	case len(a) != 1:
+		stopped = "assigned " + strconv.Itoa(len(a)) + " times"
+		if i := slices.IndexFunc(why, func(w string) bool { return w != "" }); i >= 0 {
+			stopped += ", and " + why[i]
+		}
+		return nil, stopped
+	case a[0] == nil:
+		return nil, why[0]
+	case kind == traceKey && !k.keyKept(v, v, 0):
+		return nil, "a use of the variable could change the key, so fipsy doesn't follow it"
+	case kind == traceDigest && !k.digestKept(v):
+		return nil, "a use of the variable could change the digest, so fipsy doesn't follow it"
+	case kind == traceHash && !k.hashHeld(v):
+		return nil, "a use of the variable could replace the hash, so fipsy doesn't follow it"
+	}
+	return a[0], ""
 }
 
 // traces traces each of a call's arguments, args as from operands, named by
 // fn's parameters, and its receiver, recv, if it has one.
 func (k *checker) traces(fn *types.Func, recv ast.Expr, args func(int) ast.Expr) []policy.Trace {
 	var out []policy.Trace
+	sig := fn.Signature()
 	if recv != nil {
-		out = append(out, k.trace("receiver", recv, true))
-	}
-	params := fn.Signature().Params()
-	for i := 0; args(i) != nil; i++ {
-		name := "argument " + strconv.Itoa(i+1)
-		if j := min(i, params.Len()-1); j >= 0 && params.At(j).Name() != "" && params.At(j).Name() != "_" {
-			name = params.At(j).Name()
+		kind := traceValue
+		if r := sig.Recv(); r != nil && isKeyType(r.Type()) {
+			kind = traceKey
 		}
-		out = append(out, k.trace(name, args(i), true))
+		out = append(out, k.trace("receiver", recv, kind))
+	}
+	params := sig.Params()
+	for i := 0; args(i) != nil; i++ {
+		name, kind := "argument "+strconv.Itoa(i+1), traceValue
+		if j := min(i, params.Len()-1); j >= 0 {
+			p := params.At(j)
+			if p.Name() != "" && p.Name() != "_" {
+				name = p.Name()
+			}
+			switch {
+			case isKeyType(p.Type()):
+				kind = traceKey
+			// ECDSA's digest arguments, which digest checks.
+			case fn.Pkg().Path() == "crypto/ecdsa" && (p.Name() == "hash" || p.Name() == "digest") && types.Identical(p.Type(), types.NewSlice(types.Typ[types.Byte])):
+				kind = traceDigest
+			}
+		}
+		out = append(out, k.trace(name, args(i), kind))
 	}
 	return out
+}
+
+// isKeyType reports whether t is an RSA, ECDSA, or ECDH key, or a pointer
+// to one, which keyOrigin follows.
+func isKeyType(t types.Type) bool {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return false
+	}
+	switch n.Obj().Pkg().Path() {
+	case "crypto/rsa", "crypto/ecdsa", "crypto/ecdh":
+		return n.Obj().Name() == "PrivateKey" || n.Obj().Name() == "PublicKey"
+	}
+	return false
 }
 
 // localVar returns the local variable id names, or nil.

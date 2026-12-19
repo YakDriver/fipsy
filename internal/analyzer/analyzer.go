@@ -198,7 +198,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 				// The receiver is the hash, unless it's a method expression's
 				// type, crypto.Hash.New.
 				if !pass.TypesInfo.Types[n.X].IsType() {
-					traces := []policy.Trace{k.trace("receiver", n.X, false)}
+					traces := []policy.Trace{k.trace("receiver", n.X, traceConst)}
 					for i := before; i < len(uses); i++ {
 						uses[i].Traces = traces
 					}

@@ -42,7 +42,11 @@ func TestTraces(t *testing.T) {
 		"hashVariable":    {"receiver", []string{"h"}, "a variable: fipsy reads this value only from a constant at the call"},
 		"hashConstant":    {"receiver", []string{"crypto.SHA256"}, ""},
 		"namedResult":     {"key", []string{"r"}, "a named result"},
-		"tooDeep":         {"key", []string{"v9", "v8", "v7", "v6", "v5", "v4", "v3", "v2", "v1"}, "fipsy follows at most 8 variables"},
+		"tooDeep":         {"key", []string{"v9", "v8", "v7", "v6", "v5", "v4", "v3", "v2", "v1"}, "fipsy follows at most 8 steps"},
+		"publicKeyField":  {"pub", []string{"&priv.PublicKey", "priv.PublicKey", "priv", "rsa.GenerateKey(rand.Reader, 3072)"}, ""},
+		"sumSlice":        {"hash", []string{"sum[:]", "sum", "sha256.Sum256(msg)"}, ""},
+		"hashSum":         {"hash", []string{"d", "h.Sum(nil)", "h", "sha256.New()"}, ""},
+		"changedKey":      {"priv", []string{"written"}, "a use of the variable could change the key, so fipsy doesn't follow it"},
 	}
 
 	src := filepath.Join(analysistest.TestData(), "src", "traces", "traces.go")

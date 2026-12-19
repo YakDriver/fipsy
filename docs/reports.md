@@ -308,7 +308,7 @@ A scan's text report has, in order:
 3. the criteria, by ID;
 4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`, or with no main package, the target's;
 5. `Uses by class`, the summary;
-6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, each argument trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, and its waiver;
+6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, the trace of each argument that decided it and every other trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, and its waiver;
 7. `approved` and `unassessed` uses that `fail_on` doesn't name, counted by function;
 8. unwaived dependency uses that are unreachable, counted by module, and those that are guarded, counted by module and guard;
 9. waiver findings;
