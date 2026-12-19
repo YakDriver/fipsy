@@ -10,6 +10,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+
+	"tracesums"
 )
 
 type config struct{ key []byte }
@@ -109,4 +111,26 @@ func atLimit() {
 	b7 := b6
 	b8 := b7
 	rsa.GenerateKey(rand.Reader, b8) // originAtLimit
+}
+
+// pkgSum's digest is from a package's function named Sum, not a hash's
+// method.
+func pkgSum(sig []byte) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	d := tracesums.Sum(nil)
+	_ = ecdsa.VerifyASN1(&key.PublicKey, d, sig) // packageSum
+}
+
+// keyCopies copies a key through eight variables. keyOrigin checks a key's
+// copies from its own depth, so from k2 on, they go past the limit.
+func keyCopies(d []byte) {
+	k0, _ := rsa.GenerateKey(rand.Reader, 3072)
+	k1 := k0
+	k2 := k1
+	k3 := k2
+	k4 := k3
+	k5 := k4
+	k6 := k5
+	k7 := k6
+	_, _ = rsa.SignPKCS1v15(rand.Reader, k7, crypto.SHA256, d) // keyCopies
 }

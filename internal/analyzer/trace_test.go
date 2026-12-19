@@ -47,6 +47,8 @@ func TestTraces(t *testing.T) {
 		"sumSlice":        {"hash", []string{"sum[:]", "sum", "sha256.Sum256(msg)"}, ""},
 		"hashSum":         {"hash", []string{"d", "h.Sum(nil)", "h", "sha256.New()"}, ""},
 		"originAtLimit":   {"bits", []string{"b8", "b7", "b6", "b5", "b4", "b3", "b2", "b1", "3072"}, ""},
+		"packageSum":      {"hash", []string{"d", "tracesums.Sum(nil)"}, ""},
+		"keyCopies":       {"priv", []string{"k7", "k6", "k5", "k4", "k3", "k2"}, "a use of the variable could change the key, so fipsy doesn't follow it"},
 		"changedKey":      {"priv", []string{"written"}, "a use of the variable could change the key, so fipsy doesn't follow it"},
 	}
 

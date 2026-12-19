@@ -218,7 +218,7 @@ func (k *checker) trace(name string, e ast.Expr, kind int) policy.Trace {
 		e = ast.Unparen(e)
 		p := k.pass.Fset.Position(e.Pos())
 		t.Steps = append(t.Steps, policy.TraceStep{Expr: types.ExprString(e), File: p.Filename, Line: p.Line, Column: p.Column})
-		next, stopped := k.traceNext(e, kind)
+		next, stopped := k.traceNext(e, kind, depth)
 		if t.Stopped = stopped; next == nil {
 			return t
 		}
@@ -236,12 +236,12 @@ func (k *checker) trace(name string, e ast.Expr, kind int) policy.Trace {
 	}
 }
 
-// traceNext returns what a trace of kind follows e to, or nil with why it
-// stops there, which is empty at an origin.
-func (k *checker) traceNext(e ast.Expr, kind int) (next ast.Expr, stopped string) {
+// traceNext returns what a trace of kind follows e, depth steps in, to, or
+// nil with why it stops there, which is empty at an origin.
+func (k *checker) traceNext(e ast.Expr, kind, depth int) (next ast.Expr, stopped string) {
 	switch x := e.(type) {
 	case *ast.Ident:
-		return k.traceVar(x, kind)
+		return k.traceVar(x, kind, depth)
 	case *ast.SelectorExpr:
 		s, ok := k.pass.TypesInfo.Selections[x]
 		switch {
@@ -288,15 +288,19 @@ func (k *checker) traceNext(e ast.Expr, kind int) (next ast.Expr, stopped string
 			}
 			return sel.X, ""
 		case kind == traceDigest && isSel && sel.Sel.Name == "Sum" && len(x.Args) == 1 && k.pass.TypesInfo.Types[x.Args[0]].IsNil():
-			return sel.X, ""
+			// A method, as digest requires: a package's Sum isn't a hash's.
+			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodVal {
+				return sel.X, ""
+			}
 		}
 	}
 	return nil, ""
 }
 
-// traceVar returns the value a trace of kind follows id to, or nil with why
-// it stops there.
-func (k *checker) traceVar(id *ast.Ident, kind int) (next ast.Expr, stopped string) {
+// traceVar returns the value a trace of kind follows id, depth steps in,
+// to, or nil with why it stops there. keyKept follows a key's copies from
+// depth, as keyOrigin does.
+func (k *checker) traceVar(id *ast.Ident, kind, depth int) (next ast.Expr, stopped string) {
 	v := localVar(k.pass, id)
 	if v == nil {
 		// The package's own variables aren't followed.
@@ -317,7 +321,7 @@ func (k *checker) traceVar(id *ast.Ident, kind int) (next ast.Expr, stopped stri
 		return nil, stopped
 	case a[0] == nil:
 		return nil, why[0]
-	case kind == traceKey && !k.keyKept(v, v, 0):
+	case kind == traceKey && !k.keyKept(v, v, depth):
 		return nil, "a use of the variable could change the key, so fipsy doesn't follow it"
 	case kind == traceDigest && !k.digestKept(v):
 		return nil, "a use of the variable could change the digest, so fipsy doesn't follow it"
