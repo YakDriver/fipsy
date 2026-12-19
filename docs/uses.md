@@ -78,7 +78,7 @@ A check either reports or only decides approval, and the reference says which fo
 
 ### Argument traces
 
-A call whose arguments a check read has a `traces` list in the JSON report: one trace for each argument, and for a method, its receiver, named by the function's parameters. A trace shows where the value came from, so a reviewer can check an `approved` or `unknown` result without repeating fipsy's work:
+A call whose arguments a check read has a `traces` list in the JSON report: one trace for each argument, and for a method, its receiver. An argument is named as its check names it in the use's `argument`, such as `hash` or `key length`, for HMAC, HKDF, and PBKDF2, and otherwise by the function's parameter. A trace shows where the value came from, so a reviewer can check an `approved` or `unknown` result without repeating fipsy's work:
 
 - the argument at the call, such as `key`;
 - the value assigned to each local variable fipsy followed, by the rules above, such as `make([]byte, 10)` at `main.go:12`. For an RSA, ECDSA, or ECDH key, a trace also follows `&`, `*`, type assertions, the `PublicKey` field, and `Public()`, as the [key checks](#keys-and-digests) do, and for an ECDSA digest, a whole slice such as `sum[:]` and `h.Sum(nil)` to the hash;
@@ -86,7 +86,7 @@ A call whose arguments a check read has a `traces` list in the JSON report: one 
 
 The last step is the value's origin unless the trace stopped. An origin can be a constant, a literal, another package's variable, such as `crypto/rand.Reader`, or a call, such as `rsa.GenerateKey(rand.Reader, 3072)`. Whether fipsy resolved the value is the use's class and `argument`, not the trace. fipsy reads the receiver of `(crypto.Hash).New` only as a constant at the call, so that trace stops at a variable. A trace follows the argument's own variables, not those inside its origin, such as the `n` in `make([]byte, n)`.
 
-The text report shows, for each listed use, the trace of each argument that its `argument` names, and every other trace that goes past the call or stops. The Markdown report has them all under Argument traces, by class.
+The text report shows every trace of a listed use that has an `argument`, so the deciding one is there, and for another listed use, each trace that goes past the call or stops. The Markdown report has them all under Argument traces, by class.
 
 ## Keys and digests
 

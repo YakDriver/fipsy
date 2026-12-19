@@ -218,12 +218,14 @@ func (k *checker) trace(name string, e ast.Expr, kind int) policy.Trace {
 		e = ast.Unparen(e)
 		p := k.pass.Fset.Position(e.Pos())
 		t.Steps = append(t.Steps, policy.TraceStep{Expr: types.ExprString(e), File: p.Filename, Line: p.Line, Column: p.Column})
-		if depth == maxDepth {
-			t.Stopped = "fipsy follows at most " + strconv.Itoa(maxDepth) + " steps"
-			return t
-		}
 		next, stopped := k.traceNext(e, kind)
 		if t.Stopped = stopped; next == nil {
+			return t
+		}
+		// The checks give up past this many steps, but an origin at the
+		// limit still counts.
+		if depth == maxDepth {
+			t.Stopped = "fipsy follows at most " + strconv.Itoa(maxDepth) + " steps"
 			return t
 		}
 		// For a digest, a call that leads on is h.Sum(nil), to the hash.
@@ -325,8 +327,10 @@ func (k *checker) traceVar(id *ast.Ident, kind int) (next ast.Expr, stopped stri
 	return a[0], ""
 }
 
-// traces traces each of a call's arguments, args as from operands, named by
-// fn's parameters, and its receiver, recv, if it has one.
+// traces traces each of a call's arguments, args as from operands, and its
+// receiver, recv, if it has one. An argument is named as its argument check
+// names it in a use's argument, such as "key length", or else by fn's
+// parameter.
 func (k *checker) traces(fn *types.Func, recv ast.Expr, args func(int) ast.Expr) []policy.Trace {
 	var out []policy.Trace
 	sig := fn.Signature()
@@ -344,6 +348,11 @@ func (k *checker) traces(fn *types.Func, recv ast.Expr, args func(int) ast.Expr)
 			p := params.At(j)
 			if p.Name() != "" && p.Name() != "_" {
 				name = p.Name()
+			}
+			if c, ok := policy.ParamCheckFor(fn.FullName()); ok {
+				if q := slices.IndexFunc(c.Params, func(q policy.Param) bool { return q.Index == i }); q >= 0 {
+					name = c.Params[q].Name
+				}
 			}
 			switch {
 			case isKeyType(p.Type()):

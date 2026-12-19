@@ -46,6 +46,7 @@ func TestTraces(t *testing.T) {
 		"publicKeyField":  {"pub", []string{"&priv.PublicKey", "priv.PublicKey", "priv", "rsa.GenerateKey(rand.Reader, 3072)"}, ""},
 		"sumSlice":        {"hash", []string{"sum[:]", "sum", "sha256.Sum256(msg)"}, ""},
 		"hashSum":         {"hash", []string{"d", "h.Sum(nil)", "h", "sha256.New()"}, ""},
+		"originAtLimit":   {"bits", []string{"b8", "b7", "b6", "b5", "b4", "b3", "b2", "b1", "3072"}, ""},
 		"changedKey":      {"priv", []string{"written"}, "a use of the variable could change the key, so fipsy doesn't follow it"},
 	}
 

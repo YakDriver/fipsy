@@ -2318,8 +2318,24 @@ func TestScan_traceText(t *testing.T) {
 	if want := "    Trace key: make([]byte, 10) (main.go:8)\n"; !strings.Contains(out, want) {
 		t.Errorf("text lacks %q:\n%s", want, out)
 	}
-	// The hash didn't decide, and it's written at the call.
-	if strings.Contains(out, "Trace h:") {
-		t.Errorf("text has the hash's trace:\n%s", out)
+}
+
+// TestScan_traceTextLabels checks that a use's deciding argument is in the
+// text report when the check names it otherwise than the parameter: hmac.New
+// calls its first parameter h, and the check, hash.
+func TestScan_traceTextLabels(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module tl\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"hash/fnv\"\n)\n\n" +
+			"func main() { hmac.New(fnv.New128, make([]byte, 32)) }\n",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := exitCode(run(slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", "text"}, validatedTarget), &stdout, &stderr), &stderr); code != 1 {
+		t.Fatalf("exit code %d, want 1 for the hash\n%s", code, stderr.String())
+	}
+	if want := "    Trace hash: fnv.New128 (main.go:8)\n"; !strings.Contains(stdout.String(), want) {
+		t.Errorf("text lacks %q:\n%s", want, stdout.String())
 	}
 }

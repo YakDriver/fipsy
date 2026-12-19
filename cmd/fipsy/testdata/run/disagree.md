@@ -258,7 +258,7 @@ Where each argument of a call that argument checks read came from: the argument 
 
 | Location | Rule | Function | Argument | Trace | Stopped |
 |---|---|---|---|---|---|
-| `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | h | `sha1.New` at `panics/panics.go:11` |  |
+| `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | hash | `sha1.New` at `panics/panics.go:11` |  |
 | `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | key | `[]byte("0123456789abcdef")` at `panics/panics.go:11` |  |
 
 </details>

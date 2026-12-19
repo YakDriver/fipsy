@@ -282,7 +282,7 @@ Where each argument of a call that argument checks read came from: the argument 
 
 | Location | Rule | Function | Argument | Trace | Stopped |
 |---|---|---|---|---|---|
-| `main.go:21:7` | `hmac-unknown` | `crypto/hmac.New` | h | `sha256.New` at `main.go:21` |  |
+| `main.go:21:7` | `hmac-unknown` | `crypto/hmac.New` | hash | `sha256.New` at `main.go:21` |  |
 | `main.go:21:7` | `hmac-unknown` | `crypto/hmac.New` | key | `key` at `main.go:21` ← `[]byte(os.Getenv("KEY"))` at `main.go:20` |  |
 
 </details>

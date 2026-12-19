@@ -805,11 +805,11 @@ func (r scanReport) text(w io.Writer) error {
 		}
 		fmt.Fprintf(&b, "  %s:%d:%d: %s %s: %s: %s\n    Source: %s\n",
 			u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, fn, u.Message, u.Source)
-		// A trace of the argument that decided the use has a line, and so
-		// does one that goes past the call or stops: the line above shows
-		// the rest.
+		// A use whose argument decided it shows every trace, so the
+		// deciding one is among them. Otherwise a trace that goes past the
+		// call or stops has a line: the line above shows the rest.
 		for _, t := range u.Traces {
-			if decides(u, t.Argument) || len(t.Steps) > 1 || t.Stopped != "" {
+			if u.Argument != "" || len(t.Steps) > 1 || t.Stopped != "" {
 				fmt.Fprintf(&b, "    Trace %s\n", traceText(t))
 			}
 		}
@@ -898,17 +898,6 @@ func writeSummary(b *strings.Builder, summary []classCount) {
 		}
 	}
 	fmt.Fprintf(b, "Uses by class: %s\n", strings.Join(parts, ", "))
-}
-
-// decides reports whether the parameter name is one that u's argument
-// names, as "key" in "key: 10 bytes" or in "salt: s, key: k".
-func decides(u policy.Use, name string) bool {
-	for part := range strings.SplitSeq(u.Argument, ", ") {
-		if p, _, ok := strings.Cut(part, ": "); ok && p == name {
-			return true
-		}
-	}
-	return false
 }
 
 // traceText writes a trace as "key: k (main.go:14) ← make([]byte, 10)

@@ -154,7 +154,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `path` | Optional. A shortest path to the owner, each step with `name`, `kind`, `edge`, and optionally `file`, `line`, and `column` ([Paths](reachability.md#paths)). |
 | `entry_points` | Optional. For a reachable or guarded dependency use, the kinds of entry point that reach it in that state. |
 | `waived` | Optional. The waiver that applies ([waived](#waived)). |
-| `traces` | Optional. For a call whose arguments a check read, where each argument came from, each with `argument`, the parameter's name or `receiver`; `steps`, each with `expr`, `file`, `line`, and `column`, from the call to the origin; and optionally `stopped`, why fipsy didn't follow the last step ([Argument traces](uses.md#argument-traces)). The file is named as the use's is. |
+| `traces` | Optional. For a call whose arguments a check read, where each argument came from, each with `argument`, its check's name for it, as in the use's `argument`, the parameter's name, or `receiver`; `steps`, each with `expr`, `file`, `line`, and `column`, from the call to the origin; and optionally `stopped`, why fipsy didn't follow the last step ([Argument traces](uses.md#argument-traces)). The file is named as the use's is. |
 | `observed` | Optional. In a run report, what the run showed of the use ([Run report](#run-report)). |
 
 #### waived
@@ -308,7 +308,7 @@ A scan's text report has, in order:
 3. the criteria, by ID;
 4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`, or with no main package, the target's;
 5. `Uses by class`, the summary;
-6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, the trace of each argument that decided it and every other trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, and its waiver;
+6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, every argument trace when the use has an `argument`, and otherwise each trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, and its waiver;
 7. `approved` and `unassessed` uses that `fail_on` doesn't name, counted by function;
 8. unwaived dependency uses that are unreachable, counted by module, and those that are guarded, counted by module and guard;
 9. waiver findings;

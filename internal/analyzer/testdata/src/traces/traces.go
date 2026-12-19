@@ -98,3 +98,15 @@ func keys(msg, sig []byte) {
 	written.PublicKey = rsa.PublicKey{}
 	_, _ = rsa.SignPKCS1v15(rand.Reader, written, crypto.SHA256, sum[:]) // changedKey
 }
+
+func atLimit() {
+	b1 := 3072
+	b2 := b1
+	b3 := b2
+	b4 := b3
+	b5 := b4
+	b6 := b5
+	b7 := b6
+	b8 := b7
+	rsa.GenerateKey(rand.Reader, b8) // originAtLimit
+}
