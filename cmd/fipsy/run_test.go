@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -522,7 +523,9 @@ func testAttributor(uses ...policy.Use) *attributor {
 	a.cover = make([]string, len(uses))
 	// app's tests import testhelper, outside the scanned build, which
 	// imports internal/helper.
-	a.testGraph = map[string][]string{"example.com/m/app": {"example.com/m/testhelper"}, "example.com/m/testhelper": {"example.com/m/internal/helper"}}
+	a.testBinaries = map[string]map[string]bool{"example.com/m/app": {
+		"example.com/m/app": true, "example.com/m/app_test": true, "example.com/m/testhelper": true, "example.com/m/internal/helper": true,
+	}}
 	return a
 }
 
@@ -610,6 +613,8 @@ func TestJudge(t *testing.T) {
 	helperSHA := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/internal/helper", File: "example.com/m/internal/helper/h.go", Line: 3, Class: policy.ClassNotAllowed}
 	// Another package's tests aren't in app's test binary.
 	otherTest := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/internal/helper", File: "example.com/m/internal/helper/h_test.go", Line: 3, Class: policy.ClassNotAllowed}
+	// helper_test is a package in the build, so its own test's use is its.
+	ownTest := policy.Use{Function: "crypto/sha1.New", Package: "example.com/m/helper_test", File: "helper_test/h_test.go", Line: 3, Class: policy.ClassNotAllowed}
 	tests := []struct {
 		name     string
 		uses     []policy.Use
@@ -618,25 +623,34 @@ func TestJudge(t *testing.T) {
 		expected bool
 		findings []string
 		inBuild  bool
+		pkg      string
 	}{
 		// The message alone doesn't show the Security Policy allows it.
-		{"gcm without a use", nil, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true},
-		{"gcm decryption", []policy.Use{newGCM}, nil, gcm, true, []string{}, true},
+		{"gcm without a use", nil, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true, ""},
+		{"gcm decryption", []policy.Use{newGCM}, nil, gcm, true, []string{}, true, ""},
 		// NewGCMWithRandomNonce makes its own nonces, so it can't cause it.
-		{"gcm random nonce", []policy.Use{random}, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true},
+		{"gcm random nonce", []policy.Use{random}, nil, gcm, false, []string{policy.RuleObservedUnexplained}, true, ""},
 		// The test binary links the tests' imports.
-		{"test import", []policy.Use{helperSHA}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, true},
-		{"another package's test", []policy.Use{otherTest}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{policy.RuleObservedUnexplained}, true},
-		{"test file", nil, []policy.Use{sha}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
-		{"external test package", nil, []policy.Use{extTest}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false},
+		{"test import", []policy.Use{helperSHA}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, true, ""},
+		{"another package's test", []policy.Use{otherTest}, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{policy.RuleObservedUnexplained}, true, ""},
+		{"package named _test", []policy.Use{}, []policy.Use{ownTest}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false, "example.com/m/helper_test"},
+		// A tested package outside the build counts against no use.
+		{"outside the build", nil, nil, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false, "example.com/other"},
+		{"test file", nil, []policy.Use{sha}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false, ""},
+		{"external test package", nil, []policy.Use{extTest}, "crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode", false, []string{}, false, ""},
 	}
 	for _, tt := range tests {
 		a := testAttributor(tt.uses...)
 		a.s.report.Module = &policy.Module{Version: "v1.26.0"}
 		a.testUses = tt.testUses
-		f := runFailure{Package: "example.com/m/app", Kind: failureError, Message: tt.msg, Findings: []string{}}
+		f := runFailure{Package: cmp.Or(tt.pkg, "example.com/m/app"), Kind: failureError, Message: tt.msg, Findings: []string{}}
 		_, pkg := failureMessage(tt.msg)
 		a.locate(&f, nil, pkg, "")
+		// attribute loads the test binary's graph only for a failure in
+		// the build, because go list can't load one outside it.
+		if f.tests != f.InBuild {
+			t.Errorf("%s: tests %t, in build %t", tt.name, f.tests, f.InBuild)
+		}
 		if f.tests {
 			a.candidates(&f, f.Package)
 		}
@@ -720,5 +734,30 @@ func TestAttribute_tests(t *testing.T) {
 		if u.Observed.Result != policy.ObservedFailed || !slices.Equal(u.Observed.Tests, []string{"example.com/m/app.TestF"}) {
 			t.Errorf("%s: observed %+v", u.Rule, u.Observed)
 		}
+	}
+}
+
+// TestTestBinaries checks that each test binary's graph is its own: a
+// package that only helper's tests import isn't in app's test binary.
+func TestTestBinaries(t *testing.T) {
+	t.Parallel()
+
+	listing := []listedPackage{
+		{ImportPath: "example.com/m/app.test", Imports: []string{"example.com/m/app [example.com/m/app.test]", "testing"}},
+		{ImportPath: "example.com/m/app [example.com/m/app.test]", Imports: []string{"example.com/m/helper"}},
+		{ImportPath: "example.com/m/helper"},
+		{ImportPath: "example.com/m/helper.test", Imports: []string{"example.com/m/helper [example.com/m/helper.test]", "example.com/m/helper_test [example.com/m/helper.test]"}},
+		{ImportPath: "example.com/m/helper [example.com/m/helper.test]"},
+		{ImportPath: "example.com/m/helper_test [example.com/m/helper.test]", Imports: []string{"example.com/m/legacy"}},
+		{ImportPath: "example.com/m/legacy"},
+		{ImportPath: "testing"},
+	}
+	got := testBinaries(listing, []string{"example.com/m/app", "example.com/m/helper", "example.com/m/notests"})
+	want := map[string]map[string]bool{
+		"example.com/m/app":    {"example.com/m/app.test": true, "example.com/m/app": true, "example.com/m/helper": true, "testing": true},
+		"example.com/m/helper": {"example.com/m/helper.test": true, "example.com/m/helper": true, "example.com/m/helper_test": true, "example.com/m/legacy": true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("testBinaries = %v, want %v", got, want)
 	}
 }

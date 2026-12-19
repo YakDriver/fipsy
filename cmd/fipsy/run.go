@@ -551,13 +551,13 @@ type attributor struct {
 	// scanned are the scanned packages, whose files the report names
 	// relative to the scanned directory.
 	scanned map[string]bool
-	// testGraph has each package's imports in the tested packages' test
-	// binaries, test variants and test-only packages included, by path.
-	testGraph map[string][]string
+	// testBinaries has, for each tested package, the paths of the packages
+	// its test binary links, test variants and test-only packages included.
+	testBinaries map[string]map[string]bool
 }
 
 func newAttributor(s scanResult, goroot string) *attributor {
-	a := &attributor{s: s, goroot: goroot, byPath: map[string]listedPackage{}, closures: map[string]map[string]bool{}, scanned: map[string]bool{}, testGraph: map[string][]string{}}
+	a := &attributor{s: s, goroot: goroot, byPath: map[string]listedPackage{}, closures: map[string]map[string]bool{}, scanned: map[string]bool{}, testBinaries: map[string]map[string]bool{}}
 	for _, p := range s.report.Scope.Packages {
 		a.scanned[p] = true
 	}
@@ -676,13 +676,7 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 		if err != nil {
 			return err
 		}
-		for _, p := range listing {
-			path, _, _ := strings.Cut(p.ImportPath, " ")
-			for _, imp := range p.Imports {
-				imp, _, _ = strings.Cut(imp, " ")
-				a.testGraph[path] = append(a.testGraph[path], imp)
-			}
-		}
+		a.testBinaries = testBinaries(listing, tested)
 	}
 	for _, k := range order {
 		if f := byKey[k]; f.tests {
@@ -810,7 +804,7 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 	}
 	// An error comes from the tested package's test binary, whose graph
 	// attribute loads before it finds the candidates.
-	if f.Kind == failureError && from == f.Package {
+	if f.Kind == failureError && from == f.Package && f.InBuild {
 		f.tests = true
 		return
 	}
@@ -824,10 +818,10 @@ func (a *attributor) locate(f *runFailure, frames []frame, msgPkg, text string) 
 func (a *attributor) candidates(f *runFailure, from string) {
 	for i, u := range a.s.report.Uses {
 		test := strings.HasSuffix(u.File, "_test.go")
-		if a.cover[i] == policy.ObservedNotReached || !a.related(u, f.pkgs) || test && (!f.tests || testedPackage(u) != from) {
+		if a.cover[i] == policy.ObservedNotReached || !a.related(u, f.pkgs) || test && (!f.tests || a.testedPackage(u) != from) {
 			continue
 		}
-		if a.dependsOn(from, testedPackage(u), f.tests) {
+		if a.dependsOn(from, a.testedPackage(u), f.tests) {
 			f.Candidates = append(f.Candidates, refOf(u))
 		}
 	}
@@ -865,7 +859,7 @@ func (a *attributor) judge(f *runFailure) {
 		}
 	case a.explained(f):
 	case f.Kind == failureError && slices.ContainsFunc(a.testUses, func(u policy.Use) bool {
-		return testedPackage(u) == f.Package && a.related(u, f.pkgs)
+		return a.testedPackage(u) == f.Package && a.related(u, f.pkgs)
 	}):
 		f.InBuild = false
 	default:
@@ -873,14 +867,41 @@ func (a *attributor) judge(f *runFailure) {
 	}
 }
 
+// testBinaries returns, for each of the tested packages with a test
+// binary in listing, from go list -deps -test, the paths of the packages
+// the binary links. A test variant's ID, such as "p [q.test]", names the
+// binary it's built for, so each binary's graph stays its own.
+func testBinaries(listing []listedPackage, tested []string) map[string]map[string]bool {
+	byID := map[string]listedPackage{}
+	for _, p := range listing {
+		byID[p.ImportPath] = p
+	}
+	out := map[string]map[string]bool{}
+	for _, pkg := range tested {
+		main := pkg + ".test"
+		if _, ok := byID[main]; !ok {
+			continue
+		}
+		linked := map[string]bool{}
+		for _, id := range linkedIDs(byID, main) {
+			path, _, _ := strings.Cut(id, " ")
+			linked[path] = true
+		}
+		out[pkg] = linked
+	}
+	return out
+}
+
 // testedPackage returns the package that go test reports u's failures
 // under: the package under test for a use in an external test package,
-// which has its own path ending in _test.
-func testedPackage(u policy.Use) string {
-	if strings.HasSuffix(u.File, "_test.go") {
-		return strings.TrimSuffix(u.Package, "_test")
+// whose path ends in _test, and otherwise u's own. A package in the build
+// whose path ends in _test is its own: external test packages aren't in
+// the build.
+func (a *attributor) testedPackage(u policy.Use) string {
+	if _, ok := a.byPath[u.Package]; ok || !strings.HasSuffix(u.File, "_test.go") {
+		return u.Package
 	}
-	return u.Package
+	return strings.TrimSuffix(u.Package, "_test")
 }
 
 // framePackage returns the package of fn, a stack frame's function, and
@@ -916,35 +937,22 @@ func (a *attributor) related(u policy.Use, pkgs []string) bool {
 }
 
 // dependsOn reports whether package from, or a package it imports, is
-// pkg. With tests, the graph is from's test binary's, external test
-// package included. A package outside the scanned build could import
-// anything.
+// pkg. With tests, the graph is from's test binary's, when go list gave
+// one. A package outside the scanned build could import anything.
 func (a *attributor) dependsOn(from, pkg string, tests bool) bool {
 	if _, ok := a.byPath[from]; !ok {
 		return true
 	}
-	key := from
-	todo := []string{from}
-	if tests {
-		key += " tests"
-		todo = append(todo, from+"_test")
+	if linked, ok := a.testBinaries[from]; tests && ok {
+		return linked[pkg]
 	}
-	deps, ok := a.closures[key]
+	deps, ok := a.closures[from]
 	if !ok {
 		deps = map[string]bool{}
-		for len(todo) > 0 {
-			p := todo[len(todo)-1]
-			todo = todo[:len(todo)-1]
-			if deps[p] {
-				continue
-			}
-			deps[p] = true
-			todo = append(todo, a.byPath[p].Imports...)
-			if tests {
-				todo = append(todo, a.testGraph[p]...)
-			}
+		for _, id := range linkedIDs(a.byPath, from) {
+			deps[id] = true
 		}
-		a.closures[key] = deps
+		a.closures[from] = deps
 	}
 	return deps[pkg]
 }
