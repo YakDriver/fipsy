@@ -273,6 +273,30 @@ A dependency's uses that run only outside FIPS 140-3 mode, by module and the `cr
 |---|---|---|---|---|
 | `example.com/dep@v0.1.0 => ./dep` | `outside-module` | `crypto/sha1.New` | `example.com/dep.fips140.Enabled@dep.go:20:5` | 1 |
 
+### Argument traces
+
+Where each argument of a call that argument checks read came from: the argument at the call, then the value assigned to each local variable fipsy followed, to the expression that made it. Stopped says why fipsy didn't follow the last step, as for a parameter.
+
+<details>
+<summary>unknown: 2 arguments</summary>
+
+| Location | Rule | Function | Argument | Trace | Stopped |
+|---|---|---|---|---|---|
+| `main.go:21:7` | `hmac-unknown` | `crypto/hmac.New` | hash | `sha256.New` at `main.go:21` |  |
+| `main.go:21:7` | `hmac-unknown` | `crypto/hmac.New` | key | `key` at `main.go:21` ← `[]byte(os.Getenv("KEY"))` at `main.go:20` |  |
+
+</details>
+
+<details>
+<summary>approved: 2 arguments</summary>
+
+| Location | Rule | Function | Argument | Trace | Stopped |
+|---|---|---|---|---|---|
+| `main.go:27:7` | `shake-5581` | `crypto/sha3.SumSHAKE128` | data | `nil` at `main.go:27` |  |
+| `main.go:27:7` | `shake-5581` | `crypto/sha3.SumSHAKE128` | length | `32` at `main.go:27` |  |
+
+</details>
+
 ### Waiver problems
 
 | Location | Rule | Problem |

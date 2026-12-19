@@ -26,7 +26,9 @@ const maxDepth = 8
 type locals struct {
 	// assigns holds each assignment's value, or nil when it isn't a plain
 	// one: a parameter, an increment, a range variable, or an address taken.
+	// why says, for each nil, what kind of assignment it is, for a trace.
 	assigns map[*types.Var][]ast.Expr
+	why     map[*types.Var][]string
 	// methods lists the methods called on the variable.
 	methods map[*types.Var][]string
 	// escapes is set when the variable is used other than as the receiver
@@ -44,7 +46,7 @@ type locals struct {
 
 func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 	l := &locals{
-		assigns: map[*types.Var][]ast.Expr{}, methods: map[*types.Var][]string{},
+		assigns: map[*types.Var][]ast.Expr{}, why: map[*types.Var][]string{}, methods: map[*types.Var][]string{},
 		escapes: map[*types.Var]bool{}, reads: map[*types.Var]int{}, uses: map[*types.Var][]inspector.Cursor{},
 		results: map[*types.Var]bool{},
 	}
@@ -63,7 +65,7 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 	// each takes the switched value.
 	for c := range in.Root().Preorder((*ast.CaseClause)(nil)) {
 		if v, ok := pass.TypesInfo.Implicits[c.Node()].(*types.Var); ok {
-			l.assigns[v] = append(l.assigns[v], nil)
+			l.assign(v, nil, "a type switch's case variable")
 		}
 	}
 	for c := range in.Root().Preorder((*ast.Ident)(nil)) {
@@ -88,37 +90,42 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 		switch p := pc.Node().(type) {
 		case *ast.AssignStmt:
 			if i := slices.Index(p.Lhs, n.(ast.Expr)); i >= 0 {
+				why := "changed by an assignment operator, such as +="
 				var value ast.Expr
 				if p.Tok == token.DEFINE || p.Tok == token.ASSIGN {
-					value = valueAt(p.Rhs, len(p.Lhs), i)
+					value, why = valueAt(p.Rhs, len(p.Lhs), i), "a result of a call with several results"
 				}
-				l.assigns[v] = append(l.assigns[v], value)
+				l.assign(v, value, why)
 				continue
 			}
 		case *ast.ValueSpec:
 			if i := slices.Index(p.Names, id); i >= 0 && n == id {
-				l.assigns[v] = append(l.assigns[v], valueAt(p.Values, len(p.Names), i))
+				why := "a result of a call with several results"
+				if len(p.Values) == 0 {
+					why = "declared without a value"
+				}
+				l.assign(v, valueAt(p.Values, len(p.Names), i), why)
 				continue
 			}
 		case *ast.IncDecStmt:
-			l.assigns[v] = append(l.assigns[v], nil)
+			l.assign(v, nil, "changed by ++ or --")
 			continue
 		case *ast.UnaryExpr:
 			if p.Op == token.AND {
-				l.assigns[v] = append(l.assigns[v], nil)
+				l.assign(v, nil, "its address is taken, so code can change it")
 				l.escapes[v] = true
 				continue
 			}
 		case *ast.RangeStmt:
 			if p.Key == n || p.Value == n {
-				l.assigns[v] = append(l.assigns[v], nil)
+				l.assign(v, nil, "a range variable")
 				continue
 			}
 		case *ast.SelectorExpr:
 			// A pointer method of a variable that isn't a pointer takes its
 			// address, as &v does, so the method can assign to it.
 			if p.X == n && takesAddress(pass, p, v) {
-				l.assigns[v] = append(l.assigns[v], nil)
+				l.assign(v, nil, "a pointer method's receiver, so the method can change it")
 			}
 			if call, ok := pc.Parent().Node().(*ast.CallExpr); ok && p.X == n && call.Fun == p {
 				l.methods[v] = append(l.methods[v], p.Sel.Name)
@@ -127,14 +134,32 @@ func newLocals(pass *analysis.Pass, in *inspector.Inspector) *locals {
 			}
 		}
 		if _, ok := pass.TypesInfo.Defs[id]; ok && n == id {
-			// A parameter, a result, or a type switch variable.
-			l.assigns[v] = append(l.assigns[v], nil)
+			why := "a type switch variable"
+			switch {
+			case l.results[v]:
+				why = "a named result"
+			case pc.Node() != nil:
+				if _, ok := pc.Node().(*ast.Field); ok {
+					why = "a parameter"
+				}
+			}
+			l.assign(v, nil, why)
 			continue
 		}
 		l.escapes[v] = true
 		l.reads[v]++
 	}
 	return l
+}
+
+// assign records an assignment to v of value, or of nil with why, what kind
+// of assignment it is.
+func (l *locals) assign(v *types.Var, value ast.Expr, why string) {
+	if value != nil {
+		why = ""
+	}
+	l.assigns[v] = append(l.assigns[v], value)
+	l.why[v] = append(l.why[v], why)
 }
 
 // takesAddress reports whether sel, a selector on variable v, is a method
@@ -168,6 +193,199 @@ func (l *locals) value(v *types.Var) ast.Expr {
 		return a[0]
 	}
 	return nil
+}
+
+// What a trace follows, as the check that reads the argument does.
+const (
+	// traceValue follows local variables, as most checks do.
+	traceValue = iota
+	// traceConst follows nothing: the check reads only a constant.
+	traceConst
+	// traceKey follows an RSA, ECDSA, or ECDH key as keyOrigin does.
+	traceKey
+	// traceDigest follows an ECDSA digest as digest does, and traceHash
+	// the hash that made it, as heldHash does.
+	traceDigest
+	traceHash
+)
+
+// trace follows e, the argument of a call that the parameter name takes,
+// to the expression that made its value, or to where fipsy stops, as the
+// check that reads it would, by kind.
+func (k *checker) trace(name string, e ast.Expr, kind int) policy.Trace {
+	t := policy.Trace{Argument: name}
+	for depth := 0; ; depth++ {
+		e = ast.Unparen(e)
+		p := k.pass.Fset.Position(e.Pos())
+		t.Steps = append(t.Steps, policy.TraceStep{Expr: types.ExprString(e), File: p.Filename, Line: p.Line, Column: p.Column})
+		next, stopped := k.traceNext(e, kind, depth)
+		if t.Stopped = stopped; next == nil {
+			return t
+		}
+		// The checks give up past this many steps, but an origin at the
+		// limit still counts.
+		if depth == maxDepth {
+			t.Stopped = "fipsy follows at most " + strconv.Itoa(maxDepth) + " steps"
+			return t
+		}
+		// For a digest, a call that leads on is h.Sum(nil), to the hash.
+		if _, ok := e.(*ast.CallExpr); ok && kind == traceDigest {
+			kind = traceHash
+		}
+		e = next
+	}
+}
+
+// traceNext returns what a trace of kind follows e, depth steps in, to, or
+// nil with why it stops there, which is empty at an origin.
+func (k *checker) traceNext(e ast.Expr, kind, depth int) (next ast.Expr, stopped string) {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return k.traceVar(x, kind, depth)
+	case *ast.SelectorExpr:
+		s, ok := k.pass.TypesInfo.Selections[x]
+		switch {
+		case !ok || s.Kind() != types.FieldVal:
+			// Another package's variable, such as crypto/rand.Reader, is
+			// an origin: the checks know it by name.
+			return nil, ""
+		case kind == traceKey && x.Sel.Name == "PublicKey":
+			return x.X, ""
+		}
+		return nil, "a field, which fipsy doesn't follow"
+	case *ast.IndexExpr:
+		return nil, "an element of a slice, array, or map, which fipsy doesn't follow"
+	case *ast.UnaryExpr:
+		if kind == traceKey && x.Op == token.AND {
+			return x.X, ""
+		}
+	case *ast.StarExpr:
+		if kind == traceKey {
+			return x.X, ""
+		}
+	case *ast.TypeAssertExpr:
+		if kind == traceKey {
+			return x.X, ""
+		}
+	case *ast.SliceExpr:
+		// A slice of a whole array or slice is all of it.
+		if kind == traceDigest && x.Low == nil && x.High == nil && !x.Slice3 {
+			return x.X, ""
+		}
+	case *ast.CallExpr:
+		fn, ok := typeutil.Callee(k.pass.TypesInfo, x).(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			return nil, ""
+		}
+		sel, isSel := ast.Unparen(x.Fun).(*ast.SelectorExpr)
+		switch {
+		case kind == traceKey && slices.Contains(publicMethods, fn.FullName()) && isSel:
+			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodExpr {
+				if len(x.Args) == 1 {
+					return x.Args[0], ""
+				}
+				return nil, ""
+			}
+			return sel.X, ""
+		case kind == traceDigest && isSel && sel.Sel.Name == "Sum" && len(x.Args) == 1 && k.pass.TypesInfo.Types[x.Args[0]].IsNil():
+			// A method, as digest requires: a package's Sum isn't a hash's.
+			if s, ok := k.pass.TypesInfo.Selections[sel]; ok && s.Kind() == types.MethodVal {
+				return sel.X, ""
+			}
+		}
+	}
+	return nil, ""
+}
+
+// traceVar returns the value a trace of kind follows id, depth steps in,
+// to, or nil with why it stops there. keyKept follows a key's copies from
+// depth, as keyOrigin does.
+func (k *checker) traceVar(id *ast.Ident, kind, depth int) (next ast.Expr, stopped string) {
+	v := localVar(k.pass, id)
+	if v == nil {
+		// The package's own variables aren't followed.
+		if g, ok := k.pass.TypesInfo.Uses[id].(*types.Var); ok && !g.IsField() && g.Pkg() == k.pass.Pkg {
+			return nil, "a package-level variable, which code anywhere in the package can change"
+		}
+		return nil, ""
+	}
+	a, why := k.locals.assigns[v], k.locals.why[v]
+	switch {
+	case kind == traceConst:
+		return nil, "a variable: fipsy reads this value only from a constant at the call"
+	case len(a) != 1:
+		stopped = "assigned " + strconv.Itoa(len(a)) + " times"
+		if i := slices.IndexFunc(why, func(w string) bool { return w != "" }); i >= 0 {
+			stopped += ", and " + why[i]
+		}
+		return nil, stopped
+	case a[0] == nil:
+		return nil, why[0]
+	case kind == traceKey && !k.keyKept(v, v, depth):
+		return nil, "a use of the variable could change the key, so fipsy doesn't follow it"
+	case kind == traceDigest && !k.digestKept(v):
+		return nil, "a use of the variable could change the digest, so fipsy doesn't follow it"
+	case kind == traceHash && !k.hashHeld(v):
+		return nil, "a use of the variable could replace the hash, so fipsy doesn't follow it"
+	}
+	return a[0], ""
+}
+
+// traces traces each of a call's arguments, args as from operands, and its
+// receiver, recv, if it has one. An argument is named as its argument check
+// names it in a use's argument, such as "key length", or else by fn's
+// parameter.
+func (k *checker) traces(fn *types.Func, recv ast.Expr, args func(int) ast.Expr) []policy.Trace {
+	var out []policy.Trace
+	sig := fn.Signature()
+	if recv != nil {
+		kind := traceValue
+		if r := sig.Recv(); r != nil && isKeyType(r.Type()) {
+			kind = traceKey
+		}
+		out = append(out, k.trace("receiver", recv, kind))
+	}
+	params := sig.Params()
+	for i := 0; args(i) != nil; i++ {
+		name, kind := "argument "+strconv.Itoa(i+1), traceValue
+		if j := min(i, params.Len()-1); j >= 0 {
+			p := params.At(j)
+			if p.Name() != "" && p.Name() != "_" {
+				name = p.Name()
+			}
+			if c, ok := policy.ParamCheckFor(fn.FullName()); ok {
+				if q := slices.IndexFunc(c.Params, func(q policy.Param) bool { return q.Index == i }); q >= 0 {
+					name = c.Params[q].Name
+				}
+			}
+			switch {
+			case isKeyType(p.Type()):
+				kind = traceKey
+			// ECDSA's digest arguments, which digest checks.
+			case fn.Pkg().Path() == "crypto/ecdsa" && (p.Name() == "hash" || p.Name() == "digest") && types.Identical(p.Type(), types.NewSlice(types.Typ[types.Byte])):
+				kind = traceDigest
+			}
+		}
+		out = append(out, k.trace(name, args(i), kind))
+	}
+	return out
+}
+
+// isKeyType reports whether t is an RSA, ECDSA, or ECDH key, or a pointer
+// to one, which keyOrigin follows.
+func isKeyType(t types.Type) bool {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return false
+	}
+	switch n.Obj().Pkg().Path() {
+	case "crypto/rsa", "crypto/ecdsa", "crypto/ecdh":
+		return n.Obj().Name() == "PrivateKey" || n.Obj().Name() == "PublicKey"
+	}
+	return false
 }
 
 // localVar returns the local variable id names, or nil.
