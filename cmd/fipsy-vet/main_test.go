@@ -83,6 +83,13 @@ func TestMD5(t *testing.T) { md5.New() }
 func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 	t.Helper()
 
+	return runPattern(t, dir, goVet, "./...", args...)
+}
+
+// runPattern is run with pattern in place of ./....
+func runPattern(t *testing.T, dir string, goVet bool, pattern string, args ...string) (int, string) {
+	t.Helper()
+
 	// Arguments that look like KEY=VALUE are environment variables.
 	var env []string
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool {
@@ -99,9 +106,9 @@ func run(t *testing.T, dir string, goVet bool, args ...string) (int, string) {
 	}
 	var cmd *exec.Cmd
 	if goVet {
-		cmd = exec.Command("go", slices.Concat([]string{"vet", "-vettool=" + bin}, args, []string{"./..."})...)
+		cmd = exec.Command("go", slices.Concat([]string{"vet", "-vettool=" + bin}, args, []string{pattern})...)
 	} else {
-		cmd = exec.Command(bin, slices.Concat(args, []string{"./..."})...)
+		cmd = exec.Command(bin, slices.Concat(args, []string{pattern})...)
 	}
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "GOFLAGS=", "GOPROXY=off", "GOTOOLCHAIN=local", "GOWORK=off")
@@ -688,6 +695,132 @@ func TestVet_relativeConfig(t *testing.T) {
 				t.Errorf("exit code = %d, want %d and %q\n%s", code, wantCode, want, out)
 			}
 		})
+	}
+}
+
+// TestVet_cachedConfig checks that go vet doesn't print a cached result
+// after a change to fipsy.hcl or a waiver file: each change is a new tool
+// ID, so go vet runs fipsy-vet again. The runs share a build cache. go vet
+// runs in the module's root, or in a workspace's root, which has no go.mod,
+// or analyzes a module with its own config: one that a local directory
+// replaces, or a workspace's module outside the workspace's directory.
+func TestVet_cachedConfig(t *testing.T) {
+	t.Parallel()
+
+	waiver := "waiver \"hashes\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"non-security\"\n  reason   = \"A cache key.\"\n  owner    = \"@team\"\n}\n"
+	for _, tt := range []struct {
+		name, dir, pattern, conf string
+		files                    map[string]string
+		env                      string
+	}{
+		{name: "module", pattern: "./...", files: map[string]string{"go.mod": "module demo\n\ngo 1.27.5\n", "main.go": mainGo}, env: "GOWORK=off"},
+		{
+			name: "workspace", pattern: "./m/...",
+			files: map[string]string{"go.work": "go 1.27.5\n\nuse ./m\n", "m/go.mod": "module demo\n\ngo 1.27.5\n", "m/main.go": mainGo},
+			env:   "GOWORK=",
+		},
+		{
+			name: "local replacement", dir: "app", pattern: "example.com/lib", conf: "lib/",
+			files: map[string]string{
+				"app/go.mod":  "module app\n\ngo 1.27.5\n\nrequire example.com/lib v0.1.0\n\nreplace example.com/lib => ../lib\n",
+				"app/main.go": "package main\n\nimport \"example.com/lib\"\n\nfunc main() { lib.F() }\n",
+				"lib/go.mod":  "module example.com/lib\n\ngo 1.27.5\n",
+				"lib/lib.go":  "package lib\n\nimport \"crypto/sha1\"\n\nfunc F() { sha1.Sum(nil) }\n",
+			},
+			env: "GOWORK=off",
+		},
+		{
+			name: "workspace module outside the workspace", dir: "work", pattern: "example.com/lib", conf: "lib/",
+			files: map[string]string{
+				"work/go.work":     "go 1.27.5\n\nuse (\n\t./app\n\t../lib\n)\n",
+				"work/app/go.mod":  "module app\n\ngo 1.27.5\n",
+				"work/app/main.go": "package main\n\nimport \"example.com/lib\"\n\nfunc main() { lib.F() }\n",
+				"lib/go.mod":       "module example.com/lib\n\ngo 1.27.5\n",
+				"lib/lib.go":       "package lib\n\nimport \"crypto/sha1\"\n\nfunc F() { sha1.Sum(nil) }\n",
+			},
+			env: "GOWORK=",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.files[tt.conf+"fipsy.hcl"], tt.files[tt.conf+"waivers.hcl"] = "waiver_files = [\"waivers.hcl\"]\n", waiver
+			dir := writeModule(t, tt.files)
+			cache := "GOCACHE=" + t.TempDir()
+			for _, st := range []struct {
+				name, file, data string
+				wantCode         int
+			}{
+				{name: "waived", wantCode: 0},
+				{name: "waiver file changed", file: "waivers.hcl", data: "", wantCode: 1},
+				{name: "fipsy.hcl changed", file: "fipsy.hcl", data: "policy {\n  fail_on = []\n}\n", wantCode: 0},
+			} {
+				if st.file != "" {
+					if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(tt.conf+st.file)), []byte(st.data), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if code, out := runPattern(t, filepath.Join(dir, tt.dir), true, tt.pattern, cache, tt.env); code != st.wantCode {
+					t.Errorf("%s: exit code = %d, want %d\n%s", st.name, code, st.wantCode, out)
+				}
+			}
+		})
+	}
+}
+
+// TestToolID checks that the build ID that -V=full prints changes with the
+// executable, with fipsy.hcl, and with a waiver file, and is the same for
+// the same files.
+func TestToolID(t *testing.T) {
+	t.Parallel()
+
+	dir := writeModule(t, map[string]string{
+		"go.mod":      "module demo\n\ngo 1.27.5\n",
+		"exe":         "one",
+		"fipsy.hcl":   "waiver_files = [\"waivers.hcl\"]\n",
+		"waivers.hcl": "",
+	})
+	exe := filepath.Join(dir, "exe")
+	id := func() string {
+		t.Helper()
+
+		got, err := toolID(exe, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	seen := map[string]string{"first": id()}
+	if again := id(); again != seen["first"] {
+		t.Errorf("same files: build ID %s, then %s", seen["first"], again)
+	}
+	for _, change := range []struct {
+		name, file, data string
+		remove           bool
+	}{
+		{name: "executable", file: "exe", data: "two"},
+		{name: "waiver file", file: "waivers.hcl", data: "# changed\n"},
+		{name: "fipsy.hcl", file: "fipsy.hcl", data: "waiver_files = [\"waivers.hcl\"]\n# changed\n"},
+		{name: "a broken waiver file", file: "waivers.hcl", data: "waiver {"},
+		{name: "no fipsy.hcl", file: "fipsy.hcl", remove: true},
+	} {
+		path := filepath.Join(dir, change.file)
+		var err error
+		if change.remove {
+			err = os.Remove(path)
+		} else {
+			err = os.WriteFile(path, []byte(change.data), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := id()
+		for name, prev := range seen {
+			if got == prev {
+				t.Errorf("after %s: build ID %s, the same as after %s", change.name, got, name)
+			}
+		}
+		seen[change.name] = got
 	}
 }
 

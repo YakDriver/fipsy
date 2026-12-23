@@ -18,6 +18,8 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +43,122 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-V=full" {
+		if err := printVersion(); err != nil {
+			fmt.Fprintln(os.Stderr, "fipsy-vet:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	multichecker.Main(newAnalyzer())
+}
+
+// printVersion prints the -V=full line, as x/tools does, with toolID's
+// build ID.
+func printVersion() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	id, err := toolID(exe, dir)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Printf("%s version devel comments-go-here buildID=%s\n", exe, id)
+	return err
+}
+
+// toolID returns the build ID that fipsy-vet -V=full prints. go vet runs
+// that once, in its working directory, dir, and keys every result it caches
+// by the line, or for a devel version, by its build ID. x/tools hashes the
+// executable. fipsy-vet hashes the config that applies in dir too, and
+// that of each main module and each local replacement's module: each file
+// read, fipsy.hcl and its waiver files, or the error loading them. So
+// a change to either is a new tool to go vet, not a cached result from the
+// old policy. A -fipsy.config file's contents can't be in it, because go
+// vet passes no other flag with -V=full.
+func toolID(exe, dir string) (string, error) {
+	data, err := os.ReadFile(exe) //nolint:gosec // G304: the running executable.
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	h.Write(data)
+	add := func(mod, work string) {
+		conf, err := loadConfig(mod, work, "")
+		for _, s := range conf.Sources {
+			h.Write([]byte("\x00" + s.SHA256))
+		}
+		if err != nil {
+			h.Write([]byte("\x00error: " + err.Error()))
+		}
+	}
+	// go vet can run in a workspace's root, which has no go.mod, and
+	// each package there reads the workspace's config.
+	mod, work := findRoots(dir)
+	if mod == "" {
+		work = workFile(dir)
+	}
+	add(mod, work)
+	// go vet can analyze a package of a workspace's module, or of a module
+	// that a local directory replaces, which can read its own module's
+	// config: the go command doesn't pass a go.work it found on to the
+	// tool, so a module outside the workspace's directory has none. A
+	// replacement from the module cache can't change without a new
+	// version, which the package's cache key has already.
+	dirs, err := moduleDirs(mod, work)
+	if err != nil {
+		h.Write([]byte("\x00error: " + err.Error()))
+	}
+	for _, d := range dirs {
+		h.Write([]byte("\x00" + d))
+		add(findRoots(d))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// moduleDirs returns the directories of the main modules, the module in mod
+// or the workspace work's, and of the local replacements in their go.mod
+// files and go.work, sorted.
+func moduleDirs(mod, work string) ([]string, error) {
+	if mod == "" && work == "" {
+		return nil, nil
+	}
+	mods, wf, err := mainModules(mod, work)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	add := func(base string, rs []*modfile.Replace) {
+		for _, r := range rs {
+			// A replacement with a version is a module, not a directory.
+			if r.New.Version != "" {
+				continue
+			}
+			d := filepath.FromSlash(r.New.Path)
+			if !filepath.IsAbs(d) {
+				d = filepath.Join(base, d)
+			}
+			dirs = append(dirs, d)
+		}
+	}
+	if wf != nil {
+		add(filepath.Dir(work), wf.Replace)
+	}
+	for _, m := range mods {
+		f, err := m.parse()
+		if err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, m.dir)
+		add(m.dir, f.Replace)
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs), nil
 }
 
 // underVet reports whether go vet runs the tool: once for each package, in
@@ -153,16 +271,23 @@ func findRoots(dir string) (mod, work string) {
 	if mod = up(dir, "go.mod"); mod == "" {
 		return "", ""
 	}
+	return mod, workFile(mod)
+}
+
+// workFile returns the go.work file the go command would use in dir:
+// GOWORK, unless it's off, or else the nearest go.work at or above dir, or
+// empty.
+func workFile(dir string) string {
 	switch gowork := os.Getenv("GOWORK"); gowork {
 	case "off":
-		return mod, ""
+		return ""
 	case "":
-		if w := up(mod, "go.work"); w != "" {
-			return mod, filepath.Join(w, "go.work")
+		if w := up(dir, "go.work"); w != "" {
+			return filepath.Join(w, "go.work")
 		}
-		return mod, ""
+		return ""
 	default:
-		return mod, gowork
+		return gowork
 	}
 }
 
@@ -190,16 +315,7 @@ func exists(path string) bool {
 // workspace work if it's set: the policy from file, or else fipsy.hcl at
 // the workspace or module root, and the build's module versions.
 func settings(mod, work, file string) (analyzer.Config, error) {
-	conf := config.Default()
-	var err error
-	switch {
-	case file != "":
-		conf, err = config.Load(file)
-	case work != "":
-		conf, err = config.LoadDir(filepath.Dir(work))
-	case mod != "":
-		conf, err = config.LoadDir(mod)
-	}
+	conf, err := loadConfig(mod, work, file)
 	if err != nil {
 		return analyzer.Config{}, err
 	}
@@ -247,6 +363,21 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// loadConfig loads the config for the module in mod, in the workspace work
+// if it's set: file, or else fipsy.hcl at the workspace or module root, or
+// the defaults.
+func loadConfig(mod, work, file string) (config.Config, error) {
+	switch {
+	case file != "":
+		return config.Load(file)
+	case work != "":
+		return config.LoadDir(filepath.Dir(work))
+	case mod != "":
+		return config.LoadDir(mod)
+	}
+	return config.Default(), nil
 }
 
 // standardModule reports whether mod is the directory of GOROOT's std or
@@ -335,31 +466,12 @@ func goroot() (string, error) {
 // module requires, which is what minimal version selection picks from
 // those lists, and go.work's replacements come before the modules'.
 func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
-	type module struct{ dir, file string }
-	var mods []module
+	mods, wf, err := mainModules(mod, work)
+	if err != nil {
+		return nil, false, err
+	}
 	var workReplaces []*modfile.Replace
-	if work == "" {
-		gomod, err := moduleFile(mod)
-		if err != nil {
-			return nil, false, err
-		}
-		mods = []module{{mod, gomod}}
-	} else {
-		data, err := readFile(filepath.Dir(work), filepath.Base(work))
-		if err != nil {
-			return nil, false, err
-		}
-		wf, err := modfile.ParseWork(work, data, nil)
-		if err != nil {
-			return nil, false, err
-		}
-		for _, u := range wf.Use {
-			d := filepath.FromSlash(u.Path)
-			if !filepath.IsAbs(d) {
-				d = filepath.Join(filepath.Dir(work), d)
-			}
-			mods = append(mods, module{d, "go.mod"})
-		}
+	if wf != nil {
 		workReplaces = wf.Replace
 	}
 	reqs := map[string]string{}
@@ -369,12 +481,7 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 	var mains []string
 	all = work == ""
 	for _, m := range mods {
-		data, err := readFile(m.dir, m.file)
-		if err != nil {
-			return nil, false, err
-		}
-		// Parse, not ParseLax: ParseLax ignores replace directives.
-		f, err := modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
+		f, err := m.parse()
 		if err != nil {
 			return nil, false, err
 		}
@@ -413,6 +520,49 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 		deps[path] = ""
 	}
 	return deps, all, nil
+}
+
+// mainModule is a main module's directory and its module file, relative to
+// it.
+type mainModule struct{ dir, file string }
+
+// parse parses m's module file. Parse, not ParseLax: ParseLax ignores
+// replace directives.
+func (m mainModule) parse() (*modfile.File, error) {
+	data, err := readFile(m.dir, m.file)
+	if err != nil {
+		return nil, err
+	}
+	return modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
+}
+
+// mainModules returns the main modules: the module in mod, or the modules
+// of the workspace work, with its parsed go.work.
+func mainModules(mod, work string) ([]mainModule, *modfile.WorkFile, error) {
+	if work == "" {
+		gomod, err := moduleFile(mod)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []mainModule{{mod, gomod}}, nil, nil
+	}
+	data, err := readFile(filepath.Dir(work), filepath.Base(work))
+	if err != nil {
+		return nil, nil, err
+	}
+	wf, err := modfile.ParseWork(work, data, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var mods []mainModule
+	for _, u := range wf.Use {
+		d := filepath.FromSlash(u.Path)
+		if !filepath.IsAbs(d) {
+			d = filepath.Join(filepath.Dir(work), d)
+		}
+		mods = append(mods, mainModule{d, "go.mod"})
+	}
+	return mods, wf, nil
 }
 
 // moduleFile returns the module file that the go command reads for the
