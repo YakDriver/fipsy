@@ -18,6 +18,8 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,7 +42,59 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-V=full" {
+		if err := printVersion(); err != nil {
+			fmt.Fprintln(os.Stderr, "fipsy-vet:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	multichecker.Main(newAnalyzer())
+}
+
+// printVersion prints the -V=full line, as x/tools does, with toolID's
+// build ID.
+func printVersion() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	id, err := toolID(exe, dir)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Printf("%s version devel comments-go-here buildID=%s\n", exe, id)
+	return err
+}
+
+// toolID returns the build ID that fipsy-vet -V=full prints. go vet runs
+// that once, in its working directory, dir, and keys every result it caches
+// by the line, or for a devel version, by its build ID. x/tools hashes the
+// executable. fipsy-vet hashes the config that applies in dir too: each
+// file read, fipsy.hcl and its waiver files, or the error loading them. So
+// a change to either is a new tool to go vet, not a cached result from the
+// old policy. A -fipsy.config file's contents can't be in it, because go
+// vet passes no other flag with -V=full.
+func toolID(exe, dir string) (string, error) {
+	data, err := os.ReadFile(exe) //nolint:gosec // G304: the running executable.
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	h.Write(data)
+	mod, work := findRoots(dir)
+	conf, err := loadConfig(mod, work, "")
+	for _, s := range conf.Sources {
+		h.Write([]byte("\x00" + s.SHA256))
+	}
+	if err != nil {
+		h.Write([]byte("\x00error: " + err.Error()))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // underVet reports whether go vet runs the tool: once for each package, in
@@ -190,16 +244,7 @@ func exists(path string) bool {
 // workspace work if it's set: the policy from file, or else fipsy.hcl at
 // the workspace or module root, and the build's module versions.
 func settings(mod, work, file string) (analyzer.Config, error) {
-	conf := config.Default()
-	var err error
-	switch {
-	case file != "":
-		conf, err = config.Load(file)
-	case work != "":
-		conf, err = config.LoadDir(filepath.Dir(work))
-	case mod != "":
-		conf, err = config.LoadDir(mod)
-	}
+	conf, err := loadConfig(mod, work, file)
 	if err != nil {
 		return analyzer.Config{}, err
 	}
@@ -247,6 +292,21 @@ func settings(mod, work, file string) (analyzer.Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// loadConfig loads the config for the module in mod, in the workspace work
+// if it's set: file, or else fipsy.hcl at the workspace or module root, or
+// the defaults.
+func loadConfig(mod, work, file string) (config.Config, error) {
+	switch {
+	case file != "":
+		return config.Load(file)
+	case work != "":
+		return config.LoadDir(filepath.Dir(work))
+	case mod != "":
+		return config.LoadDir(mod)
+	}
+	return config.Default(), nil
 }
 
 // standardModule reports whether mod is the directory of GOROOT's std or

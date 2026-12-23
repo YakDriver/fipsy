@@ -187,7 +187,7 @@ It reports a diagnostic for each unwaived use whose class is in `policy.fail_on`
 | `-c n` | -1 | Show each diagnostic's line with `n` lines of context. |
 | `-fipsy` | | Run only the fipsy analyzer. It's the only one, and it runs without the flag. |
 | `-fix`, `-diff` | false | No effect: fipsy suggests no fixes. |
-| `-V`, `-flags` | | Print the version, or the flags as JSON, for `go vet`. |
+| `-V`, `-flags` | | Print the version, or the flags as JSON, for `go vet`. `-V=full` prints a build ID that includes the config ([go vet caching](#differences-from-fipsy-scan)). |
 | `-cpuprofile`, `-memprofile`, `-trace`, `-debug` | | Profiling and debugging, from `golang.org/x/tools`. |
 | `-all`, `-source`, `-tags`, `-v` | | No effect. They're deprecated in `golang.org/x/tools`. Set build tags with `GOFLAGS=-tags=...`, or `go vet -tags`. |
 
@@ -211,7 +211,9 @@ It reports a diagnostic for each unwaived use whose class is in `policy.fail_on`
 - **Unused waiver blocks aren't reported.** A package can't show that a block matches nothing in the build. Expired blocks are reported at each use they match.
 - **Target settings are ignored.** `target.packages`, `target.goos`, `target.goarch`, `target.tags`, and `policy.entry_points` have no effect. The platform and tags are the go command's, from the environment.
 - **Nothing is pinned.** The go command runs with your environment. See [The go command](#the-go-command).
-- **go vet caching.** `go vet` caches a result by the package's source, the tool, and its flags. fipsy.hcl, the waiver files, and the day aren't among them. After changing fipsy.hcl or a waiver file, run `go clean -cache`, or run fipsy-vet standalone. Pass `-fipsy.date=$(date +%F)` so a cached pass doesn't outlive a waiver's expiry.
+- **go vet caching.** `go vet` caches a result by the package's source, the tool, and its flags. The tool is what `fipsy-vet -V=full` prints, which go vet runs once in its working directory. fipsy-vet's build ID there hashes the executable and the fipsy.hcl that applies in that directory, with its waiver files, or the error loading them. So a change to fipsy.hcl or a waiver file runs fipsy-vet again. Two things aren't in the key:
+  - the contents of a file `-fipsy.config` names, because go vet passes no other flag with `-V=full`. After changing it, run `go clean -cache`, or run fipsy-vet standalone;
+  - the day. Pass `-fipsy.date=$(date +%F)` so a cached pass doesn't outlive a waiver's expiry.
 
 ## Exit codes
 

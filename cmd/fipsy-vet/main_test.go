@@ -691,6 +691,96 @@ func TestVet_relativeConfig(t *testing.T) {
 	}
 }
 
+// TestVet_cachedConfig checks that go vet doesn't print a cached result
+// after a change to fipsy.hcl or a waiver file: each change is a new tool
+// ID, so go vet runs fipsy-vet again. The runs share a build cache.
+func TestVet_cachedConfig(t *testing.T) {
+	t.Parallel()
+
+	waiver := "waiver \"hashes\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"non-security\"\n  reason   = \"A cache key.\"\n  owner    = \"@team\"\n}\n"
+	dir := writeModule(t, map[string]string{
+		"go.mod":      "module demo\n\ngo 1.27.5\n",
+		"main.go":     mainGo,
+		"fipsy.hcl":   "waiver_files = [\"waivers.hcl\"]\n",
+		"waivers.hcl": waiver,
+	})
+	cache := "GOCACHE=" + t.TempDir()
+	steps := []struct {
+		name, file, data string
+		wantCode         int
+	}{
+		{name: "waived", wantCode: 0},
+		{name: "waiver file changed", file: "waivers.hcl", data: "", wantCode: 1},
+		{name: "fipsy.hcl changed", file: "fipsy.hcl", data: "policy {\n  fail_on = []\n}\n", wantCode: 0},
+	}
+	for _, st := range steps {
+		if st.file != "" {
+			if err := os.WriteFile(filepath.Join(dir, st.file), []byte(st.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if code, out := run(t, dir, true, cache); code != st.wantCode {
+			t.Errorf("%s: exit code = %d, want %d\n%s", st.name, code, st.wantCode, out)
+		}
+	}
+}
+
+// TestToolID checks that the build ID that -V=full prints changes with the
+// executable, with fipsy.hcl, and with a waiver file, and is the same for
+// the same files.
+func TestToolID(t *testing.T) {
+	t.Parallel()
+
+	dir := writeModule(t, map[string]string{
+		"go.mod":      "module demo\n\ngo 1.27.5\n",
+		"exe":         "one",
+		"fipsy.hcl":   "waiver_files = [\"waivers.hcl\"]\n",
+		"waivers.hcl": "",
+	})
+	exe := filepath.Join(dir, "exe")
+	id := func() string {
+		t.Helper()
+
+		got, err := toolID(exe, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	seen := map[string]string{"first": id()}
+	if again := id(); again != seen["first"] {
+		t.Errorf("same files: build ID %s, then %s", seen["first"], again)
+	}
+	for _, change := range []struct {
+		name, file, data string
+		remove           bool
+	}{
+		{name: "executable", file: "exe", data: "two"},
+		{name: "waiver file", file: "waivers.hcl", data: "# changed\n"},
+		{name: "fipsy.hcl", file: "fipsy.hcl", data: "waiver_files = [\"waivers.hcl\"]\n# changed\n"},
+		{name: "a broken waiver file", file: "waivers.hcl", data: "waiver {"},
+		{name: "no fipsy.hcl", file: "fipsy.hcl", remove: true},
+	} {
+		path := filepath.Join(dir, change.file)
+		var err error
+		if change.remove {
+			err = os.Remove(path)
+		} else {
+			err = os.WriteFile(path, []byte(change.data), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := id()
+		for name, prev := range seen {
+			if got == prev {
+				t.Errorf("after %s: build ID %s, the same as after %s", change.name, got, name)
+			}
+		}
+		seen[change.name] = got
+	}
+}
+
 // TestVet_cfgPackage checks that a standalone run whose last package
 // pattern ends in .cfg isn't taken for go vet's: go vet passes one .cfg
 // file and nothing else.
