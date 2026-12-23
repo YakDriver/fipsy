@@ -14,7 +14,7 @@ The dependencies are every package in the build that the patterns don't match an
 - **Implementations.** A package that a rule classifies as outside the module in full is summarized, but the rules don't run on it ([Implementations](#implementations)).
 - **Errors.** A package that fails to load or type-check stops the scan with exit code 2, because a skipped package would make the report look clean. So does a package error or dependency error from `go list`.
 
-A dependency's file is named within its Go module, as `path@version/file`, so the report doesn't depend on where the module cache is. In vendor mode the go command reports no module directory, so the file is its absolute path, and a path step in a vendored package has no position.
+A dependency's file is named within its Go module, as `path@version/file`, so the report doesn't depend on where the module cache is. In vendor mode, the go command reports no module directory, but a vendored module's files are in `vendor/` under the module's path, so they're named the same way. A vendored scan and a scan from the module cache of the same source give the same uses.
 
 The standard library isn't summarized, unless the patterns name its packages. It can call other code only through values that code gave it, such as a function value or a value in an interface, and the summaries of the code that made those values already record them.
 
