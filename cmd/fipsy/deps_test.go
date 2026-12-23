@@ -858,17 +858,18 @@ func TestScan_entryAlternatives(t *testing.T) {
 // where only the programs' outcome has a use: an interface method that
 // only their settings approve. Where only main reaches it, the comment
 // waives the use. Where the exported API does, there's no use, so the
-// comment is unused.
+// comment is unused, unless another call on the line has a use either way.
 func TestScan_entryAlternativesComment(t *testing.T) {
 	t.Parallel()
 
-	const keys = "package keys\n\nimport (\n\t\"crypto/ecdh\"\n\t\"crypto/rand\"\n)\n\n" +
+	const keys = "package keys\n\nimport (\n\t\"bytes\"\n\t\"crypto/ecdh\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\n" +
 		"func FromMain() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n\n" +
-		"func FromLib() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n"
+		"func FromLib() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n\n" +
+		"func FromLibBoth() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader); _, _ = rsa.GenerateKey(bytes.NewReader(nil), 2048) //fipsy:waive non-security Test keys.\n}\n"
 	dir := writeTree(t, map[string]string{
 		"go.mod":                "module app\n\ngo 1.27.5\n\ngodebug fips140=on\n",
 		"main.go":               "package main\n\nimport \"app/internal/keys\"\n\nfunc main() { keys.FromMain() }\n",
-		"lib/lib.go":            "package lib\n\nimport \"app/internal/keys\"\n\nfunc Exported() { keys.FromLib() }\n",
+		"lib/lib.go":            "package lib\n\nimport \"app/internal/keys\"\n\nfunc Exported() {\n\tkeys.FromLib()\n\tkeys.FromLibBoth()\n}\n",
 		"internal/keys/keys.go": keys,
 	})
 	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
@@ -887,7 +888,7 @@ func TestScan_entryAlternativesComment(t *testing.T) {
 			unused = append(unused, w.Line)
 		}
 	}
-	if want := []int{15}; !slices.Equal(unused, want) {
+	if want := []int{17}; !slices.Equal(unused, want) {
 		t.Errorf("waiver-unused at lines %v, want %v\n%+v", unused, want, r.Waivers)
 	}
 }

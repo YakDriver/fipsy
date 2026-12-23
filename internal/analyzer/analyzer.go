@@ -408,12 +408,13 @@ type waiverFinding struct {
 // side gives each use's outcome: -1 for a use with one, and otherwise an
 // index into the alternatives' sides, 2g for alternative g's open outcome
 // and 2g+1 for its programs'. A comment whose line has only alternatives'
-// uses is unused with an outcome that has none of them, so that problem is
-// returned with each such outcome, for the caller to report if it chooses
-// one. So it's reported whenever no chosen outcome uses the comment. A
-// line's uses are nearly always in one function, whose alternatives get
-// one choice. If two get different ones, as function literals on one line
-// can, it's reported though the other's outcome uses the comment.
+// uses, and no use in one kind of outcome, open or programs', is unused
+// when that kind is chosen. So that problem is returned with that kind's
+// outcome of each alternative on the line, for the caller to report if it
+// chooses one. A line's uses are nearly always in one function, whose
+// alternatives get one choice. If two get different ones, as function
+// literals on one line can, it can be reported though the other's outcome
+// uses the comment.
 func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, diags []analysis.Diagnostic, side []int) ([]waiverFinding, map[int][]waiverFinding) {
 	type line struct {
 		file string
@@ -456,9 +457,15 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 					continue
 				}
 				if !slices.ContainsFunc(matched, func(i int) bool { return side[i] < 0 }) {
-					for _, i := range matched {
-						if other := side[i] ^ 1; !slices.ContainsFunc(matched, func(j int) bool { return side[j] == other }) && !slices.ContainsFunc(bySide[other], func(w waiverFinding) bool { return w.pos == c.Pos() }) {
-							bySide[other] = append(bySide[other], finding(c, policy.RuleWaiverUnused, unused))
+					for kind := range 2 {
+						if slices.ContainsFunc(matched, func(i int) bool { return side[i]%2 == kind }) {
+							continue
+						}
+						for _, i := range matched {
+							s := side[i] - side[i]%2 + kind
+							if !slices.ContainsFunc(bySide[s], func(w waiverFinding) bool { return w.pos == c.Pos() }) {
+								bySide[s] = append(bySide[s], finding(c, policy.RuleWaiverUnused, unused))
+							}
 						}
 					}
 				}
