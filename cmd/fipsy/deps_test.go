@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"maps"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +229,83 @@ func TestModuleFile(t *testing.T) {
 				t.Errorf("moduleFile = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestVendoredModuleDir checks the module directory of a vendored package:
+// the vendor directory under the module's path, whether the package is the
+// module's root or below it, and none for a package outside vendor/ or
+// outside the module.
+func TestVendoredModuleDir(t *testing.T) {
+	t.Parallel()
+
+	vendor := filepath.FromSlash("/src/app/vendor")
+	tests := []struct {
+		name, mod, pkg, dir, want string
+	}{
+		{name: "below the root", mod: "example.com/m", pkg: "example.com/m/sub", dir: "/src/app/vendor/example.com/m/sub", want: filepath.Join(vendor, "example.com", "m")},
+		{name: "root", mod: "example.com/m", pkg: "example.com/m", dir: "/src/app/vendor/example.com/m", want: filepath.Join(vendor, "example.com", "m")},
+		{name: "not vendored", mod: "example.com/m", pkg: "example.com/m/sub", dir: "/cache/example.com/m/sub"},
+		{name: "other module", mod: "example.com/m", pkg: "example.com/mx/sub", dir: "/src/app/vendor/example.com/mx/sub"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := vendoredModuleDir(tt.mod, tt.pkg, filepath.FromSlash(tt.dir)); got != tt.want {
+				t.Errorf("vendoredModuleDir = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// vendorTree runs go mod vendor in dir.
+func vendorTree(t *testing.T, dir string) {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "vendor")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go mod vendor: %v\n%s", err, out)
+	}
+}
+
+// TestScan_vendored checks that a scan in vendor mode names a dependency's
+// files, path steps, and trace steps within its module, as a scan from the
+// module cache does, so the two give the same uses.
+func TestScan_vendored(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Sum{}); dep.MAC() }\n",
+		"dep/mac.go": "package dep\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n)\n\n" +
+			"func MAC() {\n\tshort := make([]byte, 10)\n\thmac.New(sha256.New, short)\n}\n",
+	}
+	cached, vendored := depModule(t, files), depModule(t, files)
+	vendorTree(t, vendored)
+	scan := func(dir string) scanReport {
+		r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+		if len(r.Uses) == 0 {
+			t.Fatalf("no uses\n%s", stderr)
+		}
+		return r
+	}
+	want, got := scan(cached), scan(vendored)
+
+	md5 := useAt(t, got, "example.com/dep@v0.1.0/dep.go", 10, "crypto/md5.Sum")
+	if last := md5.Path[len(md5.Path)-1]; last.File != "example.com/dep@v0.1.0/dep.go" || last.Line != 10 {
+		t.Errorf("MD5 path's last step = %+v, want at example.com/dep@v0.1.0/dep.go:10", last)
+	}
+	mac := useAt(t, got, "example.com/dep@v0.1.0/mac.go", 10, "crypto/hmac.New")
+	for _, tr := range mac.Traces {
+		for _, st := range tr.Steps {
+			if st.File != "example.com/dep@v0.1.0/mac.go" {
+				t.Errorf("HMAC trace %s step %+v, want in example.com/dep@v0.1.0/mac.go", tr.Argument, st)
+			}
+		}
+	}
+	if !reflect.DeepEqual(got.Uses, want.Uses) {
+		t.Errorf("vendored uses differ from the module cache's\ngot  %+v\nwant %+v", got.Uses, want.Uses)
 	}
 }
 

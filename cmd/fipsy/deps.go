@@ -274,6 +274,23 @@ func moduleFile(m *packages.Module, file string) string {
 	return strings.TrimSuffix(m.Path+"@"+m.Version, "@") + "/" + filepath.ToSlash(rel)
 }
 
+// vendoredModuleDir returns the directory of the module at modPath, which
+// provides the package at pkgPath in pkgDir, when pkgDir is in a vendor
+// directory, and otherwise "". In vendor mode the go command gives a
+// dependency's module no directory, but each of its packages is in vendor/
+// under its import path, so the module's files are in vendor/ under the
+// module's path. A replaced module is there under its own path too.
+func vendoredModuleDir(modPath, pkgPath, pkgDir string) string {
+	sub, ok := strings.CutPrefix(pkgPath, modPath)
+	if !ok || sub != "" && sub[0] != '/' {
+		return ""
+	}
+	if !strings.HasSuffix(pkgDir, string(filepath.Separator)+filepath.Join("vendor", filepath.FromSlash(pkgPath))) {
+		return ""
+	}
+	return strings.TrimSuffix(pkgDir, filepath.FromSlash(sub))
+}
+
 // entrySet is a kind of entry point, policy.EntryMain, EntryExported, or
 // EntryTests, and its roots.
 type entrySet struct {

@@ -1157,7 +1157,8 @@ type listError struct {
 
 // goList lists the packages matching patterns and their dependencies, with
 // test packages too when test is set. A package that fails to load is an
-// error.
+// error. A vendored package's module gets its directory in vendor/, so a
+// report names its files as it would in the module cache.
 func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test bool) ([]listedPackage, error) {
 	args := []string{"list", "-deps", "-json=ImportPath,Name,Dir,DepOnly,Standard,GoFiles,CgoFiles,SFiles,SysoFiles,Imports,DefaultGODEBUG,Module,Error,DepsErrors"}
 	if test {
@@ -1180,6 +1181,10 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 		}
 		if len(p.DepsErrors) > 0 {
 			return nil, fmt.Errorf("go list: %s: dependency: %s", p.ImportPath, p.DepsErrors[0].Err)
+		}
+		if m := p.Module; m != nil && m.Dir == "" {
+			path, _, _ := strings.Cut(p.ImportPath, " ")
+			m.Dir = vendoredModuleDir(m.Path, path, p.Dir)
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -1951,6 +1956,7 @@ func packagesConfig(dir string, env goEnvOverrides, buildFlags []string, tests b
 // returns the analyzer's actions, the packages, and the owners of their
 // references, from g. A package that doesn't load or type-check is an
 // error, because the analyzer would skip it and the report would look clean.
+// A vendored package's module gets its directory in vendor/, as in goList.
 func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *reach.Graph, skip func(*packages.Package) bool) ([]*checker.Action, []*packages.Package, reach.Owners, error) {
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
@@ -1961,6 +1967,9 @@ func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *r
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
 			return nil, nil, nil, fmt.Errorf("loading %s: %w", p.ID, p.Errors[0])
+		}
+		if m := p.Module; m != nil && m.Dir == "" {
+			m.Dir = vendoredModuleDir(m.Path, p.PkgPath, p.Dir)
 		}
 		o, err := g.Add(p)
 		if err != nil {

@@ -155,6 +155,34 @@ func TestRun_command(t *testing.T) {
 	}
 }
 
+// TestRun_vendored checks that a panic in a vendored dependency matches its
+// use: the stack names the file in vendor/, and the report names it within
+// its module.
+func TestRun_vendored(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"main_test.go": "package main\n\nimport (\n\t\"testing\"\n\n\t\"example.com/dep\"\n)\n\nfunc TestSum(t *testing.T) { _ = dep.Sum{}.String() }\n",
+	})
+	vendorTree(t, dir)
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "-C", dir, "--gofips140", "v1.26.0", "--fail-on=", "--", "go", "test", "-json", "./..."}
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 0 {
+		t.Fatalf("exit code %d, want 0\n%s", code, stderr.String())
+	}
+	var r scanReport
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		t.Fatalf("stdout isn't JSON: %v\n%s", err, stdout.String())
+	}
+	md5 := useAt(t, r, "example.com/dep@v0.1.0/dep.go", 10, "crypto/md5.Sum")
+	if p := failureIn(t, r, "app", failurePanic); p.Use == nil || *p.Use != refOf(md5) {
+		t.Errorf("panic = %+v, want at %+v", p, refOf(md5))
+	}
+	if o := md5.Observed; o == nil || o.Result != policy.ObservedFailed {
+		t.Errorf("MD5 observed = %+v, want failed", o)
+	}
+}
+
 // TestRun_disagree reads a saved stream with each disagreement: a panic at
 // an approved use, an error no use explains, and a rejection the Security
 // Policy allows, which isn't one.
