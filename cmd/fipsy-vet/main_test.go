@@ -701,15 +701,17 @@ func TestVet_relativeConfig(t *testing.T) {
 // TestVet_cachedConfig checks that go vet doesn't print a cached result
 // after a change to fipsy.hcl or a waiver file: each change is a new tool
 // ID, so go vet runs fipsy-vet again. The runs share a build cache. go vet
-// runs in the module's root, or in a workspace's root, which has no go.mod.
+// runs in the module's root, or in a workspace's root, which has no go.mod,
+// or analyzes a module that a local directory replaces, with its own
+// config.
 func TestVet_cachedConfig(t *testing.T) {
 	t.Parallel()
 
 	waiver := "waiver \"hashes\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"non-security\"\n  reason   = \"A cache key.\"\n  owner    = \"@team\"\n}\n"
 	for _, tt := range []struct {
-		name, pattern string
-		files         map[string]string
-		env           string
+		name, dir, pattern, conf string
+		files                    map[string]string
+		env                      string
 	}{
 		{name: "module", pattern: "./...", files: map[string]string{"go.mod": "module demo\n\ngo 1.27.5\n", "main.go": mainGo}, env: "GOWORK=off"},
 		{
@@ -717,11 +719,21 @@ func TestVet_cachedConfig(t *testing.T) {
 			files: map[string]string{"go.work": "go 1.27.5\n\nuse ./m\n", "m/go.mod": "module demo\n\ngo 1.27.5\n", "m/main.go": mainGo},
 			env:   "GOWORK=",
 		},
+		{
+			name: "local replacement", dir: "app", pattern: "example.com/lib", conf: "lib/",
+			files: map[string]string{
+				"app/go.mod":  "module app\n\ngo 1.27.5\n\nrequire example.com/lib v0.1.0\n\nreplace example.com/lib => ../lib\n",
+				"app/main.go": "package main\n\nimport \"example.com/lib\"\n\nfunc main() { lib.F() }\n",
+				"lib/go.mod":  "module example.com/lib\n\ngo 1.27.5\n",
+				"lib/lib.go":  "package lib\n\nimport \"crypto/sha1\"\n\nfunc F() { sha1.Sum(nil) }\n",
+			},
+			env: "GOWORK=off",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			tt.files["fipsy.hcl"], tt.files["waivers.hcl"] = "waiver_files = [\"waivers.hcl\"]\n", waiver
+			tt.files[tt.conf+"fipsy.hcl"], tt.files[tt.conf+"waivers.hcl"] = "waiver_files = [\"waivers.hcl\"]\n", waiver
 			dir := writeModule(t, tt.files)
 			cache := "GOCACHE=" + t.TempDir()
 			for _, st := range []struct {
@@ -733,11 +745,11 @@ func TestVet_cachedConfig(t *testing.T) {
 				{name: "fipsy.hcl changed", file: "fipsy.hcl", data: "policy {\n  fail_on = []\n}\n", wantCode: 0},
 			} {
 				if st.file != "" {
-					if err := os.WriteFile(filepath.Join(dir, st.file), []byte(st.data), 0o600); err != nil {
+					if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(tt.conf+st.file)), []byte(st.data), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if code, out := runPattern(t, dir, true, tt.pattern, cache, tt.env); code != st.wantCode {
+				if code, out := runPattern(t, filepath.Join(dir, tt.dir), true, tt.pattern, cache, tt.env); code != st.wantCode {
 					t.Errorf("%s: exit code = %d, want %d\n%s", st.name, code, st.wantCode, out)
 				}
 			}

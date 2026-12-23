@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,8 +75,9 @@ func printVersion() error {
 // toolID returns the build ID that fipsy-vet -V=full prints. go vet runs
 // that once, in its working directory, dir, and keys every result it caches
 // by the line, or for a devel version, by its build ID. x/tools hashes the
-// executable. fipsy-vet hashes the config that applies in dir too: each
-// file read, fipsy.hcl and its waiver files, or the error loading them. So
+// executable. fipsy-vet hashes the config that applies in dir too, and
+// that of each local replacement's module: each file read, fipsy.hcl and
+// its waiver files, or the error loading them. So
 // a change to either is a new tool to go vet, not a cached result from the
 // old policy. A -fipsy.config file's contents can't be in it, because go
 // vet passes no other flag with -V=full.
@@ -86,20 +88,73 @@ func toolID(exe, dir string) (string, error) {
 	}
 	h := sha256.New()
 	h.Write(data)
+	add := func(mod, work string) {
+		conf, err := loadConfig(mod, work, "")
+		for _, s := range conf.Sources {
+			h.Write([]byte("\x00" + s.SHA256))
+		}
+		if err != nil {
+			h.Write([]byte("\x00error: " + err.Error()))
+		}
+	}
 	// go vet can run in a workspace's root, which has no go.mod, and
 	// each package there reads the workspace's config.
 	mod, work := findRoots(dir)
 	if mod == "" {
 		work = workFile(dir)
 	}
-	conf, err := loadConfig(mod, work, "")
-	for _, s := range conf.Sources {
-		h.Write([]byte("\x00" + s.SHA256))
-	}
+	add(mod, work)
+	// go vet can analyze a package of a module that a local directory
+	// replaces, which reads its own module's config. A replacement from the
+	// module cache can't change without a new version, which the package's
+	// cache key has already.
+	dirs, err := localReplacements(mod, work)
 	if err != nil {
 		h.Write([]byte("\x00error: " + err.Error()))
 	}
+	for _, d := range dirs {
+		h.Write([]byte("\x00" + d))
+		add(findRoots(d))
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// localReplacements returns the directories of the local replacements in
+// the module in mod, or in the workspace work and its modules, sorted.
+func localReplacements(mod, work string) ([]string, error) {
+	if mod == "" && work == "" {
+		return nil, nil
+	}
+	mods, wf, err := mainModules(mod, work)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	add := func(base string, rs []*modfile.Replace) {
+		for _, r := range rs {
+			// A replacement with a version is a module, not a directory.
+			if r.New.Version != "" {
+				continue
+			}
+			d := filepath.FromSlash(r.New.Path)
+			if !filepath.IsAbs(d) {
+				d = filepath.Join(base, d)
+			}
+			dirs = append(dirs, d)
+		}
+	}
+	if wf != nil {
+		add(filepath.Dir(work), wf.Replace)
+	}
+	for _, m := range mods {
+		f, err := m.parse()
+		if err != nil {
+			return nil, err
+		}
+		add(m.dir, f.Replace)
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs), nil
 }
 
 // underVet reports whether go vet runs the tool: once for each package, in
@@ -407,31 +462,12 @@ func goroot() (string, error) {
 // module requires, which is what minimal version selection picks from
 // those lists, and go.work's replacements come before the modules'.
 func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
-	type module struct{ dir, file string }
-	var mods []module
+	mods, wf, err := mainModules(mod, work)
+	if err != nil {
+		return nil, false, err
+	}
 	var workReplaces []*modfile.Replace
-	if work == "" {
-		gomod, err := moduleFile(mod)
-		if err != nil {
-			return nil, false, err
-		}
-		mods = []module{{mod, gomod}}
-	} else {
-		data, err := readFile(filepath.Dir(work), filepath.Base(work))
-		if err != nil {
-			return nil, false, err
-		}
-		wf, err := modfile.ParseWork(work, data, nil)
-		if err != nil {
-			return nil, false, err
-		}
-		for _, u := range wf.Use {
-			d := filepath.FromSlash(u.Path)
-			if !filepath.IsAbs(d) {
-				d = filepath.Join(filepath.Dir(work), d)
-			}
-			mods = append(mods, module{d, "go.mod"})
-		}
+	if wf != nil {
 		workReplaces = wf.Replace
 	}
 	reqs := map[string]string{}
@@ -441,12 +477,7 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 	var mains []string
 	all = work == ""
 	for _, m := range mods {
-		data, err := readFile(m.dir, m.file)
-		if err != nil {
-			return nil, false, err
-		}
-		// Parse, not ParseLax: ParseLax ignores replace directives.
-		f, err := modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
+		f, err := m.parse()
 		if err != nil {
 			return nil, false, err
 		}
@@ -485,6 +516,49 @@ func buildDeps(mod, work string) (deps map[string]string, all bool, err error) {
 		deps[path] = ""
 	}
 	return deps, all, nil
+}
+
+// mainModule is a main module's directory and its module file, relative to
+// it.
+type mainModule struct{ dir, file string }
+
+// parse parses m's module file. Parse, not ParseLax: ParseLax ignores
+// replace directives.
+func (m mainModule) parse() (*modfile.File, error) {
+	data, err := readFile(m.dir, m.file)
+	if err != nil {
+		return nil, err
+	}
+	return modfile.Parse(filepath.Join(m.dir, m.file), data, nil)
+}
+
+// mainModules returns the main modules: the module in mod, or the modules
+// of the workspace work, with its parsed go.work.
+func mainModules(mod, work string) ([]mainModule, *modfile.WorkFile, error) {
+	if work == "" {
+		gomod, err := moduleFile(mod)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []mainModule{{mod, gomod}}, nil, nil
+	}
+	data, err := readFile(filepath.Dir(work), filepath.Base(work))
+	if err != nil {
+		return nil, nil, err
+	}
+	wf, err := modfile.ParseWork(work, data, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var mods []mainModule
+	for _, u := range wf.Use {
+		d := filepath.FromSlash(u.Path)
+		if !filepath.IsAbs(d) {
+			d = filepath.Join(filepath.Dir(work), d)
+		}
+		mods = append(mods, mainModule{d, "go.mod"})
+	}
+	return mods, wf, nil
 }
 
 // moduleFile returns the module file that the go command reads for the
