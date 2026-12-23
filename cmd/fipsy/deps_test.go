@@ -854,6 +854,44 @@ func TestScan_entryAlternatives(t *testing.T) {
 	}
 }
 
+// TestScan_entryAlternativesComment checks a //fipsy:waive comment on a line
+// where only the programs' outcome has a use: an interface method that
+// only their settings approve. Where only main reaches it, the comment
+// waives the use. Where the exported API does, there's no use, so the
+// comment is unused.
+func TestScan_entryAlternativesComment(t *testing.T) {
+	t.Parallel()
+
+	const keys = "package keys\n\nimport (\n\t\"crypto/ecdh\"\n\t\"crypto/rand\"\n)\n\n" +
+		"func FromMain() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n\n" +
+		"func FromLib() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":                "module app\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+		"main.go":               "package main\n\nimport \"app/internal/keys\"\n\nfunc main() { keys.FromMain() }\n",
+		"lib/lib.go":            "package lib\n\nimport \"app/internal/keys\"\n\nfunc Exported() { keys.FromLib() }\n",
+		"internal/keys/keys.go": keys,
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	var waived []string
+	for _, u := range r.Uses {
+		if u.Function == "(crypto/ecdh.Curve).GenerateKey" && u.Waived != nil {
+			waived = append(waived, u.Caller)
+		}
+	}
+	if want := []string{"app/internal/keys.FromMain"}; !slices.Equal(waived, want) {
+		t.Errorf("waived GenerateKey uses in %v, want %v\n%+v\n%s", waived, want, r.Uses, stderr)
+	}
+	var unused []int
+	for _, w := range r.Waivers {
+		if w.Rule == policy.RuleWaiverUnused {
+			unused = append(unused, w.Line)
+		}
+	}
+	if want := []int{15}; !slices.Equal(unused, want) {
+		t.Errorf("waiver-unused at lines %v, want %v\n%+v", unused, want, r.Waivers)
+	}
+}
+
 // TestScan_entryPoints checks the entry points that a module's structure
 // gives, and the override: a dependency's use records which kinds of entry
 // point reach it.

@@ -344,19 +344,25 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		// A comment waives the uses on a line, so it waives an
 		// alternative's uses either way.
 		all, allDiags := slices.Clone(uses), slices.Clone(diags)
-		for _, s := range sides {
+		side := slices.Repeat([]int{-1}, len(uses))
+		for i, s := range sides {
 			all, allDiags = append(all, s.uses...), append(allDiags, s.diags...)
+			side = append(side, slices.Repeat([]int{i}, len(s.uses))...)
 		}
-		waivers = applyWaivers(pass, files, all, allDiags)
+		var bySide map[int][]waiverFinding
+		waivers, bySide = applyWaivers(pass, files, all, allDiags, side)
 		uses, all = all[:len(uses)], all[len(uses):]
-		for _, s := range sides {
+		for i, s := range sides {
 			s.uses, all = all[:len(s.uses)], all[len(s.uses):]
+			s.waivers = bySide[i]
 		}
 	}
 	expired, matched := applyBlocks(pass, cfg, uses, diags)
 	waivers = append(waivers, expired...)
 	for _, s := range sides {
-		s.waivers, s.matched = applyBlocks(pass, cfg, s.uses, s.diags)
+		var expired []waiverFinding
+		expired, s.matched = applyBlocks(pass, cfg, s.uses, s.diags)
+		s.waivers = append(s.waivers, expired...)
 	}
 	failOn := cfg.FailOn
 	if failOn == nil {
@@ -398,7 +404,17 @@ type waiverFinding struct {
 // waives the uses on its line. diags holds each use's position. Lines are
 // compared without //line adjustments, so a directive can't move a waiver
 // onto another line.
-func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, diags []analysis.Diagnostic) []waiverFinding {
+//
+// side gives each use's outcome: -1 for a use with one, and otherwise an
+// index into the alternatives' sides, 2g for alternative g's open outcome
+// and 2g+1 for its programs'. A comment whose line has only alternatives'
+// uses is unused with an outcome that has none of them, so that problem is
+// returned with each such outcome, for the caller to report if it chooses
+// one. So it's reported whenever no chosen outcome uses the comment. A
+// line's uses are nearly always in one function, whose alternatives get
+// one choice. If two get different ones, as function literals on one line
+// can, it's reported though the other's outcome uses the comment.
+func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, diags []analysis.Diagnostic, side []int) ([]waiverFinding, map[int][]waiverFinding) {
 	type line struct {
 		file string
 		n    int
@@ -409,13 +425,15 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 		at[line{p.Filename, p.Line}] = append(at[line{p.Filename, p.Line}], i)
 	}
 	var out []waiverFinding
-	problem := func(c *ast.Comment, rule, msg string) {
+	bySide := map[int][]waiverFinding{}
+	finding := func(c *ast.Comment, rule, msg string) waiverFinding {
 		p := pass.Fset.Position(c.Pos())
-		out = append(out, waiverFinding{
+		return waiverFinding{
 			Rule: rule, Message: msg, Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
 			pos: c.Pos(),
-		})
+		}
 	}
+	const unused = "The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line."
 	for _, f := range files {
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
@@ -424,7 +442,7 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 					continue
 				}
 				if invalid != "" {
-					problem(c, policy.RuleWaiverInvalid, invalid)
+					out = append(out, finding(c, policy.RuleWaiverInvalid, invalid))
 					continue
 				}
 				p := pass.Fset.PositionFor(c.Pos(), false)
@@ -434,8 +452,15 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 				}
 				matched := at[target]
 				if len(matched) == 0 {
-					problem(c, policy.RuleWaiverUnused, "The waiver matches no use: a waiver on its own line applies to the next line, and one after code to its line.")
+					out = append(out, finding(c, policy.RuleWaiverUnused, unused))
 					continue
+				}
+				if !slices.ContainsFunc(matched, func(i int) bool { return side[i] < 0 }) {
+					for _, i := range matched {
+						if other := side[i] ^ 1; !slices.ContainsFunc(matched, func(j int) bool { return side[j] == other }) && !slices.ContainsFunc(bySide[other], func(w waiverFinding) bool { return w.pos == c.Pos() }) {
+							bySide[other] = append(bySide[other], finding(c, policy.RuleWaiverUnused, unused))
+						}
+					}
 				}
 				wp := pass.Fset.Position(c.Pos())
 				for _, i := range matched {
@@ -444,7 +469,7 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 			}
 		}
 	}
-	return out
+	return out, bySide
 }
 
 // applyBlocks waives, with cfg's waiver blocks, the uses that no comment
