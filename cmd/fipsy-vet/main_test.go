@@ -702,8 +702,8 @@ func TestVet_relativeConfig(t *testing.T) {
 // after a change to fipsy.hcl or a waiver file: each change is a new tool
 // ID, so go vet runs fipsy-vet again. The runs share a build cache. go vet
 // runs in the module's root, or in a workspace's root, which has no go.mod,
-// or analyzes a module that a local directory replaces, with its own
-// config.
+// or analyzes a module with its own config: one that a local directory
+// replaces, or a workspace's module outside the workspace's directory.
 func TestVet_cachedConfig(t *testing.T) {
 	t.Parallel()
 
@@ -728,6 +728,17 @@ func TestVet_cachedConfig(t *testing.T) {
 				"lib/lib.go":  "package lib\n\nimport \"crypto/sha1\"\n\nfunc F() { sha1.Sum(nil) }\n",
 			},
 			env: "GOWORK=off",
+		},
+		{
+			name: "workspace module outside the workspace", dir: "work", pattern: "example.com/lib", conf: "lib/",
+			files: map[string]string{
+				"work/go.work":     "go 1.27.5\n\nuse (\n\t./app\n\t../lib\n)\n",
+				"work/app/go.mod":  "module app\n\ngo 1.27.5\n",
+				"work/app/main.go": "package main\n\nimport \"example.com/lib\"\n\nfunc main() { lib.F() }\n",
+				"lib/go.mod":       "module example.com/lib\n\ngo 1.27.5\n",
+				"lib/lib.go":       "package lib\n\nimport \"crypto/sha1\"\n\nfunc F() { sha1.Sum(nil) }\n",
+			},
+			env: "GOWORK=",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

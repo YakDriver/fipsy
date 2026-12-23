@@ -76,8 +76,8 @@ func printVersion() error {
 // that once, in its working directory, dir, and keys every result it caches
 // by the line, or for a devel version, by its build ID. x/tools hashes the
 // executable. fipsy-vet hashes the config that applies in dir too, and
-// that of each local replacement's module: each file read, fipsy.hcl and
-// its waiver files, or the error loading them. So
+// that of each main module and each local replacement's module: each file
+// read, fipsy.hcl and its waiver files, or the error loading them. So
 // a change to either is a new tool to go vet, not a cached result from the
 // old policy. A -fipsy.config file's contents can't be in it, because go
 // vet passes no other flag with -V=full.
@@ -104,11 +104,13 @@ func toolID(exe, dir string) (string, error) {
 		work = workFile(dir)
 	}
 	add(mod, work)
-	// go vet can analyze a package of a module that a local directory
-	// replaces, which reads its own module's config. A replacement from the
-	// module cache can't change without a new version, which the package's
-	// cache key has already.
-	dirs, err := localReplacements(mod, work)
+	// go vet can analyze a package of a workspace's module, or of a module
+	// that a local directory replaces, which can read its own module's
+	// config: the go command doesn't pass a go.work it found on to the
+	// tool, so a module outside the workspace's directory has none. A
+	// replacement from the module cache can't change without a new
+	// version, which the package's cache key has already.
+	dirs, err := moduleDirs(mod, work)
 	if err != nil {
 		h.Write([]byte("\x00error: " + err.Error()))
 	}
@@ -119,9 +121,10 @@ func toolID(exe, dir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// localReplacements returns the directories of the local replacements in
-// the module in mod, or in the workspace work and its modules, sorted.
-func localReplacements(mod, work string) ([]string, error) {
+// moduleDirs returns the directories of the main modules, the module in mod
+// or the workspace work's, and of the local replacements in their go.mod
+// files and go.work, sorted.
+func moduleDirs(mod, work string) ([]string, error) {
 	if mod == "" && work == "" {
 		return nil, nil
 	}
@@ -151,6 +154,7 @@ func localReplacements(mod, work string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		dirs = append(dirs, m.dir)
 		add(m.dir, f.Replace)
 	}
 	slices.Sort(dirs)
