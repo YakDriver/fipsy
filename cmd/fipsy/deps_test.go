@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"maps"
 	"os/exec"
 	"path/filepath"
@@ -792,6 +793,104 @@ func entryModule(t *testing.T, files map[string]string) string {
 	}
 	maps.Copy(tree, files)
 	return writeTree(t, tree)
+}
+
+// TestScan_entryAlternatives checks that in a module with both a main
+// package and an exported API, a use that only main reaches gets main's
+// settings, while one the API reaches gets none that an importer can
+// change: cryptocustomrand, crypto/rand.Reader, and hash registrations. It
+// holds for a dependency and for the module's own package that the API
+// links. A use that nothing reaches gets none either. An expired waiver
+// block gives one finding for each use, from the outcome that holds.
+func TestScan_entryAlternatives(t *testing.T) {
+	t.Parallel()
+
+	const uses = "package %s\n\nimport (\n\t\"bytes\"\n\t\"crypto\"\n\t\"crypto/ed25519\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t_ \"crypto/sha256\"\n)\n\n" +
+		"func FromMain() {\n\t_, _ = rsa.GenerateKey(bytes.NewReader(nil), 2048)\n\t_, _, _ = ed25519.GenerateKey(rand.Reader)\n\t_ = crypto.SHA256.New()\n}\n\n" +
+		"func FromLib() {\n\t_, _ = rsa.GenerateKey(bytes.NewReader(nil), 2048)\n\t_, _, _ = ed25519.GenerateKey(rand.Reader)\n\t_ = crypto.SHA256.New()\n}\n\n" +
+		"func FromNone() { _, _ = rsa.GenerateKey(bytes.NewReader(nil), 2048) }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n\ngodebug fips140=on\n\nrequire example.com/dep v0.1.0\n\nreplace example.com/dep => ./dep\n",
+		"main.go": "package main\n\nimport (\n\t\"app/internal/keys\"\n\t\"example.com/dep\"\n)\n\nfunc main() {\n\tdep.FromMain()\n\tkeys.FromMain()\n}\n",
+		"lib/lib.go": "package lib\n\nimport (\n\t\"app/internal/keys\"\n\t\"example.com/dep\"\n)\n\n" +
+			"func Exported() {\n\tdep.FromLib()\n\tkeys.FromLib()\n}\n",
+		"internal/keys/keys.go": fmt.Sprintf(uses, "keys"),
+		"dep/go.mod":            "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/dep.go":            fmt.Sprintf(uses, "dep"),
+		"fipsy.hcl": "waiver \"old\" {\n  package  = \"example.com/dep\"\n  uses     = [\"crypto/rsa.GenerateKey\"]\n  category = \"legacy\"\n" +
+			"  reason   = \"Old keys.\"\n  owner    = \"@team\"\n  expires  = \"2020-01-01\"\n}\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--date", "2026-12-14"}, validatedTarget)...)
+	type key struct{ caller, function string }
+	got := map[key]string{}
+	for _, u := range r.Uses {
+		if u.Package == "example.com/dep" || u.Package == "app/internal/keys" {
+			got[key{u.Caller, u.Function}] = u.Rule
+		}
+	}
+	want := map[key]string{}
+	for _, pkg := range []string{"example.com/dep", "app/internal/keys"} {
+		maps.Copy(want, map[key]string{
+			{pkg + ".FromMain", "crypto/rsa.GenerateKey"}:     "rsa-keygen-5581",
+			{pkg + ".FromMain", "crypto/ed25519.GenerateKey"}: "ed25519-keygen-5581",
+			{pkg + ".FromMain", "(crypto.Hash).New"}:          "hash-new-5581",
+			{pkg + ".FromLib", "crypto/rsa.GenerateKey"}:      "rand-unknown",
+			{pkg + ".FromLib", "crypto/ed25519.GenerateKey"}:  "unassessed",
+			{pkg + ".FromLib", "(crypto.Hash).New"}:           "unassessed",
+			{pkg + ".FromNone", "crypto/rsa.GenerateKey"}:     "rand-unknown",
+		})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rules = %v\nwant %v\n%s", got, want, stderr)
+	}
+	var expired []int
+	for _, w := range r.Waivers {
+		if w.Rule == policy.RuleWaiverExpired {
+			expired = append(expired, w.Line)
+		}
+	}
+	if !slices.Equal(expired, []int{13, 19, 24}) {
+		t.Errorf("expired waiver findings at lines %v, want 13, 19, and 24: one for each use", expired)
+	}
+}
+
+// TestScan_entryAlternativesComment checks a //fipsy:waive comment on a line
+// where only the programs' outcome has a use: an interface method that
+// only their settings approve. Where only main reaches it, the comment
+// waives the use. Where the exported API does, there's no use, so the
+// comment is unused, unless another call on the line has a use either way.
+func TestScan_entryAlternativesComment(t *testing.T) {
+	t.Parallel()
+
+	const keys = "package keys\n\nimport (\n\t\"bytes\"\n\t\"crypto/ecdh\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\n" +
+		"func FromMain() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n\n" +
+		"func FromLib() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader) //fipsy:waive non-security A test key.\n}\n\n" +
+		"func FromLibBoth() {\n\tcurve := ecdh.P256()\n\t_, _ = curve.GenerateKey(rand.Reader); _, _ = rsa.GenerateKey(bytes.NewReader(nil), 2048) //fipsy:waive non-security Test keys.\n}\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":                "module app\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+		"main.go":               "package main\n\nimport \"app/internal/keys\"\n\nfunc main() { keys.FromMain() }\n",
+		"lib/lib.go":            "package lib\n\nimport \"app/internal/keys\"\n\nfunc Exported() {\n\tkeys.FromLib()\n\tkeys.FromLibBoth()\n}\n",
+		"internal/keys/keys.go": keys,
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	var waived []string
+	for _, u := range r.Uses {
+		if u.Function == "(crypto/ecdh.Curve).GenerateKey" && u.Waived != nil {
+			waived = append(waived, u.Caller)
+		}
+	}
+	if want := []string{"app/internal/keys.FromMain"}; !slices.Equal(waived, want) {
+		t.Errorf("waived GenerateKey uses in %v, want %v\n%+v\n%s", waived, want, r.Uses, stderr)
+	}
+	var unused []int
+	for _, w := range r.Waivers {
+		if w.Rule == policy.RuleWaiverUnused {
+			unused = append(unused, w.Line)
+		}
+	}
+	if want := []int{17}; !slices.Equal(unused, want) {
+		t.Errorf("waiver-unused at lines %v, want %v\n%+v", unused, want, r.Waivers)
+	}
 }
 
 // TestScan_entryPoints checks the entry points that a module's structure

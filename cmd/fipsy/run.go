@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/YakDriver/fipsy/internal/analyzer"
 	"github.com/YakDriver/fipsy/internal/policy"
 	"github.com/YakDriver/fipsy/internal/reach"
 )
@@ -702,6 +703,13 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 		if err != nil {
 			return err
 		}
+		// Only a test binary runs a test file, so the programs' settings
+		// hold for its uses.
+		var programs []analyzer.Outcome
+		for _, alt := range src.alts {
+			programs = append(programs, alt.Programs)
+		}
+		src.add(programs)
 		for _, u := range src.uses {
 			if strings.HasSuffix(u.File, "_test.go") {
 				u.File = relPath(a.s.root, u.File)
