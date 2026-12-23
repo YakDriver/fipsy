@@ -86,7 +86,12 @@ func toolID(exe, dir string) (string, error) {
 	}
 	h := sha256.New()
 	h.Write(data)
+	// go vet can run in a workspace's root, which has no go.mod, and
+	// each package there reads the workspace's config.
 	mod, work := findRoots(dir)
+	if mod == "" {
+		work = workFile(dir)
+	}
 	conf, err := loadConfig(mod, work, "")
 	for _, s := range conf.Sources {
 		h.Write([]byte("\x00" + s.SHA256))
@@ -207,16 +212,23 @@ func findRoots(dir string) (mod, work string) {
 	if mod = up(dir, "go.mod"); mod == "" {
 		return "", ""
 	}
+	return mod, workFile(mod)
+}
+
+// workFile returns the go.work file the go command would use in dir:
+// GOWORK, unless it's off, or else the nearest go.work at or above dir, or
+// empty.
+func workFile(dir string) string {
 	switch gowork := os.Getenv("GOWORK"); gowork {
 	case "off":
-		return mod, ""
+		return ""
 	case "":
-		if w := up(mod, "go.work"); w != "" {
-			return mod, filepath.Join(w, "go.work")
+		if w := up(dir, "go.work"); w != "" {
+			return filepath.Join(w, "go.work")
 		}
-		return mod, ""
+		return ""
 	default:
-		return mod, gowork
+		return gowork
 	}
 }
 
