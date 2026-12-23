@@ -58,6 +58,14 @@ type Config struct {
 	// in the map, or a hash that isn't in its set, may be in a program that
 	// registers another.
 	HashKept map[string]map[string]bool
+	// Open holds the packages that an importer of a scanned package's
+	// exported API can link into a program of its own, which can set
+	// cryptocustomrand=1, replace crypto/rand.Reader, or register a hash.
+	// There, CustomRand, ReaderKept, and HashKept say only what the scanned
+	// programs do. A use is classified with what they don't hold as unknown,
+	// and also with them, and when the two differ, the reference is an
+	// Alternative instead.
+	Open map[string]bool
 	// TestRandom maps package paths to whether a test binary that links the
 	// package links testing/cryptotest, whose SetGlobalRandom replaces the
 	// randomness of every crypto API, the module's DRBG included, for the
@@ -94,6 +102,53 @@ type Result struct {
 	// expired or not, so a caller that sees every package can report the
 	// rest as stale.
 	Matched []string
+	// Alternatives are the references in an Open package whose uses
+	// differ with the scanned programs' settings. Their uses, waiver
+	// findings, and matched blocks are in neither Uses, Waivers, nor
+	// Matched, so a caller can choose one outcome by what reaches them.
+	Alternatives []Alternative
+}
+
+// Alternative is a reference's two outcomes: Open, with the settings that
+// an importer of the exported API can change unknown, and Programs, with
+// the settings of the scanned programs that link the package. Open holds
+// for any program.
+type Alternative struct {
+	Open, Programs Outcome
+}
+
+// Outcome is a reference's uses, the findings of the expired waiver blocks
+// that match them, and the names of the blocks that match them.
+type Outcome struct {
+	Uses    []policy.Use
+	Waivers []policy.WaiverFinding
+	Matched []string
+}
+
+// alternative is an Alternative while Run builds it.
+type alternative struct {
+	open, programs side
+}
+
+// side is an outcome's uses, with each one's diagnostic, and its waivers.
+type side struct {
+	uses    []policy.Use
+	diags   []analysis.Diagnostic
+	waivers []waiverFinding
+	matched []string
+}
+
+func (s side) outcome() Outcome {
+	return Outcome{Uses: s.uses, Waivers: findings(s.waivers), Matched: s.matched}
+}
+
+// findings returns ws without their positions.
+func findings(ws []waiverFinding) []policy.WaiverFinding {
+	var out []policy.WaiverFinding
+	for _, w := range ws {
+		out = append(out, w.WaiverFinding)
+	}
+	return out
 }
 
 // Doc describes the analyzer.
@@ -152,62 +207,41 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	}
 
 	in := inspector.New(files)
-	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add}
+	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add, open: cfg.Open[pass.Pkg.Path()]}
 	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
-	// forwarding is the declaration of a golang.org/x/crypto function that
-	// forwards to the standard library at this version, while the walk is
-	// in it. Each file has its own range of positions, but the files'
-	// ranges needn't be in the walk's order, so only containment counts.
-	var forwarding *ast.FuncDecl
-	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
-		if forwarding != nil && forwarding.Pos() <= c.Node().Pos() && c.Node().End() <= forwarding.End() {
-			continue
-		}
-		forwarding = nil
+	// reference adds the uses of the function that c, a selector or an
+	// identifier, refers to.
+	reference := func(c inspector.Cursor) {
 		switch n := c.Node().(type) {
-		case *ast.FuncDecl:
-			if fn, ok := pass.TypesInfo.Defs[n.Name].(*types.Func); ok && policy.Forwards(pass.Pkg.Path(), symbolName(fn), cfg.Deps) {
-				forwarding = n
-				continue
-			}
-			fn, r, ok := implementation(pass, n)
-			if std || !ok {
-				continue
-			}
-			before := len(uses)
-			add(n.Name.Pos(), fn, "", "", r)
-			// The method is the use's own code, which fipsy scan's
-			// reachability names as reach.FuncID does.
-			if len(uses) > before {
-				uses[before].Caller = fn.FullName()
-			}
 		case *ast.SelectorExpr:
 			// A method is always referred to through a selector, so
 			// (crypto.Hash).New is handled here, with its receiver.
-			if fn := funcOf(pass, n.Sel); fn != nil && fn.FullName() == hashNew {
-				arg, name := hashArgument(pass, n, fn)
-				before := len(uses)
-				if r, ok := policy.HashRule(name, cfg.Deps, cfg.AllDeps, cfg.Packages); ok {
-					add(n.Sel.Pos(), fn, arg, "", r)
-				} else if r, ok := policy.ApprovedRule(fn.Pkg().Path(), symbolName(fn), cfg.Module); ok && k.hashKept(name) {
-					add(n.Sel.Pos(), fn, arg, "", r)
-				}
-				if len(uses) == before {
-					add(n.Sel.Pos(), fn, arg, "", policy.UnassessedRule())
-				}
-				// The receiver is the hash, unless it's a method expression's
-				// type, crypto.Hash.New.
-				if !pass.TypesInfo.Types[n.X].IsType() {
-					traces := []policy.Trace{k.trace("receiver", n.X, traceConst)}
-					for i := before; i < len(uses); i++ {
-						uses[i].Traces = traces
-					}
+			fn := funcOf(pass, n.Sel)
+			if fn == nil || fn.FullName() != hashNew {
+				return
+			}
+			arg, name := hashArgument(pass, n, fn)
+			before := len(uses)
+			if r, ok := policy.HashRule(name, cfg.Deps, cfg.AllDeps, cfg.Packages); ok {
+				add(n.Sel.Pos(), fn, arg, "", r)
+			} else if r, ok := policy.ApprovedRule(fn.Pkg().Path(), symbolName(fn), cfg.Module); ok && k.hashKept(name) {
+				add(n.Sel.Pos(), fn, arg, "", r)
+			}
+			if len(uses) == before {
+				add(n.Sel.Pos(), fn, arg, "", policy.UnassessedRule())
+			}
+			// The receiver is the hash, unless it's a method expression's
+			// type, crypto.Hash.New.
+			if !pass.TypesInfo.Types[n.X].IsType() {
+				traces := []policy.Trace{k.trace("receiver", n.X, traceConst)}
+				for i := before; i < len(uses); i++ {
+					uses[i].Traces = traces
 				}
 			}
 		case *ast.Ident:
 			fn := funcOf(pass, n)
 			if fn == nil || fn.FullName() == hashNew {
-				continue
+				return
 			}
 			before := len(uses)
 			args := k.use(c, fn)
@@ -250,26 +284,100 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 			}
 		}
 	}
+	var groups []alternative
+	// forwarding is the declaration of a golang.org/x/crypto function that
+	// forwards to the standard library at this version, while the walk is
+	// in it. Each file has its own range of positions, but the files'
+	// ranges needn't be in the walk's order, so only containment counts.
+	var forwarding *ast.FuncDecl
+	for c := range in.Root().Preorder((*ast.FuncDecl)(nil), (*ast.SelectorExpr)(nil), (*ast.Ident)(nil)) {
+		if forwarding != nil && forwarding.Pos() <= c.Node().Pos() && c.Node().End() <= forwarding.End() {
+			continue
+		}
+		forwarding = nil
+		n, ok := c.Node().(*ast.FuncDecl)
+		if !ok {
+			before := len(uses)
+			reference(c)
+			if !k.open {
+				continue
+			}
+			// Again with the programs' settings. The reference has
+			// alternatives only when they give other uses.
+			mid := len(uses)
+			k.open = false
+			reference(c)
+			k.open = true
+			if !reflect.DeepEqual(uses[before:mid], uses[mid:]) {
+				groups = append(groups, alternative{
+					open:     side{uses: slices.Clone(uses[before:mid]), diags: slices.Clone(diags[before:mid])},
+					programs: side{uses: slices.Clone(uses[mid:]), diags: slices.Clone(diags[mid:])},
+				})
+				mid = before
+			}
+			uses, diags = uses[:mid], diags[:mid]
+			continue
+		}
+		if fn, ok := pass.TypesInfo.Defs[n.Name].(*types.Func); ok && policy.Forwards(pass.Pkg.Path(), symbolName(fn), cfg.Deps) {
+			forwarding = n
+			continue
+		}
+		fn, r, ok := implementation(pass, n)
+		if std || !ok {
+			continue
+		}
+		before := len(uses)
+		add(n.Name.Pos(), fn, "", "", r)
+		// The method is the use's own code, which fipsy scan's
+		// reachability names as reach.FuncID does.
+		if len(uses) > before {
+			uses[before].Caller = fn.FullName()
+		}
+	}
 
+	var sides []*side
+	for i := range groups {
+		sides = append(sides, &groups[i].open, &groups[i].programs)
+	}
 	var waivers []waiverFinding
 	if !cfg.IgnoreComments {
-		waivers = applyWaivers(pass, files, uses, diags)
+		// A comment waives the uses on a line, so it waives an
+		// alternative's uses either way.
+		all, allDiags := slices.Clone(uses), slices.Clone(diags)
+		for _, s := range sides {
+			all, allDiags = append(all, s.uses...), append(allDiags, s.diags...)
+		}
+		waivers = applyWaivers(pass, files, all, allDiags)
+		uses, all = all[:len(uses)], all[len(uses):]
+		for _, s := range sides {
+			s.uses, all = all[:len(s.uses)], all[len(s.uses):]
+		}
 	}
 	expired, matched := applyBlocks(pass, cfg, uses, diags)
 	waivers = append(waivers, expired...)
+	for _, s := range sides {
+		s.waivers, s.matched = applyBlocks(pass, cfg, s.uses, s.diags)
+	}
 	failOn := cfg.FailOn
 	if failOn == nil {
 		failOn = policy.DefaultFailOn
 	}
-	for i, u := range uses {
-		if u.Waived == nil && slices.Contains(failOn, u.Class) {
-			pass.Report(diags[i])
+	report := func(uses []policy.Use, diags []analysis.Diagnostic, waivers []waiverFinding) {
+		for i, u := range uses {
+			if u.Waived == nil && slices.Contains(failOn, u.Class) {
+				pass.Report(diags[i])
+			}
+		}
+		for _, w := range waivers {
+			pass.Report(analysis.Diagnostic{Pos: w.pos, Category: w.Rule, Message: w.Message, URL: waiverDoc})
 		}
 	}
-	r := Result{Uses: uses, Matched: matched}
-	for _, w := range waivers {
-		pass.Report(analysis.Diagnostic{Pos: w.pos, Category: w.Rule, Message: w.Message, URL: waiverDoc})
-		r.Waivers = append(r.Waivers, w.WaiverFinding)
+	report(uses, diags, waivers)
+	r := Result{Uses: uses, Waivers: findings(waivers), Matched: matched}
+	for _, g := range groups {
+		// The open uses are the ones that hold for any program.
+		report(g.open.uses, g.open.diags, g.open.waivers)
+		r.Alternatives = append(r.Alternatives, Alternative{Open: g.open.outcome(), Programs: g.programs.outcome()})
 	}
 	return r
 }

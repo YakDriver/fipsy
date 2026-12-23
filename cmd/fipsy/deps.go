@@ -73,22 +73,24 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 		for _, act := range roots {
 			m := act.Package.Module
 			res := act.Result.(analyzer.Result)
-			for _, u := range res.Uses {
-				// An implementation's use is its own method, which the analyzer names.
-				if u.Caller == "" {
-					u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+			for _, us := range resultUses(res) {
+				for i := range us {
+					u := &us[i]
+					// An implementation's use is its own method, which the analyzer names.
+					if u.Caller == "" {
+						u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+					}
+					u.Module, u.File = moduleIDOrEmpty(m), moduleFile(m, u.File)
+					u.Traces = traceFiles(u.Traces, func(f string) string { return moduleFile(m, f) })
 				}
-				u.Module, u.File = moduleIDOrEmpty(m), moduleFile(m, u.File)
-				u.Traces = traceFiles(u.Traces, func(f string) string { return moduleFile(m, f) })
-				out.uses = append(out.uses, u)
 			}
-			for _, w := range res.Waivers {
-				w.File = moduleFile(m, w.File)
-				out.waivers = append(out.waivers, w)
+			for _, ws := range resultWaivers(res) {
+				for i := range ws {
+					ws[i].File = moduleFile(m, ws[i].File)
+				}
 			}
-			for _, name := range res.Matched {
-				out.matched[name] = true
-			}
+			out.add([]analyzer.Outcome{{Uses: res.Uses, Waivers: res.Waivers, Matched: res.Matched}})
+			out.alts = append(out.alts, res.Alternatives...)
 		}
 		for _, p := range pkgs {
 			if p.Module != nil {
@@ -101,6 +103,51 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 	}
 	out.packages, out.modules = paths, slices.Sorted(maps.Keys(mods))
 	return out, nil
+}
+
+// add adds outcomes to r. A dependency's uses are sorted with the scanned
+// packages' uses, once their files are named.
+func (r *dependencyResult) add(outcomes []analyzer.Outcome) {
+	for _, o := range outcomes {
+		r.uses, r.waivers = append(r.uses, o.Uses...), append(r.waivers, o.Waivers...)
+		for _, name := range o.Matched {
+			r.matched[name] = true
+		}
+	}
+}
+
+// resultWaivers returns the waiver findings in res, its alternatives'
+// included, to fix up in place.
+func resultWaivers(res analyzer.Result) [][]policy.WaiverFinding {
+	out := [][]policy.WaiverFinding{res.Waivers}
+	for _, a := range res.Alternatives {
+		out = append(out, a.Open.Waivers, a.Programs.Waivers)
+	}
+	return out
+}
+
+// chooseAlternatives returns the outcome of each of alts that holds, as res
+// and parts, what sets reach, show. A reference that only main or tests
+// reach, reachably or guarded, runs only in the scanned programs, so their
+// settings hold. The exported API's importer runs a program of its own,
+// and nothing shows which programs run unreachable or unproven code, so
+// for any other reference, the open outcome holds.
+func chooseAlternatives(alts []analyzer.Alternative, res reach.Result, sets []entrySet, parts []reach.Result) []analyzer.Outcome {
+	out := make([]analyzer.Outcome, len(alts))
+	for i, a := range alts {
+		out[i] = a.Open
+		// A reference's uses are in one function. Open has none when only
+		// the programs' settings pass an interface method's checks.
+		caller := slices.Concat(a.Open.Uses, a.Programs.Uses)[0].Caller
+		if state := res.State(caller); state != policy.ReachYes && state != policy.ReachGuarded {
+			continue
+		}
+		if j := slices.IndexFunc(sets, func(s entrySet) bool { return s.kind == policy.EntryExported }); j >= 0 && parts[j].State(caller) != policy.ReachNo {
+			continue
+		}
+		out[i] = a.Programs
+	}
+	return out
 }
 
 // implementationCandidates returns a use for each piece of code in p, a
