@@ -84,7 +84,7 @@ See [fipsy-vet](commands.md#fipsy-vet).
 - It doesn't know which programs link a package. So it never knows `cryptocustomrand`, whether `crypto/rand.Reader` is kept, or whether a hash's registration is kept. So services that read a caller's random source or use `(crypto.Hash).New` are never `approved` under `fipsy-vet`, such as RSA, ECDSA, Ed25519, and ECDH key generation, RSA and ECDSA signing, RSA-PSS, and `(crypto.Hash).New` itself. ML-DSA, which reads the module's DRBG directly, can be. A random source other than `crypto/rand.Reader` is `rand-unknown` where Go reads it only with `cryptocustomrand=1`. See [Program-wide state](uses.md#program-wide-state).
 - It doesn't report waiver blocks that match no use.
 - It doesn't pin the go command's environment. It runs `go env GOROOT` and `go list -m`, and loads packages, with your environment, so it isn't held offline the way `fipsy scan` is.
-- Under `go vet`, results are cached by source, tool, and flags, not by `fipsy.hcl` or the day. Pass `-fipsy.date`, and clear the cache after changing `fipsy.hcl`.
+- Under `go vet`, results are cached by source, tool, and flags. The tool's ID includes `fipsy.hcl` and its waiver files, but not the day or the contents of a `-fipsy.config` file. Pass `-fipsy.date`, and clear the cache after changing a `-fipsy.config` file.
 - The x/tools `-test` flag defaults to true, but `_test.go` files are still dropped unless `include_tests` is set.
 
 ## Waivers
