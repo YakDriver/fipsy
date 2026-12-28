@@ -404,6 +404,10 @@ type checker struct {
 	locals *locals
 	cfg    Config
 	add    func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule)
+	// open checks the package as an importer of the exported API may run
+	// it (Config.Open): the programs' settings for cryptocustomrand,
+	// crypto/rand.Reader, and hash registrations don't hold.
+	open bool
 }
 
 func (k *checker) rule(id string) policy.Rule {
@@ -1122,7 +1126,25 @@ func (k *checker) hashKind(e ast.Expr, depth int) (kind int, name string) {
 // standard library's registration for the crypto.Hash constant name, as
 // for Config.HashKept.
 func (k *checker) hashKept(name string) bool {
-	return k.cfg.HashKept[k.pass.Pkg.Path()][name]
+	return !k.open && k.cfg.HashKept[k.pass.Pkg.Path()][name]
+}
+
+// readerKept reports whether every program that links the package keeps
+// crypto/rand.Reader, as for Config.ReaderKept.
+func (k *checker) readerKept() bool {
+	return !k.open && k.cfg.ReaderKept[k.pass.Pkg.Path()]
+}
+
+// customRand returns whether the programs that link the package have
+// cryptocustomrand=1, as for Config.CustomRand, and whether that's known.
+// An importer of the exported API can set it, so with open settings only
+// cryptocustomrand=1 is known.
+func (k *checker) customRand() (custom, known bool) {
+	custom, known = k.cfg.CustomRand[k.pass.Pkg.Path()]
+	if k.open && !custom {
+		return false, false
+	}
+	return custom, known
 }
 
 func (k *checker) hashFunc(fn *types.Func) (kind int, name string) {
@@ -1429,7 +1451,7 @@ func (k *checker) publicKey(pos token.Pos, fn *types.Func, recv ast.Expr, arg fu
 		// of a concrete type.
 		k.reader(&a, arg(0), false, true)
 		k.ecdsaOpts(&a, arg(2), k.mayBeNil(arg(0)))
-		hedged := arg(0) != nil && (k.readerKind(arg(0), 0) == readerOther || k.readerKind(arg(0), 0) == readerDefault && k.cfg.ReaderKept[k.pass.Pkg.Path()])
+		hedged := arg(0) != nil && (k.readerKind(arg(0), 0) == readerOther || k.readerKind(arg(0), 0) == readerDefault && k.readerKept())
 		deterministic := arg(0) != nil && k.pass.TypesInfo.Types[arg(0)].IsNil()
 		name := k.hashName(arg(2))
 		_, approvedHash := policy.ApprovedHash(name)
@@ -1623,7 +1645,7 @@ func (k *checker) madeBy(e ast.Expr, fns []string, depth int) string {
 // variable any code can replace. A nil source is crypto/rand.Reader for
 // Ed25519, and with cryptocustomrand off, the DRBG itself.
 func (k *checker) moduleRandom(e ast.Expr, always bool) bool {
-	custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]
+	custom, known := k.customRand()
 	if !known || k.testRandom() {
 		return false
 	}
@@ -1635,9 +1657,9 @@ func (k *checker) moduleRandom(e ast.Expr, always bool) bool {
 	}
 	switch k.readerKind(e, 0) {
 	case readerNil:
-		return always && (!custom || k.cfg.ReaderKept[k.pass.Pkg.Path()])
+		return always && (!custom || k.readerKept())
 	case readerDefault:
-		return k.cfg.ReaderKept[k.pass.Pkg.Path()]
+		return k.readerKept()
 	}
 	return false
 }
@@ -1666,7 +1688,7 @@ const (
 // with cryptocustomrand=1, and ignores it otherwise. nilOK accepts nil,
 // which some functions treat as crypto/rand.Reader or as deterministic.
 func (k *checker) reader(a *argFindings, e ast.Expr, always, nilOK bool) {
-	custom, known := k.cfg.CustomRand[k.pass.Pkg.Path()]
+	custom, known := k.customRand()
 	if !always && known && !custom {
 		return
 	}

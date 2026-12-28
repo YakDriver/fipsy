@@ -568,19 +568,17 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 		for _, p := range libs {
 			api[p.ImportPath] = true
 		}
-		// An importer of the exported API can set cryptocustomrand=1, so
-		// for what the API links, only a program that sets it is known.
+		// An importer of the exported API can set cryptocustomrand=1,
+		// replace crypto/rand.Reader, or register a hash, in a program of
+		// its own, so what the API links has alternatives, which
+		// chooseAlternatives settles by what reaches them.
 		byID := map[string]listedPackage{}
 		for _, p := range listing {
 			byID[p.ImportPath] = p
 		}
+		cfg.Open = map[string]bool{}
 		for _, path := range linked(byID, slices.Collect(maps.Keys(api))) {
-			if !cfg.CustomRand[path] {
-				delete(cfg.CustomRand, path)
-			}
-			// So can it replace crypto/rand.Reader, or register a hash.
-			delete(cfg.ReaderKept, path)
-			delete(cfg.HashKept, path)
+			cfg.Open[path] = true
 		}
 	}
 	src, err := sourceUses(*fl.dir, env, patterns, buildFlags, cfg, &g, api)
@@ -593,6 +591,8 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	}
 	sets := entrySets(listing, pkgs, src.api, kinds, &g)
 	res, parts := reachEntries(sets, &g)
+	src.add(chooseAlternatives(src.alts, res, sets, parts))
+	deps.add(chooseAlternatives(deps.alts, res, sets, parts))
 	impls := implementationUses(deps.impls, res, conf.Waivers)
 	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
@@ -1907,6 +1907,9 @@ type sourceResult struct {
 	// api maps the import path of each package whose exported API is an
 	// entry point to its Graph.Exported roots.
 	api map[string][]string
+	// alts are the alternatives the analyzer found, until
+	// chooseAlternatives settles them.
+	alts []analyzer.Alternative
 }
 
 // packagesConfig returns the go/packages configuration that loads the
@@ -2014,6 +2017,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		return sourceResult{}, err
 	}
 	uses, waivers, imports, matched := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}, map[string]bool{}
+	var alts []analyzer.Alternative
 	pkgPaths, mods, apiRoots := map[string]bool{}, map[string]bool{}, map[string][]string{}
 	for _, act := range roots {
 		// A test variant's _test.go files aren't importable.
@@ -2021,17 +2025,19 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 			apiRoots[p.PkgPath] = g.Exported(p)
 		}
 		res := act.Result.(analyzer.Result)
-		for i := range res.Uses {
-			u := &res.Uses[i]
-			if m := act.Package.Module; m != nil {
-				u.Module = moduleID(m)
-			}
-			// An implementation's use is its own method, which the analyzer names.
-			if u.Caller == "" {
-				u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+		for _, us := range resultUses(res) {
+			for i := range us {
+				u := &us[i]
+				if m := act.Package.Module; m != nil {
+					u.Module = moduleID(m)
+				}
+				// An implementation's use is its own method, which the analyzer names.
+				if u.Caller == "" {
+					u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
+				}
 			}
 		}
-		uses, waivers = append(uses, res.Uses...), append(waivers, res.Waivers...)
+		uses, waivers, alts = append(uses, res.Uses...), append(waivers, res.Waivers...), append(alts, res.Alternatives...)
 		for _, name := range res.Matched {
 			matched[name] = true
 		}
@@ -2047,15 +2053,38 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 			mods[moduleID(m)] = true
 		}
 	}
-	// With tests, a package's files are also in its test variant, so the
-	// same use or waiver can come twice.
-	slices.SortFunc(uses, compareUses)
-	slices.SortFunc(waivers, compareWaivers)
-	uses = slices.CompactFunc(uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
-	return sourceResult{
-		uses: uses, waivers: slices.Compact(waivers), imports: imports, goflags: flags, matched: matched, api: apiRoots,
+	out := sourceResult{
+		uses: uses, waivers: waivers, imports: imports, goflags: flags, matched: matched, api: apiRoots, alts: alts,
 		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
-	}, nil
+	}
+	out.add(nil)
+	return out, nil
+}
+
+// add adds outcomes, as chooseAlternatives chose them, to r. With tests, a
+// package's files are also in its test variant, so the same use or waiver
+// can come twice, and it's kept once.
+func (r *sourceResult) add(outcomes []analyzer.Outcome) {
+	for _, o := range outcomes {
+		r.uses, r.waivers = append(r.uses, o.Uses...), append(r.waivers, o.Waivers...)
+		for _, name := range o.Matched {
+			r.matched[name] = true
+		}
+	}
+	slices.SortFunc(r.uses, compareUses)
+	slices.SortFunc(r.waivers, compareWaivers)
+	r.uses = slices.CompactFunc(r.uses, func(a, b policy.Use) bool { return compareUses(a, b) == 0 })
+	r.waivers = slices.Compact(r.waivers)
+}
+
+// resultUses returns the uses in res, its alternatives' included, to fix up
+// in place.
+func resultUses(res analyzer.Result) [][]policy.Use {
+	out := [][]policy.Use{res.Uses}
+	for _, a := range res.Alternatives {
+		out = append(out, a.Open.Uses, a.Programs.Uses)
+	}
+	return out
 }
 
 // goFlagsPaths returns flags with the values of path flags (-modfile and
