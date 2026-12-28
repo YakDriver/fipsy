@@ -199,9 +199,13 @@ func allChecks() []Check {
 	var out []Check
 	for _, pc := range paramChecks {
 		for _, p := range pc.Params {
+			fails := []string{p.Rule}
+			if p.Kind == ParamBytes {
+				fails = append(fails, secretRules...)
+			}
 			out = append(out, Check{
 				Functions: []string{pc.Function}, Argument: p.Name, Requires: paramRequires(p),
-				Fails: []string{p.Rule}, Unknown: pc.Unknown,
+				Fails: fails, Unknown: pc.Unknown,
 			})
 		}
 	}
@@ -213,7 +217,7 @@ func paramRequires(p Param) string {
 	case ParamHash:
 		return hashConstructor
 	case ParamBytes:
-		return fmt.Sprintf("At least %s bytes (%s bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once.", number(p.Min), number(8*p.Min))
+		return fmt.Sprintf("At least %s bytes (%s bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. ", number(p.Min), number(8*p.Min)) + originRequires
 	}
 	return fmt.Sprintf("At least %s, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once.", number(p.Min))
 }
@@ -305,19 +309,31 @@ func hashPackageRules() []string {
 	return ids
 }
 
+// secretRules are the rules for where a key, secret, or salt comes from,
+// and originRequires says what passes them.
+var secretRules = []string{"key-math-rand", "key-constant"}
+
+const originRequires = "Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a *rand.Rand or *rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from."
+
 // checks are the argument checks other than paramChecks'. A check with
 // neither Fails nor Unknown decides only approval.
 var checks = []Check{
 	{
 		Functions: []string{"crypto/cipher.NewCBCEncrypter", "crypto/cipher.NewCBCDecrypter", "crypto/cipher.NewCTR", "crypto/cipher.NewGCM", "crypto/cipher.NewGCMWithNonceSize", "crypto/cipher.NewGCMWithTagSize"},
 		Argument:  "block",
-		Requires:  "A block from crypto/aes.NewCipher" + traced + ". A value of a concrete type is never the module's AES. A block from a constructor that another rule reports, such as crypto/des.NewCipher, isn't reported again.",
+		Requires:  "A block from crypto/aes.NewCipher" + traced + ", with a key that NewCipher's key check accepts. A value of a concrete type is never the module's AES. A block from a constructor that another rule reports, such as crypto/des.NewCipher, isn't reported again.",
 		Fails:     []string{"mode-non-aes"}, Unknown: "block-unknown",
 	},
 	{
 		Functions: []string{"crypto/cipher.NewGCMWithRandomNonce"},
 		Argument:  "block",
-		Requires:  "A block from crypto/aes.NewCipher" + traced + ". NewGCMWithRandomNonce returns an error for any other block.",
+		Requires:  "A block from crypto/aes.NewCipher" + traced + ", with a key that NewCipher's key check accepts. NewGCMWithRandomNonce returns an error for any other block.",
+	},
+	{
+		Functions: []string{"crypto/aes.NewCipher"},
+		Argument:  "key",
+		Requires:  "NewCipher makes a key schedule, not a service, so it's never approved, but a mode over its block is approved only with a key this check accepts. " + originRequires,
+		Fails:     secretRules,
 	},
 	{
 		Functions: gcmMakers,
@@ -677,6 +693,8 @@ var explanations = func() map[string]Explanation {
 		"ecdsa-unknown":   {Fix: "Pass a constant crypto.Hash, such as crypto.SHA256, or nil. " + waiveSeen},
 		"ed25519ctx":      {Fix: "Sign with pure Ed25519 (no options context) or Ed25519ph (Hash: crypto.SHA512)."},
 		"ed25519-unknown": {Fix: "Pass an *ed25519.Options literal, or a constant crypto.Hash. " + waiveSeen},
+		"key-math-rand":   {Fix: "Fill the key, secret, or salt with crypto/rand.Read, or derive it with crypto/hkdf or crypto/pbkdf2."},
+		"key-constant":    {Fix: "Generate the key with crypto/rand.Read, derive it, or load it at run time from where it's stored. If the constant is a test vector, as in a known-answer test, waive the use as non-security."},
 		"rand-custom":     {Fix: "Pass crypto/rand.Reader, or nil where the function accepts it. A program that leaves cryptocustomrand off, as Go does by default, ignores the source for most of these functions."},
 		"rand-unknown":    {Fix: "Pass crypto/rand.Reader directly. With fipsy-vet, or for a library's exported API, fipsy doesn't know whether a program sets cryptocustomrand=1: scan the programs with fipsy scan."},
 		"hash-implementation": {

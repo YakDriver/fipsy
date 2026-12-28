@@ -112,6 +112,15 @@ ECDSA signs and verifies a digest without naming its hash, so an approved ECDSA 
 - `h.Sum(nil)` on a hash from a SHA-2 or SHA-3 constructor, called directly or held in a local variable that is used only to call `Write`, `WriteByte`, `WriteString`, `Sum`, `Reset`, `Size`, or `BlockSize`. `h.Sum(b)` with any other `b` appends the digest to `b`, so it doesn't count;
 - local variables holding one of these, whose every use passes it, or for an array all of it sliced, to an RSA or ECDSA signature function.
 
+### Symmetric keys, secrets, and salts
+
+An AES key, an HMAC key, an HKDF secret or pseudorandom key, and a PBKDF2 salt need random bits from an approved RBG. [SP 800-133 Rev. 2](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf) §4 requires it for a key made from random bits, and [SP 800-132](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-132.pdf) §5.1 for at least part of a PBKDF2 salt. fipsy follows the argument as the [length checks](#argument-checks) do, through local variables, slices, and conversions between slice types, which share its memory, and checks two origins:
+
+- [`key-math-rand`](reference/rules.md#key-math-rand), `not-allowed`: `math/rand` or `math/rand/v2` writes into one of those variables, by `math/rand.Read`, `Read` on a `*rand.Rand` or `*rand.ChaCha8`, `io.ReadFull`, `io.ReadAtLeast`, or an `io.Reader`'s `Read` on one, or an assignment to an element whose value calls a function of those packages, such as `key[i] = byte(rand.IntN(256))`. A write anywhere in the function counts, before or after the use, since in a loop it can come first.
+- [`key-constant`](reference/rules.md#key-constant), `unknown`: the value is the conversion of a constant string, or a slice or array literal of constants, and nothing but `len`, `cap`, and these key arguments uses the variables that hold it. fipsy can't tell how a constant was made. A test vector in a known-answer test can be waived as `non-security`.
+
+The use that takes the value reports it: `hmac.New`, `hkdf.Key`, `hkdf.Extract`, `hkdf.Expand`, `pbkdf2.Key`, the `golang.org/x/crypto` functions that forward to them, and `aes.NewCipher`. `aes.NewCipher` makes a key schedule, not a service, so it stays `unassessed` otherwise, but an AES mode over its block isn't approved when its key gets either rule. Any other key, such as a parameter, a field, one from `crypto/rand.Read`, or a constant that a call could overwrite, is as before: fipsy doesn't check where it comes from, and the certificate gives no assurance for keys loaded from outside the module. A zero-filled key from `make` isn't a constant to fipsy.
+
 ## Program-wide state
 
 Some approvals depend on state that any code in the program can change. `fipsy scan` approves those uses only with evidence about every program that links the use's package. A program is a main package that the patterns match, or, with tests included, a test binary. A package that no scanned program links, such as a library's exported API, has no such evidence.
@@ -160,6 +169,7 @@ The notes don't come from imports in dependencies, and `fipsy-vet` and `fipsy bi
 
 - AES-GCM with random nonces allows no more than 2³² encryptions with one key (§2.7, [`aes-5581`](reference/approved-services.md#aes-5581)).
 - Deriving keys from an ECDH shared secret is left to the application (§2.10, [`ecdh-5581`](reference/approved-services.md#ecdh-5581)).
+- fipsy checks only two origins of an AES key, an HMAC key, an HKDF secret, or a PBKDF2 salt, `math/rand` and constants ([symmetric keys](#symmetric-keys-secrets-and-salts)), and the certificate gives no assurance for keys loaded from outside the module.
 - fipsy doesn't check where an ML-KEM, Ed25519, or ML-DSA key comes from, and the certificate gives no assurance for keys loaded from outside the module ([`mlkem-5581`](reference/approved-services.md#mlkem-5581), [`ed25519-sig-5581`](reference/approved-services.md#ed25519-sig-5581), [`mldsa-sig-5581`](reference/approved-services.md#mldsa-sig-5581)).
 
 ## Unknown module

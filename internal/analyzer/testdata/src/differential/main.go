@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"hash"
 	"hash/fnv"
+	mrand "math/rand"
 	"strings"
 )
 
@@ -78,6 +79,7 @@ var cases = []struct {
 	{"randPrime", randPrime},
 	{"hmacApproved", hmacApproved},
 	{"hmacShortKey", hmacShortKey},
+	{"hmacMathRandKey", hmacMathRandKey},
 	{"hmacFNV", hmacFNV},
 	{"hkdfApproved", hkdfApproved},
 	{"hkdfExtractExpand", hkdfExtractExpand},
@@ -498,6 +500,15 @@ func hashNew() error {
 
 func hmacShortKey() error {
 	hmac.New(sha256.New, make([]byte, 10))
+	return nil
+}
+
+// hmacMathRandKey's key is from math/rand, which fips140=only doesn't
+// check.
+func hmacMathRandKey() error {
+	key := make([]byte, 32)
+	mrand.Read(key)
+	hmac.New(sha256.New, key)
 	return nil
 }
 

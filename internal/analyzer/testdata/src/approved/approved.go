@@ -26,6 +26,9 @@ import (
 	"crypto/sha512"
 	"hash"
 	"hash/fnv"
+	"io"
+	mrand "math/rand"
+	randv2 "math/rand/v2"
 
 	"golang.org/x/crypto/ssh"
 
@@ -52,8 +55,8 @@ func digests(b []byte) {
 }
 
 func macs(key []byte) {
-	hmac.New(sha256.New, make([]byte, 32))            // want `crypto/hmac.New \(approved\): HMAC ` `crypto/sha256.New \(approved\)`
-	hmac.New(sha512.New384, []byte("a key of 14 by")) // want `crypto/hmac.New \(approved\)` `crypto/sha512.New384 \(approved\)`
+	hmac.New(sha256.New, make([]byte, 32))    // want `crypto/hmac.New \(approved\): HMAC ` `crypto/sha256.New \(approved\)`
+	hmac.New(sha512.New384, make([]byte, 14)) // want `crypto/hmac.New \(approved\)` `crypto/sha512.New384 \(approved\)`
 	// A check that doesn't pass isn't approved.
 	hmac.New(sha256.New, key)              // want `crypto/hmac.New with key: key \(unknown\)` `crypto/sha256.New \(approved\)`
 	hmac.New(sha256.New, make([]byte, 10)) // want `crypto/hmac.New with key: 10 bytes \(not-allowed\)` `crypto/sha256.New \(approved\)`
@@ -99,6 +102,59 @@ func kdfs(secret []byte) {
 	hkdf.Key(sha256.New, secret, nil, "", 32)                     // want `crypto/hkdf.Key with secret: secret \(unknown\)` `crypto/sha256.New \(approved\)`
 	pbkdf2.Key(sha256.New, "password", make([]byte, 8), 1000, 32) // want `crypto/pbkdf2.Key with salt: 8 bytes \(not-allowed\)` `crypto/sha256.New \(approved\)`
 	hkdf.Key(md5.New, make([]byte, 16), nil, "", 32)              // want `crypto/hkdf.Key \(unassessed\)` `crypto/md5.New \(outside-module\)`
+}
+
+// A key, secret, or salt from math/rand or math/rand/v2 isn't from an
+// approved RBG, and fipsy can't tell how a constant was made (SP 800-133
+// Rev. 2 §4, SP 800-132 §5.1). One fipsy can't follow is as before.
+func secrets(param, iv []byte, seed [32]byte) {
+	key := make([]byte, 32)
+	rand.Read(key)                      // want `crypto/rand.Read \(unassessed\)`
+	hmac.New(sha256.New, key)           // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
+	block, _ := aes.NewCipher(key)      // want `crypto/aes.NewCipher \(unassessed\)`
+	cipher.NewGCMWithRandomNonce(block) // want `crypto/cipher.NewGCMWithRandomNonce \(approved\)`
+
+	// The use that gets the key reports it, and a mode over its block isn't
+	// approved.
+	mkey := make([]byte, 32)
+	mrand.Read(mkey)
+	hmac.New(sha256.New, mkey)            // want `crypto/hmac.New with key: mkey from math/rand.Read \(not-allowed\): math/rand or math/rand/v2 wrote` `crypto/sha256.New \(approved\)`
+	mblock, _ := aes.NewCipher(mkey[:16]) // want `crypto/aes.NewCipher with key: mkey\[:16\] from math/rand.Read \(not-allowed\)`
+	cipher.NewGCMWithRandomNonce(mblock)  // want `crypto/cipher.NewGCMWithRandomNonce \(unassessed\)`
+	cipher.NewCTR(mblock, iv)             // want `crypto/cipher.NewCTR \(unassessed\)`
+	vkey := make([]byte, 32)
+	randv2.NewChaCha8(seed).Read(vkey)
+	hkdf.Key(sha256.New, vkey, nil, "", 32) // want `crypto/hkdf.Key with secret: vkey from \(\*math/rand/v2.ChaCha8\).Read \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	salt := make([]byte, 16)
+	for i := range salt {
+		salt[i] = byte(randv2.IntN(256))
+	}
+	pbkdf2.Key(sha256.New, "password", salt, 1000, 32) // want `crypto/pbkdf2.Key with salt: salt from math/rand/v2.IntN \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	var r io.Reader = mrand.New(mrand.NewSource(1))
+	rkey := make([]byte, 32)
+	io.ReadFull(r, rkey)
+	hmac.New(sha256.New, rkey) // want `crypto/hmac.New with key: rkey from io.ReadFull of a \*math/rand.Rand \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	// A parameter that math/rand fills in the function.
+	mrand.Read(param)
+	hmac.New(sha256.New, param) // want `crypto/hmac.New with key: param from math/rand.Read \(not-allowed\)` `crypto/sha256.New \(approved\)`
+
+	// A constant, directly or through local variables that only the key
+	// arguments read, is unknown, and so is a mode over its block.
+	hmac.New(sha256.New, []byte("a key of 14 by")) // want `crypto/hmac.New with key: \[\]byte\("a key of 14 by"\), a constant \(unknown\): This key, secret, or salt is a constant` `crypto/sha256.New \(approved\)`
+	ckey := []byte("0123456789abcdef")
+	cblock, _ := aes.NewCipher(ckey)   // want `crypto/aes.NewCipher with key: ckey, a constant \(unknown\)`
+	cipher.NewCBCEncrypter(cblock, iv) // want `crypto/cipher.NewCBCEncrypter \(unassessed\)`
+	csalt := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	pbkdf2.Key(sha256.New, "password", csalt[:], 1000, len(ckey)) // want `crypto/pbkdf2.Key with salt: csalt\[:\], a constant \(unknown\)` `crypto/sha256.New \(approved\)`
+	hmac.New(sha256.New, []byte("short"))                         // want `crypto/hmac.New with key: 5 bytes \(not-allowed\)` `crypto/hmac.New with key: \[\]byte\("short"\), a constant \(unknown\)` `crypto/sha256.New \(approved\)`
+	// A constant that crypto/rand overwrites, or that's passed on, isn't
+	// one fipsy can vouch for, so it's as before.
+	okey := []byte("0123456789abcdef")
+	rand.Read(okey)            // want `crypto/rand.Read \(unassessed\)`
+	hmac.New(sha256.New, okey) // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
+	// A key fipsy can't follow is as before.
+	pblock, _ := aes.NewCipher(iv)       // want `crypto/aes.NewCipher \(unassessed\)`
+	cipher.NewGCMWithRandomNonce(pblock) // want `crypto/cipher.NewGCMWithRandomNonce \(approved\)`
 }
 
 func kems(seed, encoded, ciphertext []byte) {

@@ -71,7 +71,7 @@ Not approved, even when every check passes, if:
 
 ### hmac-5581
 
-HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14).
+HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/hmac`
 - Functions: `New`
@@ -82,7 +82,7 @@ HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authenticat
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `crypto/hmac.New` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hmac-hash](rules.md#hmac-hash) | [hmac-unknown](rules.md#hmac-unknown) |
-| key | `crypto/hmac.New` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hmac-key](rules.md#hmac-key) | [hmac-unknown](rules.md#hmac-unknown) |
+| key | `crypto/hmac.New` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hmac-key](rules.md#hmac-key), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hmac-unknown](rules.md#hmac-unknown) |
 
 Not approved, even when every check passes, if:
 
@@ -131,7 +131,7 @@ Not approved, even when every check passes, if:
 
 ### hkdf-5581
 
-HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14).
+HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/hkdf`
 - Functions: `Key`, `Extract`, `Expand`
@@ -142,11 +142,11 @@ HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bi
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `crypto/hkdf.Key` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| secret | `crypto/hkdf.Key` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| secret | `crypto/hkdf.Key` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 | hash | `crypto/hkdf.Extract` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| secret | `crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| secret | `crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 | hash | `crypto/hkdf.Expand` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| pseudorandom key | `crypto/hkdf.Expand` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| pseudorandom key | `crypto/hkdf.Expand` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 
 Not approved, even when every check passes, if:
 
@@ -155,7 +155,7 @@ Not approved, even when every check passes, if:
 
 ### pbkdf2-5581
 
-PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7).
+PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/pbkdf2`
 - Functions: `Key`
@@ -166,7 +166,7 @@ PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `crypto/pbkdf2.Key` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [pbkdf2-hash](rules.md#pbkdf2-hash) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
-| salt | `crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [pbkdf2-salt](rules.md#pbkdf2-salt) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
+| salt | `crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [pbkdf2-salt](rules.md#pbkdf2-salt), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | iterations | `crypto/pbkdf2.Key` | At least 1,000, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | [pbkdf2-iterations](rules.md#pbkdf2-iterations) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | key length | `crypto/pbkdf2.Key` | At least 14, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | [pbkdf2-key](rules.md#pbkdf2-key) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 
@@ -177,7 +177,7 @@ Not approved, even when every check passes, if:
 
 ### x-hkdf-5581
 
-HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). golang.org/x/crypto forwards to the standard library at this version.
+HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. golang.org/x/crypto forwards to the standard library at this version.
 
 - Package: `golang.org/x/crypto/hkdf`
 - Functions: `Extract`
@@ -188,7 +188,7 @@ HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bi
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `golang.org/x/crypto/hkdf.Extract` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| secret | `golang.org/x/crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| secret | `golang.org/x/crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 
 Not approved, even when every check passes, if:
 
@@ -198,7 +198,7 @@ Not approved, even when every check passes, if:
 
 ### x-pbkdf2-5581
 
-PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). golang.org/x/crypto forwards to the standard library at this version.
+PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. golang.org/x/crypto forwards to the standard library at this version.
 
 - Package: `golang.org/x/crypto/pbkdf2`
 - Functions: `Key`
@@ -208,7 +208,7 @@ PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
-| salt | `golang.org/x/crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [pbkdf2-salt](rules.md#pbkdf2-salt) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
+| salt | `golang.org/x/crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [pbkdf2-salt](rules.md#pbkdf2-salt), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | iterations | `golang.org/x/crypto/pbkdf2.Key` | At least 1,000, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | [pbkdf2-iterations](rules.md#pbkdf2-iterations) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | key length | `golang.org/x/crypto/pbkdf2.Key` | At least 14, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | [pbkdf2-key](rules.md#pbkdf2-key) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | hash | `golang.org/x/crypto/pbkdf2.Key` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [pbkdf2-hash](rules.md#pbkdf2-hash) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
@@ -221,7 +221,7 @@ Not approved, even when every check passes, if:
 
 ### aes-5581
 
-AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check.
+AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check. A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/cipher`
 - Functions: `NewCBCEncrypter`, `NewCBCDecrypter`, `NewCTR`, `NewGCMWithRandomNonce`, `NewGCM`
@@ -231,8 +231,8 @@ AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces fr
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
-| block | `crypto/cipher.NewCBCEncrypter`, `crypto/cipher.NewCBCDecrypter`, `crypto/cipher.NewCTR`, `crypto/cipher.NewGCM` | A block from crypto/aes.NewCipher, directly or through local variables assigned once. A value of a concrete type is never the module's AES. A block from a constructor that another rule reports, such as crypto/des.NewCipher, isn't reported again. | [mode-non-aes](rules.md#mode-non-aes) | [block-unknown](rules.md#block-unknown) |
-| block | `crypto/cipher.NewGCMWithRandomNonce` | A block from crypto/aes.NewCipher, directly or through local variables assigned once. NewGCMWithRandomNonce returns an error for any other block. | unassessed | unassessed |
+| block | `crypto/cipher.NewCBCEncrypter`, `crypto/cipher.NewCBCDecrypter`, `crypto/cipher.NewCTR`, `crypto/cipher.NewGCM` | A block from crypto/aes.NewCipher, directly or through local variables assigned once, with a key that NewCipher's key check accepts. A value of a concrete type is never the module's AES. A block from a constructor that another rule reports, such as crypto/des.NewCipher, isn't reported again. | [mode-non-aes](rules.md#mode-non-aes) | [block-unknown](rules.md#block-unknown) |
+| block | `crypto/cipher.NewGCMWithRandomNonce` | A block from crypto/aes.NewCipher, directly or through local variables assigned once, with a key that NewCipher's key check accepts. NewGCMWithRandomNonce returns an error for any other block. | unassessed | unassessed |
 | the AEAD | `crypto/cipher.NewGCM` | Only decrypts: a local variable assigned once holds it, nothing calls Seal on it, and nothing uses it but its methods and assignments to \_. It's approved when Open is called on it. An AEAD that's never used gets no finding and isn't approved. Only NewGCM's default nonce and tag sizes can be approved. | [gcm-nonce](rules.md#gcm-nonce) | [gcm-unknown](rules.md#gcm-unknown) |
 
 Not approved, even when every check passes, if:
@@ -616,7 +616,7 @@ Not approved, even when every check passes, if:
 
 ### hmac-5247
 
-HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12).
+HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/hmac`
 - Functions: `New`
@@ -627,7 +627,7 @@ HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authenticat
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `crypto/hmac.New` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hmac-hash](rules.md#hmac-hash) | [hmac-unknown](rules.md#hmac-unknown) |
-| key | `crypto/hmac.New` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hmac-key](rules.md#hmac-key) | [hmac-unknown](rules.md#hmac-unknown) |
+| key | `crypto/hmac.New` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hmac-key](rules.md#hmac-key), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hmac-unknown](rules.md#hmac-unknown) |
 
 Not approved, even when every check passes, if:
 
@@ -636,7 +636,7 @@ Not approved, even when every check passes, if:
 
 ### hkdf-5247
 
-HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12).
+HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/hkdf`
 - Functions: `Key`, `Extract`, `Expand`
@@ -647,11 +647,11 @@ HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bi
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `crypto/hkdf.Key` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| secret | `crypto/hkdf.Key` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| secret | `crypto/hkdf.Key` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 | hash | `crypto/hkdf.Extract` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| secret | `crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| secret | `crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 | hash | `crypto/hkdf.Expand` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| pseudorandom key | `crypto/hkdf.Expand` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| pseudorandom key | `crypto/hkdf.Expand` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 
 Not approved, even when every check passes, if:
 
@@ -660,7 +660,7 @@ Not approved, even when every check passes, if:
 
 ### pbkdf2-5247
 
-PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key.
+PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key. A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/pbkdf2`
 - Functions: `Key`
@@ -671,7 +671,7 @@ PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `crypto/pbkdf2.Key` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [pbkdf2-hash](rules.md#pbkdf2-hash) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
-| salt | `crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [pbkdf2-salt](rules.md#pbkdf2-salt) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
+| salt | `crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [pbkdf2-salt](rules.md#pbkdf2-salt), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | iterations | `crypto/pbkdf2.Key` | At least 1,000, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | unassessed | unassessed |
 | key length | `crypto/pbkdf2.Key` | At least 14, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | unassessed | unassessed |
 
@@ -682,7 +682,7 @@ Not approved, even when every check passes, if:
 
 ### x-hkdf-5247
 
-HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). golang.org/x/crypto forwards to the standard library at this version.
+HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. golang.org/x/crypto forwards to the standard library at this version.
 
 - Package: `golang.org/x/crypto/hkdf`
 - Functions: `Extract`
@@ -693,7 +693,7 @@ HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bi
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
 | hash | `golang.org/x/crypto/hkdf.Extract` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [hkdf-hash](rules.md#hkdf-hash) | [hkdf-unknown](rules.md#hkdf-unknown) |
-| secret | `golang.org/x/crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [hkdf-secret](rules.md#hkdf-secret) | [hkdf-unknown](rules.md#hkdf-unknown) |
+| secret | `golang.org/x/crypto/hkdf.Extract` | At least 14 bytes (112 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [hkdf-secret](rules.md#hkdf-secret), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [hkdf-unknown](rules.md#hkdf-unknown) |
 
 Not approved, even when every check passes, if:
 
@@ -703,7 +703,7 @@ Not approved, even when every check passes, if:
 
 ### x-pbkdf2-5247
 
-PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key. golang.org/x/crypto forwards to the standard library at this version.
+PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key. A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. golang.org/x/crypto forwards to the standard library at this version.
 
 - Package: `golang.org/x/crypto/pbkdf2`
 - Functions: `Key`
@@ -713,7 +713,7 @@ PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
-| salt | `golang.org/x/crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. | [pbkdf2-salt](rules.md#pbkdf2-salt) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
+| salt | `golang.org/x/crypto/pbkdf2.Key` | At least 16 bytes (128 bits), with a length fipsy can resolve: an array, make with a size it can resolve, a conversion of a constant string, a slice literal, a slice of one of these with bounds it can resolve, nil, or a local variable assigned one of these once. Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a \*rand.Rand or \*rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from. | [pbkdf2-salt](rules.md#pbkdf2-salt), [key-math-rand](rules.md#key-math-rand), [key-constant](rules.md#key-constant) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
 | iterations | `golang.org/x/crypto/pbkdf2.Key` | At least 1,000, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | unassessed | unassessed |
 | key length | `golang.org/x/crypto/pbkdf2.Key` | At least 14, as a value fipsy can resolve: a constant, len of a value whose length it can resolve, or a local variable assigned one of these once. | unassessed | unassessed |
 | hash | `golang.org/x/crypto/pbkdf2.Key` | A constructor of SHA-2 or SHA-3 in the module: a function such as crypto/sha256.New, a method value such as crypto.SHA256.New where (crypto.Hash).New returns the module's implementation (see hash-new-5581), a function literal that returns one's result, or a local variable that holds one of these. A constructor that another rule reports, such as crypto/sha1.New, gets that rule. | [pbkdf2-hash](rules.md#pbkdf2-hash) | [pbkdf2-unknown](rules.md#pbkdf2-unknown) |
@@ -726,7 +726,7 @@ Not approved, even when every check passes, if:
 
 ### aes-5247
 
-AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check.
+AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check. A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module.
 
 - Package: `crypto/cipher`
 - Functions: `NewCBCEncrypter`, `NewCBCDecrypter`, `NewCTR`, `NewGCMWithRandomNonce`, `NewGCM`
@@ -736,8 +736,8 @@ AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces fr
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
-| block | `crypto/cipher.NewCBCEncrypter`, `crypto/cipher.NewCBCDecrypter`, `crypto/cipher.NewCTR`, `crypto/cipher.NewGCM` | A block from crypto/aes.NewCipher, directly or through local variables assigned once. A value of a concrete type is never the module's AES. A block from a constructor that another rule reports, such as crypto/des.NewCipher, isn't reported again. | [mode-non-aes](rules.md#mode-non-aes) | [block-unknown](rules.md#block-unknown) |
-| block | `crypto/cipher.NewGCMWithRandomNonce` | A block from crypto/aes.NewCipher, directly or through local variables assigned once. NewGCMWithRandomNonce returns an error for any other block. | unassessed | unassessed |
+| block | `crypto/cipher.NewCBCEncrypter`, `crypto/cipher.NewCBCDecrypter`, `crypto/cipher.NewCTR`, `crypto/cipher.NewGCM` | A block from crypto/aes.NewCipher, directly or through local variables assigned once, with a key that NewCipher's key check accepts. A value of a concrete type is never the module's AES. A block from a constructor that another rule reports, such as crypto/des.NewCipher, isn't reported again. | [mode-non-aes](rules.md#mode-non-aes) | [block-unknown](rules.md#block-unknown) |
+| block | `crypto/cipher.NewGCMWithRandomNonce` | A block from crypto/aes.NewCipher, directly or through local variables assigned once, with a key that NewCipher's key check accepts. NewGCMWithRandomNonce returns an error for any other block. | unassessed | unassessed |
 | the AEAD | `crypto/cipher.NewGCM` | Only decrypts: a local variable assigned once holds it, nothing calls Seal on it, and nothing uses it but its methods and assignments to \_. It's approved when Open is called on it. An AEAD that's never used gets no finding and isn't approved. Only NewGCM's default nonce and tag sizes can be approved. | [gcm-nonce](rules.md#gcm-nonce) | [gcm-unknown](rules.md#gcm-unknown) |
 
 Not approved, even when every check passes, if:

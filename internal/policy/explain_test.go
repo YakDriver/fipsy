@@ -90,6 +90,7 @@ func TestExplain_reported(t *testing.T) {
 		"hpke-gcm-nonce", "hpke-gcm-unknown", "hpke-id-unknown",
 		"rsa-key-size", "rsa-multi-prime", "rsa-hash", "rsa-pss-salt", "rsa-unknown",
 		"ecdsa-hash", "ecdsa-unknown", "ed25519ctx", "ed25519-unknown", "rand-custom", "rand-unknown", "hash-unknown",
+		"key-math-rand", "key-constant",
 	} {
 		if e, _ := policy.Explain(id); len(e.Checks) == 0 {
 			t.Errorf("%s: no checks", id)
@@ -176,8 +177,8 @@ func TestExplain_services(t *testing.T) {
 	if c := check("pbkdf2-5247", "crypto/pbkdf2.Key", "key length"); len(c.Fails) != 0 || c.Unknown != "" {
 		t.Errorf("pbkdf2-5247 key length = %+v, want no rules", c)
 	}
-	if c := check("pbkdf2-5247", "crypto/pbkdf2.Key", "salt"); !slices.Equal(c.Fails, []string{"pbkdf2-salt"}) || c.Unknown != "pbkdf2-unknown" {
-		t.Errorf("pbkdf2-5247 salt = %+v, want pbkdf2-salt and pbkdf2-unknown", c)
+	if c := check("pbkdf2-5247", "crypto/pbkdf2.Key", "salt"); !slices.Equal(c.Fails, []string{"pbkdf2-salt", "key-math-rand", "key-constant"}) || c.Unknown != "pbkdf2-unknown" {
+		t.Errorf("pbkdf2-5247 salt = %+v, want pbkdf2-salt, key-math-rand, key-constant, and pbkdf2-unknown", c)
 	}
 	// hpkeID reports these for the IDs that select them.
 	for _, id := range []string{"ecdh-x25519", "hpke-chacha20poly1305"} {

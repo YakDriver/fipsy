@@ -512,8 +512,20 @@ func (k *checker) checkUse(c inspector.Cursor, fn *types.Func) int {
 	// block but AES, so it never runs GCM outside the module. It's
 	// approved only over a block from aes.NewCipher, so it does run.
 	case "crypto/cipher.NewGCMWithRandomNonce":
-		if isCall && k.blockOrigin(arg(0), 0) == "aes" {
+		if !isCall {
+			break
+		}
+		if origin, gen := k.blockOrigin(arg(0), 0); origin == "aes" && k.aesKey(gen) {
 			return argsPassed
+		}
+	// NewCipher makes a key schedule, not a service, so it's never
+	// approved, but where its key comes from decides whether a mode over
+	// its block can be (aesKey).
+	case "crypto/aes.NewCipher":
+		if isCall {
+			if rule, desc := k.secretOrigin(arg(0)); rule != "" {
+				k.add(pos, fn, "key: "+desc, "", k.rule(rule))
+			}
 		}
 	case "crypto/cipher.NewCBCEncrypter", "crypto/cipher.NewCBCDecrypter", "crypto/cipher.NewCTR":
 		if k.block(pos, fn, arg(0), "") {
@@ -631,15 +643,15 @@ const valueArg = "arguments: function value"
 // block reports a mode over a cipher.Block that may not be AES. A block
 // another rule already reports, such as DES, isn't reported again. b is nil
 // for a function value. It returns whether the block is from
-// crypto/aes.NewCipher.
+// crypto/aes.NewCipher with a key that aesKey accepts.
 func (k *checker) block(pos token.Pos, fn *types.Func, b ast.Expr, direction string) bool {
 	if b == nil {
 		k.add(pos, fn, valueArg, direction, k.rule("block-unknown"))
 		return false
 	}
-	switch k.blockOrigin(b, 0) {
+	switch origin, gen := k.blockOrigin(b, 0); origin {
 	case "aes":
-		return true
+		return k.aesKey(gen)
 	case "other":
 		k.add(pos, fn, "block: "+types.ExprString(b), direction, k.rule("mode-non-aes"))
 	case "":
@@ -656,7 +668,7 @@ func (k *checker) ecb(pos token.Pos, fn *types.Func, b ast.Expr, direction strin
 		k.add(pos, fn, valueArg, direction, k.rule("block-unknown"))
 		return
 	}
-	switch k.blockOrigin(b, 0) {
+	switch origin, _ := k.blockOrigin(b, 0); origin {
 	case "aes":
 		k.add(pos, fn, "block: "+types.ExprString(b), direction, k.rule("ecb"))
 	case "", "other":
@@ -664,21 +676,21 @@ func (k *checker) ecb(pos token.Pos, fn *types.Func, b ast.Expr, direction strin
 	}
 }
 
-// blockOrigin returns "aes" for a block from crypto/aes.NewCipher,
-// "reported" for one from a constructor another rule reports, "other" for a
-// value of a concrete type, and "" when it can't tell. crypto/aes.NewCipher
-// returns an interface, and its block type is internal, so a value of a
-// concrete type is never the module's AES.
-func (k *checker) blockOrigin(e ast.Expr, depth int) string {
+// blockOrigin returns "aes" for a block from crypto/aes.NewCipher, with
+// that call, "reported" for one from a constructor another rule reports,
+// "other" for a value of a concrete type, and "" when it can't tell.
+// crypto/aes.NewCipher returns an interface, and its block type is
+// internal, so a value of a concrete type is never the module's AES.
+func (k *checker) blockOrigin(e ast.Expr, depth int) (origin string, gen *ast.CallExpr) {
 	if depth > maxDepth {
-		return ""
+		return "", nil
 	}
 	e = ast.Unparen(e)
 	// A call with several results, such as aes.NewCipher's, has a tuple
 	// type, which says nothing about the block.
 	if t := k.pass.TypesInfo.TypeOf(e); t != nil && !types.IsInterface(t) {
 		if _, ok := t.(*types.Tuple); !ok {
-			return "other"
+			return "other", nil
 		}
 	}
 	switch e := e.(type) {
@@ -690,13 +702,13 @@ func (k *checker) blockOrigin(e ast.Expr, depth int) string {
 		}
 		fn, ok := typeutil.Callee(k.pass.TypesInfo, e).(*types.Func)
 		if !ok || fn.Pkg() == nil {
-			return ""
+			return "", nil
 		}
 		if fn.FullName() == "crypto/aes.NewCipher" {
-			return "aes"
+			return "aes", e
 		}
 		if _, ok := policy.RuleFor(fn.Pkg().Path(), symbolName(fn), k.cfg.Deps); ok {
-			return "reported"
+			return "reported", nil
 		}
 	case *ast.Ident:
 		if v := localVar(k.pass, e); v != nil {
@@ -705,7 +717,17 @@ func (k *checker) blockOrigin(e ast.Expr, depth int) string {
 			}
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// aesKey reports whether gen, a call of crypto/aes.NewCipher, has a key
+// that secretOrigin doesn't report. The call's own use reports it.
+func (k *checker) aesKey(gen *ast.CallExpr) bool {
+	if len(gen.Args) != 1 {
+		return false
+	}
+	rule, _ := k.secretOrigin(gen.Args[0])
+	return rule == ""
 }
 
 // gcm reports an AEAD with caller-chosen nonces that encrypts, or that may.
@@ -1009,6 +1031,11 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 				passed = false
 			}
 		case policy.ParamBytes:
+			// A key, secret, or salt that math/rand wrote or that's a
+			// constant is reported, and so is its length.
+			if rule, from := k.secretOrigin(e); rule != "" {
+				bad, rules = append(bad, p.Name+": "+from), append(rules, rule)
+			}
 			n, ok := k.byteLen(e, 0)
 			switch {
 			case !ok:
@@ -1326,6 +1353,290 @@ func (k *checker) intValue(e ast.Expr, depth int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// mathRandPackages are the packages whose random numbers aren't from an
+// approved RBG.
+var mathRandPackages = []string{"math/rand", "math/rand/v2"}
+
+// mathRandReads are the functions of mathRandPackages that fill their
+// first argument with random bytes.
+var mathRandReads = []string{"math/rand.Read", "(*math/rand.Rand).Read", "(*math/rand/v2.ChaCha8).Read"}
+
+// secretOrigin checks where e, a key, secret, or salt, comes from (SP
+// 800-133 Rev. 2 §4, SP 800-132 §5.1). It follows e as byteLen does,
+// through local variables, slices, and conversions between slice types,
+// which share its memory. It returns key-math-rand when math/rand or
+// math/rand/v2 writes into one of those variables, and key-constant when e
+// is a constant that nothing can change, each with a description of e and
+// what made it. A value fipsy can't follow, such as a parameter that
+// nothing in the function writes to from math/rand, gets "".
+func (k *checker) secretOrigin(e ast.Expr) (rule, desc string) {
+	if e == nil {
+		return "", ""
+	}
+	vars, origin := k.secretChain(e)
+	for _, v := range vars {
+		if w := k.mathRandWrite(v); w != "" {
+			return "key-math-rand", types.ExprString(e) + " from " + w
+		}
+	}
+	if origin != nil && k.constantBytes(origin) && (len(vars) == 0 || k.secretKept(vars[len(vars)-1], 0)) {
+		return "key-constant", types.ExprString(e) + ", a constant"
+	}
+	return "", ""
+}
+
+// secretChain returns the local variables that e, a byte slice or array,
+// goes through, as secretOrigin follows it, including one it stops at, such
+// as a parameter, and the expression that made the value, or nil when it
+// stops at a variable or after maxDepth steps.
+func (k *checker) secretChain(e ast.Expr) (vars []*types.Var, origin ast.Expr) {
+	for range maxDepth + 1 {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			v := localVar(k.pass, x)
+			if v == nil {
+				return vars, nil
+			}
+			vars = append(vars, v)
+			if e = k.locals.value(v); e == nil {
+				return vars, nil
+			}
+		case *ast.SliceExpr:
+			e = x.X
+		case *ast.CallExpr:
+			if !k.sliceConversion(x) {
+				return vars, x
+			}
+			e = x.Args[0]
+		default:
+			return vars, x
+		}
+	}
+	return vars, nil
+}
+
+// sliceConversion reports whether call converts a slice to a slice type
+// with the same element type, which keeps the slice's memory.
+func (k *checker) sliceConversion(call *ast.CallExpr) bool {
+	if !k.pass.TypesInfo.Types[call.Fun].IsType() || len(call.Args) != 1 {
+		return false
+	}
+	to, ok := k.pass.TypesInfo.TypeOf(call).Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	from, ok := k.pass.TypesInfo.TypeOf(call.Args[0]).Underlying().(*types.Slice)
+	return ok && types.Identical(from.Elem(), to.Elem())
+}
+
+// constantBytes reports whether e is a constant: the conversion of a
+// constant string, or a slice or array literal whose elements are all
+// constants.
+func (k *checker) constantBytes(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.CallExpr:
+		if k.pass.TypesInfo.Types[x.Fun].IsType() && len(x.Args) == 1 {
+			c := k.pass.TypesInfo.Types[x.Args[0]].Value
+			return c != nil && c.Kind() == constant.String
+		}
+	case *ast.CompositeLit:
+		return len(x.Elts) > 0 && !slices.ContainsFunc(x.Elts, func(e ast.Expr) bool { return k.pass.TypesInfo.Types[e].Value == nil })
+	}
+	return false
+}
+
+// secretKept reports whether every use of v, a local variable holding a
+// secret, only reads it: as the argument of len or cap, as a key, secret,
+// or salt that secretReader accepts, or as the value of a local variable
+// assigned once whose uses are kept too, directly or sliced. Any other use
+// could change it, such as a write to an element or passing it to another
+// function.
+func (k *checker) secretKept(v *types.Var, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	for _, u := range k.locals.uses[v] {
+		c := outerSlice(u)
+		switch p := c.Parent().Node().(type) {
+		case *ast.CallExpr:
+			i := slices.IndexFunc(p.Args, func(a ast.Expr) bool { return a == c.Node() })
+			if i < 0 {
+				return false
+			}
+			if b, ok := typeutil.Callee(k.pass.TypesInfo, p).(*types.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
+				continue
+			}
+			if fn, ok := typeutil.Callee(k.pass.TypesInfo, p).(*types.Func); ok && secretReader(fn.FullName(), i) {
+				continue
+			}
+		case *ast.AssignStmt:
+			if (p.Tok == token.DEFINE || p.Tok == token.ASSIGN) && k.secretCopyKept(boundTo(p.Lhs, p.Rhs, c.Node()), depth) {
+				continue
+			}
+		case *ast.ValueSpec:
+			if k.secretCopyKept(boundTo(identExprs(p.Names), p.Values, c.Node()), depth) {
+				continue
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// secretCopyKept reports whether a secret assigned to lhs is kept: lhs is
+// _, or a local variable assigned once whose uses secretKept accepts.
+func (k *checker) secretCopyKept(lhs ast.Expr, depth int) bool {
+	id, ok := lhs.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if id.Name == "_" {
+		return true
+	}
+	v := localVar(k.pass, id)
+	return v != nil && len(k.locals.assigns[v]) == 1 && k.secretKept(v, depth+1)
+}
+
+// secretReader reports whether argument i of the function with the full
+// name is a key, secret, or salt that the function only reads:
+// crypto/aes.NewCipher's key, or a byte slice that an argument check of
+// HMAC, HKDF, or PBKDF2 reads.
+func secretReader(name string, i int) bool {
+	if name == "crypto/aes.NewCipher" {
+		return i == 0
+	}
+	c, ok := policy.ParamCheckFor(name)
+	return ok && slices.ContainsFunc(c.Params, func(p policy.Param) bool { return p.Index == i && p.Kind == policy.ParamBytes })
+}
+
+// outerSlice returns the cursor of the outermost parentheses and slice
+// expressions around the expression at c, such as key[:16], which share
+// its memory.
+func outerSlice(c inspector.Cursor) inspector.Cursor {
+	for {
+		c = outerParen(c)
+		s, ok := c.Parent().Node().(*ast.SliceExpr)
+		if !ok || s.X != c.Node() {
+			return c
+		}
+		c = c.Parent()
+	}
+}
+
+// mathRandWrite returns what writes random numbers from mathRandPackages
+// into v, a local variable holding a secret, or "": a function of
+// mathRandReads; io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on a
+// reader of a type of mathRandPackages; or an assignment to an element of
+// v whose value calls a function of mathRandPackages. A write after the
+// secret's use counts too: fipsy doesn't order them, and in a loop it can
+// come first.
+func (k *checker) mathRandWrite(v *types.Var) string {
+	for _, u := range k.locals.uses[v] {
+		c := outerSlice(u)
+		switch p := c.Parent().Node().(type) {
+		case *ast.CallExpr:
+			if w := k.mathRandFill(p, c.Node()); w != "" {
+				return w
+			}
+		case *ast.IndexExpr:
+			if p.X == c.Node() {
+				if w := k.mathRandElem(outerParen(c.Parent())); w != "" {
+					return w
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// mathRandFill returns the function that call is, when it fills arg, one
+// of its arguments, with random bytes from mathRandPackages, or "".
+func (k *checker) mathRandFill(call *ast.CallExpr, arg ast.Node) string {
+	i := slices.IndexFunc(call.Args, func(a ast.Expr) bool { return a == arg })
+	fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
+	if i < 0 || !ok {
+		return ""
+	}
+	switch name := fn.FullName(); {
+	case i == 0 && slices.Contains(mathRandReads, name):
+		return name
+	case i == 0 && name == "(io.Reader).Read":
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			if t := k.mathRandReader(sel.X, 0); t != "" {
+				return "(" + t + ").Read"
+			}
+		}
+	case i == 1 && (name == "io.ReadFull" || name == "io.ReadAtLeast"):
+		if t := k.mathRandReader(call.Args[0], 0); t != "" {
+			return name + " of a " + t
+		}
+	}
+	return ""
+}
+
+// mathRandReader returns the type of e, a reader, when it's a type of
+// mathRandPackages, such as *math/rand.Rand, directly or through local
+// variables assigned once, or "".
+func (k *checker) mathRandReader(e ast.Expr, depth int) string {
+	if depth > maxDepth {
+		return ""
+	}
+	e = ast.Unparen(e)
+	t := k.pass.TypesInfo.TypeOf(e)
+	if tuple, ok := t.(*types.Tuple); ok && tuple.Len() > 0 {
+		t = tuple.At(0).Type()
+	}
+	if t == nil {
+		return ""
+	}
+	if !types.IsInterface(t) {
+		elem := t
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			elem = p.Elem()
+		}
+		if n, ok := types.Unalias(elem).(*types.Named); ok && n.Obj().Pkg() != nil && slices.Contains(mathRandPackages, n.Obj().Pkg().Path()) {
+			return types.TypeString(t, nil)
+		}
+		return ""
+	}
+	if id, ok := e.(*ast.Ident); ok {
+		if v := localVar(k.pass, id); v != nil {
+			if rhs := k.locals.value(v); rhs != nil {
+				return k.mathRandReader(rhs, depth+1)
+			}
+		}
+	}
+	return ""
+}
+
+// mathRandElem returns the function of mathRandPackages that the value
+// assigned to the element at c calls, as in key[i] = byte(rand.IntN(256)),
+// or "".
+func (k *checker) mathRandElem(c inspector.Cursor) string {
+	a, ok := c.Parent().Node().(*ast.AssignStmt)
+	if !ok {
+		return ""
+	}
+	i := slices.IndexFunc(a.Lhs, func(e ast.Expr) bool { return e == c.Node() })
+	if i < 0 {
+		return ""
+	}
+	value := valueAt(a.Rhs, len(a.Lhs), i)
+	if value == nil {
+		return ""
+	}
+	var w string
+	ast.Inspect(value, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func); ok && fn.Pkg() != nil && slices.Contains(mathRandPackages, fn.Pkg().Path()) {
+				w = fn.FullName()
+			}
+		}
+		return w == ""
+	})
+	return w
 }
 
 // argFindings collects what a call's deciding arguments show: values that
