@@ -165,6 +165,10 @@ func secrets(param, iv []byte, seed [32]byte, h func() hash.Hash) {
 	other = make([]byte, 32)
 	mrand.Read(other)
 	hmac.New(sha256.New, rkey2) // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
+	var ir interface{ Read([]byte) (int, error) } = mrand.New(mrand.NewSource(1))
+	irkey := make([]byte, 32)
+	ir.Read(irkey)
+	hmac.New(sha256.New, irkey) // want `crypto/hmac.New with key: irkey from \(\*math/rand.Rand\).Read \(not-allowed\)` `crypto/sha256.New \(approved\)`
 	ikey := make([]byte, 32)
 	io.Reader.Read(r, ikey)
 	hmac.New(sha256.New, ikey) // want `crypto/hmac.New with key: ikey from \(\*math/rand.Rand\).Read \(not-allowed\)` `crypto/sha256.New \(approved\)`
@@ -190,6 +194,16 @@ func secrets(param, iv []byte, seed [32]byte, h func() hash.Hash) {
 	// A conversion between slice types keeps the constant.
 	ck := secret("0123456789abcdef")
 	hmac.New(sha256.New, []byte(ck)) // want `crypto/hmac.New with key: \[\]byte\(ck\), a constant \(unknown\)` `crypto/sha256.New \(approved\)`
+	// A write to an array copy doesn't change the constant, but a write to
+	// a copy that the call reads does.
+	ak := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	scratch := ak
+	mrand.Read(scratch[:])
+	aes.NewCipher(ak[:]) // want `crypto/aes.NewCipher with key: ak\[:\], a constant \(unknown\)`
+	ak2 := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	filled := ak2
+	rand.Read(filled[:])     // want `crypto/rand.Read \(unassessed\)`
+	aes.NewCipher(filled[:]) // want `crypto/aes.NewCipher \(unassessed\)`
 	// A constant doesn't hide a value fipsy can't resolve.
 	hmac.New(h, []byte("a key of 14 by")) // want `crypto/hmac.New with key: a constant \(unknown\)` `crypto/hmac.New with hash: h \(unknown\)`
 	// A constant that crypto/rand overwrites, or that's passed on, isn't

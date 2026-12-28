@@ -1396,7 +1396,7 @@ func (k *checker) secretOrigin(e ast.Expr) (rule, desc string) {
 	if len(vars) == 0 {
 		return "key-constant", "a constant"
 	}
-	if k.secretKept(vars[len(vars)-1], 0) {
+	if !slices.ContainsFunc(vars, func(v *types.Var) bool { return !k.secretKept(v, 0) }) {
 		return "key-constant", types.ExprString(e) + ", a constant"
 	}
 	return "", ""
@@ -1501,11 +1501,11 @@ func (k *checker) secretKept(v *types.Var, depth int) bool {
 				continue
 			}
 		case *ast.AssignStmt:
-			if (p.Tok == token.DEFINE || p.Tok == token.ASSIGN) && k.secretCopyKept(boundTo(p.Lhs, p.Rhs, c.Node()), depth) {
+			if (p.Tok == token.DEFINE || p.Tok == token.ASSIGN) && k.secretCopyKept(c, boundTo(p.Lhs, p.Rhs, c.Node()), depth) {
 				continue
 			}
 		case *ast.ValueSpec:
-			if k.secretCopyKept(boundTo(identExprs(p.Names), p.Values, c.Node()), depth) {
+			if k.secretCopyKept(c, boundTo(identExprs(p.Names), p.Values, c.Node()), depth) {
 				continue
 			}
 		}
@@ -1514,14 +1514,17 @@ func (k *checker) secretKept(v *types.Var, depth int) bool {
 	return true
 }
 
-// secretCopyKept reports whether a secret assigned to lhs is kept: lhs is
-// _, or a local variable assigned once whose uses secretKept accepts.
-func (k *checker) secretCopyKept(lhs ast.Expr, depth int) bool {
+// secretCopyKept reports whether the secret at c, assigned to lhs, is
+// kept: lhs is _, the secret is an array, which the assignment copies, or
+// lhs is a local variable assigned once whose uses secretKept accepts. A
+// copy that the key argument reads is on secretOrigin's chain, which
+// checks it too.
+func (k *checker) secretCopyKept(c inspector.Cursor, lhs ast.Expr, depth int) bool {
 	id, ok := lhs.(*ast.Ident)
 	if !ok {
 		return false
 	}
-	if id.Name == "_" {
+	if _, isArray := k.pass.TypesInfo.TypeOf(c.Node().(ast.Expr)).Underlying().(*types.Array); id.Name == "_" || isArray {
 		return true
 	}
 	v := localVar(k.pass, id)
@@ -1615,7 +1618,9 @@ func (k *checker) mathRandWrite(v *types.Var, depth int) string {
 }
 
 // mathRandFill returns the function that call is, when it fills arg, one
-// of its arguments, with random bytes from mathRandPackages, or "". A
+// of its arguments, with random bytes from mathRandPackages, or "". Read
+// on an interface counts when its receiver is a reader of mathRandPackages.
+// A
 // method expression, such as (*rand.Rand).Read(r, key), takes its receiver
 // first.
 func (k *checker) mathRandFill(call *ast.CallExpr, arg ast.Node) string {
@@ -1640,7 +1645,7 @@ func (k *checker) mathRandFill(call *ast.CallExpr, arg ast.Node) string {
 	switch i, name := slices.IndexFunc(args, func(a ast.Expr) bool { return a == arg }), fn.FullName(); {
 	case i == 0 && slices.Contains(mathRandReads, name):
 		return name
-	case i == 0 && name == "(io.Reader).Read" && recv != nil:
+	case i == 0 && recv != nil && isReadMethod(fn):
 		if t := k.mathRandReader(recv, 0); t != "" {
 			return "(" + t + ").Read"
 		}
@@ -1650,6 +1655,14 @@ func (k *checker) mathRandFill(call *ast.CallExpr, arg ast.Node) string {
 		}
 	}
 	return ""
+}
+
+// isReadMethod reports whether fn is an interface method with io.Reader's
+// Read signature, such as (io.Reader).Read.
+func isReadMethod(fn *types.Func) bool {
+	sig := fn.Signature()
+	return isInterfaceMethod(fn) && fn.Name() == "Read" && sig.Params().Len() == 1 && sig.Results().Len() == 2 &&
+		types.Identical(sig.Params().At(0).Type(), types.NewSlice(types.Typ[types.Byte]))
 }
 
 // mathRandReader returns the type of e, a reader, when it's a type of
