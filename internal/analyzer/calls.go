@@ -1563,8 +1563,8 @@ func (k *checker) outerSlice(c inspector.Cursor) inspector.Cursor {
 }
 
 // mathRandWrite returns what writes random numbers from mathRandPackages
-// into v, a local variable holding a secret, or into a local variable
-// assigned from v, which may share its memory, or "": a function of
+// into v, a local variable holding a secret, or into a slice of v's memory
+// that a local variable assigned once holds, or "": a function of
 // mathRandReads; io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on a
 // reader of a type of mathRandPackages; or an assignment to an element
 // whose value calls a function of mathRandPackages. A write counts
@@ -1596,11 +1596,18 @@ func (k *checker) mathRandWrite(v *types.Var, depth int) string {
 		case *ast.ValueSpec:
 			lhs = boundTo(identExprs(p.Names), p.Values, c.Node())
 		}
-		if id, ok := lhs.(*ast.Ident); ok {
-			if alias := localVar(k.pass, id); alias != nil {
-				if w := k.mathRandWrite(alias, depth+1); w != "" {
-					return w
-				}
+		// A slice assigned once shares the memory. An array is a copy, and
+		// a variable assigned again may hold other memory.
+		id, ok := lhs.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if _, isSlice := k.pass.TypesInfo.TypeOf(c.Node().(ast.Expr)).Underlying().(*types.Slice); !isSlice {
+			continue
+		}
+		if alias := localVar(k.pass, id); alias != nil && len(k.locals.assigns[alias]) == 1 {
+			if w := k.mathRandWrite(alias, depth+1); w != "" {
+				return w
 			}
 		}
 	}
@@ -1670,11 +1677,18 @@ func (k *checker) mathRandReader(e ast.Expr, depth int) string {
 		}
 		return ""
 	}
-	if id, ok := e.(*ast.Ident); ok {
-		if v := localVar(k.pass, id); v != nil {
+	switch x := e.(type) {
+	case *ast.Ident:
+		if v := localVar(k.pass, x); v != nil {
 			if rhs := k.locals.value(v); rhs != nil {
 				return k.mathRandReader(rhs, depth+1)
 			}
+		}
+	case *ast.CallExpr:
+		// A conversion to an interface, such as io.Reader(r), keeps the
+		// reader.
+		if k.pass.TypesInfo.Types[x.Fun].IsType() && len(x.Args) == 1 {
+			return k.mathRandReader(x.Args[0], depth+1)
 		}
 	}
 	return ""

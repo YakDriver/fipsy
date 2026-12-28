@@ -149,6 +149,22 @@ func secrets(param, iv []byte, seed [32]byte, h func() hash.Hash) {
 	ekey := make([]byte, 32)
 	(*mrand.Rand).Read(mrand.New(mrand.NewSource(1)), ekey)
 	hmac.New(sha256.New, ekey) // want `crypto/hmac.New with key: ekey from \(\*math/rand.Rand\).Read \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	ckey2 := make([]byte, 32)
+	io.ReadFull(io.Reader(mrand.New(mrand.NewSource(1))), ckey2)
+	hmac.New(sha256.New, ckey2) // want `crypto/hmac.New with key: ckey2 from io.ReadFull of a \*math/rand.Rand \(not-allowed\)` `crypto/sha256.New \(approved\)`
+	// A copy of an array, or a variable that's assigned again, doesn't
+	// share the key's memory.
+	var akey [32]byte
+	rand.Read(akey[:]) // want `crypto/rand.Read \(unassessed\)`
+	acopy := akey
+	mrand.Read(acopy[:])
+	hmac.New(sha256.New, akey[:]) // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
+	rkey2 := make([]byte, 32)
+	rand.Read(rkey2) // want `crypto/rand.Read \(unassessed\)`
+	other := rkey2
+	other = make([]byte, 32)
+	mrand.Read(other)
+	hmac.New(sha256.New, rkey2) // want `crypto/hmac.New \(approved\)` `crypto/sha256.New \(approved\)`
 	ikey := make([]byte, 32)
 	io.Reader.Read(r, ikey)
 	hmac.New(sha256.New, ikey) // want `crypto/hmac.New with key: ikey from \(\*math/rand.Rand\).Read \(not-allowed\)` `crypto/sha256.New \(approved\)`
