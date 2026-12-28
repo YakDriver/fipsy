@@ -53,8 +53,10 @@ func main() {
 	multichecker.Main(newAnalyzer())
 }
 
-// printVersion prints the -V=full line, as x/tools does, with toolID's
-// build ID.
+// printVersion prints the -V=full line with toolID's build ID. x/tools
+// names the tool by its path, but go vet splits the line on white space, so
+// a path with a space would fail. go vet doesn't check the name of a
+// -vettool.
 func printVersion() error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -68,7 +70,7 @@ func printVersion() error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Printf("%s version devel comments-go-here buildID=%s\n", exe, id)
+	_, err = fmt.Printf("fipsy-vet version devel comments-go-here buildID=%s\n", id)
 	return err
 }
 

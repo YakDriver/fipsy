@@ -824,6 +824,39 @@ func TestToolID(t *testing.T) {
 	}
 }
 
+// TestVet_spacedPath checks that go vet runs fipsy-vet installed in a
+// directory whose name has a space. go vet splits the -V=full line on
+// white space and needs "version" in the second field.
+func TestVet_spacedPath(t *testing.T) {
+	t.Parallel()
+
+	bin, err := vetBinary()
+	if err != nil {
+		t.Fatalf("building fipsy-vet: %v", err)
+	}
+	data, err := os.ReadFile(bin) //nolint:gosec // G304: the fipsy-vet the test built.
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaced := filepath.Join(t.TempDir(), "Ada Lovelace", "fipsy-vet")
+	if err := os.MkdirAll(filepath.Dir(spaced), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaced, data, 0o700); err != nil { //nolint:gosec // G306: an executable.
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "vet", "-vettool="+spaced, "./...")
+	cmd.Dir = writeModule(t, map[string]string{
+		"go.mod":  "module demo\n\ngo 1.27.5\n",
+		"main.go": mainGo,
+	})
+	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "GOFLAGS=", "GOPROXY=off", "GOTOOLCHAIN=local", "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "crypto/sha1") {
+		t.Errorf("go vet: %v, no sha1 diagnostic\n%s", err, out)
+	}
+}
+
 // TestVet_cfgPackage checks that a standalone run whose last package
 // pattern ends in .cfg isn't taken for go vet's: go vet passes one .cfg
 // file and nothing else.
