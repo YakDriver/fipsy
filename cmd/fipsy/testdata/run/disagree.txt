@@ -29,7 +29,7 @@ Uses (evidence: referenced, and reachable for a dependency's use that an entry p
     Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
   app/app.go:30:12: OUTSIDE-MODULE sha1: crypto/sha1.Sum: SHA-1: not an approved algorithm of the module
     Source: https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go
-  panics/panics.go:11:12: UNKNOWN key-constant: crypto/hmac.New with key: []byte("0123456789abcdef"), a constant: This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module.
+  panics/panics.go:11:12: UNKNOWN key-constant: crypto/hmac.New with key: a constant: This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module.
     Source: https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf SP 800-133 Rev. 2 §4
     Trace hash: sha1.New (panics/panics.go:11)
     Trace key: []byte("0123456789abcdef") (panics/panics.go:11)

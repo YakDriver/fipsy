@@ -36,11 +36,11 @@ func approved(password string) {
 
 func notAllowed(password string) {
 	hmac.New(sha256.New, make([]byte, 10))                       // want `crypto/hmac.New with key: 10 bytes \(not-allowed\): HMAC keys shorter than 112 bits`
-	hmac.New(sha256.New, []byte("short"))                        // want `with key: 5 bytes \(not-allowed\)` `with key: \[\]byte\("short"\), a constant \(unknown\)`
+	hmac.New(sha256.New, []byte("short"))                        // want `with key: 5 bytes \(not-allowed\)` `with key: a constant \(unknown\)`
 	hmac.New(sha256.New, nil)                                    // want `with key: 0 bytes \(not-allowed\)`
 	hmac.New(fnv.New128, make([]byte, 32))                       // want `crypto/hmac.New with hash: fnv.New128 \(not-allowed\): HMAC with a hash other than SHA-2 or SHA-3`
 	hkdf.Key(sha256.New, make([]byte, 13), nil, "", 32)          // want `crypto/hkdf.Key with secret: 13 bytes \(not-allowed\): HKDF secrets shorter than 112 bits`
-	hkdf.Expand(sha256.New, []byte{1, 2, 3}, "", 32)             // want `crypto/hkdf.Expand with pseudorandom key: 3 bytes \(not-allowed\)` `with pseudorandom key: \[\]byte\{…\}, a constant \(unknown\)`
+	hkdf.Expand(sha256.New, []byte{1, 2, 3}, "", 32)             // want `crypto/hkdf.Expand with pseudorandom key: 3 bytes \(not-allowed\)` `with pseudorandom key: a constant \(unknown\)`
 	hkdf.Extract(fnv.New128, make([]byte, 32), nil)              // want `crypto/hkdf.Extract with hash: fnv.New128 \(not-allowed\): HKDF with a hash`
 	pbkdf2.Key(sha256.New, password, make([]byte, 8), 4096, 32)  // want `crypto/pbkdf2.Key with salt: 8 bytes \(not-allowed\): PBKDF2 salts shorter than 128 bits`
 	pbkdf2.Key(sha256.New, password, make([]byte, 16), 1, 32)    // want `crypto/pbkdf2.Key with iterations: 1 \(not-allowed\): PBKDF2 with fewer than 1,000 iterations`

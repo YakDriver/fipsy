@@ -1004,7 +1004,7 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 		k.add(pos, fn, valueArg, "", k.rule(check.Unknown))
 		return argsNotPassed
 	}
-	var bad, unknown []string
+	var bad, unknown, constants []string
 	var rules []string
 	reported, passed := false, true
 	for _, p := range check.Covering(k.cfg.Module) {
@@ -1032,9 +1032,13 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 			}
 		case policy.ParamBytes:
 			// A key, secret, or salt that math/rand wrote or that's a
-			// constant is reported, and so is its length.
-			if rule, from := k.secretOrigin(e); rule != "" {
+			// constant is reported, and so is its length. A constant is
+			// unknown, so it doesn't hide the other unknown values.
+			switch rule, from := k.secretOrigin(e); rule {
+			case "key-math-rand":
 				bad, rules = append(bad, p.Name+": "+from), append(rules, rule)
+			case "key-constant":
+				constants = append(constants, p.Name+": "+from)
 			}
 			n, ok := k.byteLen(e, 0)
 			switch {
@@ -1078,10 +1082,13 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 	for i := range bad {
 		k.add(pos, fn, bad[i], "", k.rule(rules[i]))
 	}
+	for _, c := range constants {
+		k.add(pos, fn, c, "", k.rule("key-constant"))
+	}
 	if len(bad) == 0 && !reported && len(unknown) > 0 {
 		k.add(pos, fn, strings.Join(unknown, ", "), "", k.rule(check.Unknown))
 	}
-	if !passed || len(bad) > 0 || reported || len(unknown) > 0 {
+	if !passed || len(bad) > 0 || len(constants) > 0 || reported || len(unknown) > 0 {
 		return argsNotPassed
 	}
 	return argsPassed
@@ -1369,19 +1376,27 @@ var mathRandReads = []string{"math/rand.Read", "(*math/rand.Rand).Read", "(*math
 // which share its memory. It returns key-math-rand when math/rand or
 // math/rand/v2 writes into one of those variables, and key-constant when e
 // is a constant that nothing can change, each with a description of e and
-// what made it. A value fipsy can't follow, such as a parameter that
-// nothing in the function writes to from math/rand, gets "".
+// what made it. A constant written at the call is described only as a
+// constant, so a report doesn't repeat a secret. A value fipsy can't
+// follow, such as a parameter that nothing in the function writes to from
+// math/rand, gets "".
 func (k *checker) secretOrigin(e ast.Expr) (rule, desc string) {
 	if e == nil {
 		return "", ""
 	}
 	vars, origin := k.secretChain(e)
 	for _, v := range vars {
-		if w := k.mathRandWrite(v); w != "" {
+		if w := k.mathRandWrite(v, 0); w != "" {
 			return "key-math-rand", types.ExprString(e) + " from " + w
 		}
 	}
-	if origin != nil && k.constantBytes(origin) && (len(vars) == 0 || k.secretKept(vars[len(vars)-1], 0)) {
+	if origin == nil || !k.constantBytes(origin) {
+		return "", ""
+	}
+	if len(vars) == 0 {
+		return "key-constant", "a constant"
+	}
+	if k.secretKept(vars[len(vars)-1], 0) {
 		return "key-constant", types.ExprString(e) + ", a constant"
 	}
 	return "", ""
@@ -1432,8 +1447,9 @@ func (k *checker) sliceConversion(call *ast.CallExpr) bool {
 }
 
 // constantBytes reports whether e is a constant: the conversion of a
-// constant string, or a slice or array literal whose elements are all
-// constants.
+// constant string, or a slice or array literal whose elements, keyed or
+// not, are all constants, including an array literal without elements,
+// which is all zeros.
 func (k *checker) constantBytes(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.CallExpr:
@@ -1442,7 +1458,19 @@ func (k *checker) constantBytes(e ast.Expr) bool {
 			return c != nil && c.Kind() == constant.String
 		}
 	case *ast.CompositeLit:
-		return len(x.Elts) > 0 && !slices.ContainsFunc(x.Elts, func(e ast.Expr) bool { return k.pass.TypesInfo.Types[e].Value == nil })
+		for _, elt := range x.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				elt = kv.Value
+			}
+			if k.pass.TypesInfo.Types[elt].Value == nil {
+				return false
+			}
+		}
+		if len(x.Elts) > 0 {
+			return true
+		}
+		a, ok := k.pass.TypesInfo.TypeOf(x).Underlying().(*types.Array)
+		return ok && a.Len() > 0
 	}
 	return false
 }
@@ -1450,7 +1478,8 @@ func (k *checker) constantBytes(e ast.Expr) bool {
 // secretKept reports whether every use of v, a local variable holding a
 // secret, only reads it: as the argument of len or cap, as a key, secret,
 // or salt that secretReader accepts, or as the value of a local variable
-// assigned once whose uses are kept too, directly or sliced. Any other use
+// assigned once whose uses are kept too, directly, sliced, or converted as
+// sliceConversion accepts. Any other use
 // could change it, such as a write to an element or passing it to another
 // function.
 func (k *checker) secretKept(v *types.Var, depth int) bool {
@@ -1458,7 +1487,7 @@ func (k *checker) secretKept(v *types.Var, depth int) bool {
 		return false
 	}
 	for _, u := range k.locals.uses[v] {
-		c := outerSlice(u)
+		c := k.outerSlice(u)
 		switch p := c.Parent().Node().(type) {
 		case *ast.CallExpr:
 			i := slices.IndexFunc(p.Args, func(a ast.Expr) bool { return a == c.Node() })
@@ -1511,30 +1540,44 @@ func secretReader(name string, i int) bool {
 	return ok && slices.ContainsFunc(c.Params, func(p policy.Param) bool { return p.Index == i && p.Kind == policy.ParamBytes })
 }
 
-// outerSlice returns the cursor of the outermost parentheses and slice
-// expressions around the expression at c, such as key[:16], which share
-// its memory.
-func outerSlice(c inspector.Cursor) inspector.Cursor {
+// outerSlice returns the cursor of the outermost parentheses, slice
+// expressions, and conversions that sliceConversion accepts around the
+// expression at c, such as key[:16], which share its memory.
+func (k *checker) outerSlice(c inspector.Cursor) inspector.Cursor {
 	for {
 		c = outerParen(c)
-		s, ok := c.Parent().Node().(*ast.SliceExpr)
-		if !ok || s.X != c.Node() {
-			return c
+		switch p := c.Parent().Node().(type) {
+		case *ast.SliceExpr:
+			if p.X == c.Node() {
+				c = c.Parent()
+				continue
+			}
+		case *ast.CallExpr:
+			if len(p.Args) == 1 && p.Args[0] == c.Node() && k.sliceConversion(p) {
+				c = c.Parent()
+				continue
+			}
 		}
-		c = c.Parent()
+		return c
 	}
 }
 
 // mathRandWrite returns what writes random numbers from mathRandPackages
-// into v, a local variable holding a secret, or "": a function of
+// into v, a local variable holding a secret, or into a local variable
+// assigned from v, which may share its memory, or "": a function of
 // mathRandReads; io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on a
-// reader of a type of mathRandPackages; or an assignment to an element of
-// v whose value calls a function of mathRandPackages. A write after the
-// secret's use counts too: fipsy doesn't order them, and in a loop it can
-// come first.
-func (k *checker) mathRandWrite(v *types.Var) string {
+// reader of a type of mathRandPackages; or an assignment to an element
+// whose value calls a function of mathRandPackages. A write counts
+// wherever it is in v's memory and in the function: fipsy doesn't compare
+// slice bounds or order writes, and in a loop a later write can come
+// first.
+func (k *checker) mathRandWrite(v *types.Var, depth int) string {
+	if depth > maxDepth {
+		return ""
+	}
 	for _, u := range k.locals.uses[v] {
-		c := outerSlice(u)
+		c := k.outerSlice(u)
+		var lhs ast.Expr
 		switch p := c.Parent().Node().(type) {
 		case *ast.CallExpr:
 			if w := k.mathRandFill(p, c.Node()); w != "" {
@@ -1546,30 +1589,56 @@ func (k *checker) mathRandWrite(v *types.Var) string {
 					return w
 				}
 			}
+		case *ast.AssignStmt:
+			if p.Tok == token.DEFINE || p.Tok == token.ASSIGN {
+				lhs = boundTo(p.Lhs, p.Rhs, c.Node())
+			}
+		case *ast.ValueSpec:
+			lhs = boundTo(identExprs(p.Names), p.Values, c.Node())
+		}
+		if id, ok := lhs.(*ast.Ident); ok {
+			if alias := localVar(k.pass, id); alias != nil {
+				if w := k.mathRandWrite(alias, depth+1); w != "" {
+					return w
+				}
+			}
 		}
 	}
 	return ""
 }
 
 // mathRandFill returns the function that call is, when it fills arg, one
-// of its arguments, with random bytes from mathRandPackages, or "".
+// of its arguments, with random bytes from mathRandPackages, or "". A
+// method expression, such as (*rand.Rand).Read(r, key), takes its receiver
+// first.
 func (k *checker) mathRandFill(call *ast.CallExpr, arg ast.Node) string {
-	i := slices.IndexFunc(call.Args, func(a ast.Expr) bool { return a == arg })
 	fn, ok := typeutil.Callee(k.pass.TypesInfo, call).(*types.Func)
-	if i < 0 || !ok {
+	if !ok {
 		return ""
 	}
-	switch name := fn.FullName(); {
-	case i == 0 && slices.Contains(mathRandReads, name):
-		return name
-	case i == 0 && name == "(io.Reader).Read":
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			if t := k.mathRandReader(sel.X, 0); t != "" {
-				return "(" + t + ").Read"
+	args := call.Args
+	var recv ast.Expr
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if s, ok := k.pass.TypesInfo.Selections[sel]; ok {
+			switch s.Kind() {
+			case types.MethodVal:
+				recv = sel.X
+			case types.MethodExpr:
+				if len(args) > 0 {
+					recv, args = args[0], args[1:]
+				}
 			}
 		}
+	}
+	switch i, name := slices.IndexFunc(args, func(a ast.Expr) bool { return a == arg }), fn.FullName(); {
+	case i == 0 && slices.Contains(mathRandReads, name):
+		return name
+	case i == 0 && name == "(io.Reader).Read" && recv != nil:
+		if t := k.mathRandReader(recv, 0); t != "" {
+			return "(" + t + ").Read"
+		}
 	case i == 1 && (name == "io.ReadFull" || name == "io.ReadAtLeast"):
-		if t := k.mathRandReader(call.Args[0], 0); t != "" {
+		if t := k.mathRandReader(args[0], 0); t != "" {
 			return name + " of a " + t
 		}
 	}

@@ -313,7 +313,7 @@ func hashPackageRules() []string {
 // and originRequires says what passes them.
 var secretRules = []string{"key-math-rand", "key-constant"}
 
-const originRequires = "Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a *rand.Rand or *rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows. Not a constant (key-constant): a conversion of a constant string, or a literal of constants, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from."
+const originRequires = "Not written by math/rand or math/rand/v2 (key-math-rand): fipsy looks for math/rand.Read, Read on a *rand.Rand or *rand.ChaCha8, io.ReadFull, io.ReadAtLeast, or an io.Reader's Read on one, and assignments to an element whose value calls those packages, through the variables, slices, and conversions it follows and the variables assigned from them. A write anywhere in that memory counts. Not a constant (key-constant): a conversion of a constant string, or a slice or array literal of constants, such as [16]byte{}, that only len, cap, and these key arguments use. fipsy doesn't check where any other value comes from."
 
 // checks are the argument checks other than paramChecks'. A check with
 // neither Fails nor Unknown decides only approval.
