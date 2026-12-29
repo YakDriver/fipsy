@@ -972,6 +972,26 @@ func TestScan_feature(t *testing.T) {
 	}
 }
 
+// TestScan_featureExternalTest checks that with tests, a dependency finding
+// that an external test package calls is attributed to the test, whose
+// listed import path has a test variant's suffix.
+func TestScan_featureExternalTest(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"main_test.go": "package main_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/dep\"\n)\n\nfunc TestTested(t *testing.T) { dep.Tested() }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0", "--include-tests"}, validatedTarget)...)
+	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/sha1.New" })
+	if i < 0 {
+		t.Fatalf("no SHA-1 use\n%+v\n%s", r.Uses, stderr)
+	}
+	want := policy.Feature{Package: "app_test", Name: "app_test.TestTested"}
+	if f := r.Uses[i].Feature; f == nil || *f != want {
+		t.Errorf("feature = %+v, want %+v\n%+v", f, want, r.Uses[i])
+	}
+}
+
 // TestScan_implementationGuarded checks that a guarded implementation use
 // wins over an unreachable one, so the guard is reported.
 func TestScan_implementationGuarded(t *testing.T) {

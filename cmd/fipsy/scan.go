@@ -613,12 +613,19 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
 	reachDependencies(deps.uses, res, sets, parts, failOn)
 	guardScanned(src.uses, res, sets, parts)
-	known, mine := map[string]bool{}, maps.Clone(owned)
+	// A path step names a test variant's package by its import path alone,
+	// such as app_test for "app_test [app.test]".
+	known, mine := map[string]bool{}, map[string]bool{}
 	for _, p := range listing {
-		known[p.ImportPath] = true
+		path, _, _ := strings.Cut(p.ImportPath, " ")
+		known[path] = true
+		if owned[p.ImportPath] {
+			mine[path] = true
+		}
 	}
 	for _, p := range src.packages {
-		mine[p] = true
+		path, _, _ := strings.Cut(p, " ")
+		mine[path] = true
 	}
 	attribute(src.uses, true, known, mine, failOn)
 	attribute(deps.uses, false, known, mine, failOn)
