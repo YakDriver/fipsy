@@ -825,6 +825,85 @@ func TestScan_dependencyGuard(t *testing.T) {
 	}
 }
 
+// TestScan_scannedGuard checks that a use in the scanned packages that only
+// code a fips140.Enabled() guard skips reaches is guarded and doesn't fail,
+// as a dependency's is, with its guard on its path. A guard isn't folded
+// from the exported API, whose importer chooses the mode, and a guarded
+// use in code nothing reaches still counts.
+func TestScan_scannedGuard(t *testing.T) {
+	t.Parallel()
+
+	const lib = "package lib\n\nimport (\n\t\"crypto/fips140\"\n\t\"crypto/md5\"\n\t\"crypto/sha1\"\n\t\"errors\"\n)\n\n" +
+		"func Sum() ([16]byte, error) {\n\tif fips140.Enabled() {\n\t\treturn [16]byte{}, errors.New(\"not in FIPS 140-3 mode\")\n\t}\n\treturn md5.Sum(nil), nil\n}\n\n" +
+		"func Legacy() { sha1.Sum(nil) }\n"
+	const callBoth = "package main\n\nimport (\n\t\"crypto/fips140\"\n\n\t\"app/internal/lib\"\n)\n\n" +
+		"func main() {\n\t_, _ = lib.Sum()\n\tif !fips140.Enabled() {\n\t\tlib.Legacy()\n\t}\n}\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		args  []string
+		// want is each finding's function and reach.
+		want     map[string]string
+		wantCode int
+		// guards are the guards on the guarded uses' paths.
+		guards []string
+	}{
+		{
+			name: "main",
+			files: map[string]string{
+				"main.go":             callBoth,
+				"internal/lib/lib.go": lib,
+			},
+			want:     map[string]string{"crypto/md5.Sum": policy.ReachGuarded, "crypto/sha1.Sum": policy.ReachGuarded},
+			wantCode: 0,
+			guards:   []string{"app.fips140.Enabled@main.go:11:5", "app/internal/lib.fips140.Enabled@lib.go:11:5"},
+		},
+		{
+			name: "exported API too",
+			files: map[string]string{
+				"main.go":    strings.ReplaceAll(callBoth, "app/internal/lib", "app/lib"),
+				"lib/lib.go": lib,
+			},
+			want:     map[string]string{"crypto/md5.Sum": "", "crypto/sha1.Sum": ""},
+			wantCode: 1,
+		},
+		{
+			name: "not reached",
+			files: map[string]string{
+				"main.go":             "package main\n\nfunc main() {}\n",
+				"internal/lib/lib.go": lib,
+			},
+			want:     map[string]string{"crypto/md5.Sum": "", "crypto/sha1.Sum": ""},
+			wantCode: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := maps.Clone(tt.files)
+			files["go.mod"] = "module app\n\ngo 1.27.5\n"
+			dir := writeTree(t, files)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, tt.args)...)
+			got := map[string]string{}
+			var guards []string
+			for _, u := range r.Uses {
+				if !isFinding(u.Class) {
+					continue
+				}
+				got[u.Function] = u.Reach
+				if u.Reach == policy.ReachGuarded {
+					guards = append(guards, guardSite(u))
+				}
+			}
+			slices.Sort(guards)
+			if code != tt.wantCode || !maps.Equal(got, tt.want) || !slices.Equal(guards, tt.guards) {
+				t.Errorf("exit code = %d, reach = %v, guards = %q; want %d, %v, and %q\n%s", code, got, guards, tt.wantCode, tt.want, tt.guards, stderr)
+			}
+		})
+	}
+}
+
 // TestScan_implementationGuarded checks that a guarded implementation use
 // wins over an unreachable one, so the guard is reported.
 func TestScan_implementationGuarded(t *testing.T) {
@@ -842,10 +921,11 @@ func TestScan_implementationGuarded(t *testing.T) {
 	var got []string
 	for _, u := range r.Uses {
 		if u.Rule == "circl" && u.Reach != "" {
-			got = append(got, u.Function+" "+u.Reach)
+			got = append(got, u.File+" "+u.Function+" "+u.Reach)
 		}
 	}
-	if want := []string{"github.com/cloudflare/circl/z.Legacy guarded"}; !slices.Equal(got, want) {
+	// main's call is guarded too, as a scanned use.
+	if want := []string{"main.go github.com/cloudflare/circl/z.Legacy guarded", "github.com/cloudflare/circl@v1.6.0/z/z.go github.com/cloudflare/circl/z.Legacy guarded"}; !slices.Equal(got, want) {
 		t.Errorf("exit code %d, implementation uses = %q, want %q\n%s", code, got, want, stderr)
 	}
 }

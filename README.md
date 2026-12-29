@@ -56,7 +56,7 @@ policy {
 }
 ```
 
-A dependency's use counts only when an entry point reaches it. `entry_points = "auto"` takes them from the module's structure: `main` and the packages it links for each main package that matches the patterns, and the exported API for each other matching package that other modules can import, which is one with no `internal` element in its path. A module with both gets both, and a library with no main package can be scanned. `main`, `exported`, and `both` choose instead. From the exported API, a `crypto/fips140.Enabled()` guard isn't folded, because the importer chooses whether to run in FIPS 140-3 mode.
+A dependency's use counts only when an entry point reaches it. `entry_points = "auto"` takes them from the module's structure: `main` and the packages it links for each main package that matches the patterns, and the exported API for each other matching package that other modules can import, which is one with no `internal` element in its path. A module with both gets both, and a library with no main package can be scanned. `main`, `exported`, and `both` choose instead. A use, in the scanned packages or a dependency, that runs only when a `crypto/fips140.Enabled()` guard is false is guarded and doesn't fail, since a program in FIPS 140-3 mode skips it. From the exported API, a guard isn't folded, because the importer chooses whether to run in FIPS 140-3 mode.
 
 ## Waivers
 

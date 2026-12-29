@@ -75,8 +75,9 @@ type classCount struct {
 	Uses        int    `json:"uses"`
 	Waived      int    `json:"waived"`
 	Unreachable int    `json:"unreachable"`
-	// Guarded counts a dependency's uses that run only outside FIPS 140-3
-	// mode, behind a crypto/fips140.Enabled() guard.
+	// Guarded counts the uses that run only outside FIPS 140-3 mode,
+	// behind a crypto/fips140.Enabled() guard, in the scanned packages or a
+	// dependency.
 	Guarded int `json:"guarded"`
 }
 
@@ -283,7 +284,7 @@ func scanScopeFor(pkgs, mods, deps, depMods []string, mains int, kinds, exported
 	}
 	switch {
 	case foldFIPS:
-		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those." + fromAPI})
+		s.In = append(s.In, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A use, in the scanned packages or a dependency, that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A use in the scanned packages that nothing reaches still counts. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &&, and || of those." + fromAPI})
 	case slices.Contains(kinds, policy.EntryMain) || slices.Contains(kinds, policy.EntryTests):
 		s.Out = append(s.Out, scopeItem{Item: "FIPS 140-3 mode guards", Reason: "Not every program, main package or test binary, runs in FIPS 140-3 mode by default, so fipsy follows both branches of a crypto/fips140.Enabled() guard."})
 	default:
@@ -611,6 +612,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
 	reachDependencies(deps.uses, res, sets, parts, failOn)
+	guardScanned(src.uses, res, sets, parts)
 	for name := range deps.matched {
 		src.matched[name] = true
 	}
@@ -643,9 +645,12 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 		if w := u.Waived; w != nil && w.Name != "" {
 			w.File = rootPath(root, w.File)
 		}
-		r.Uses = append(r.Uses, u)
 	}
+	// The scanned packages' uses come first. A guarded one has a reach
+	// state, as a dependency's does, so the groups are sorted apart.
 	slices.SortFunc(r.Uses, compareUses)
+	slices.SortFunc(deps.uses, compareUses)
+	r.Uses = append(r.Uses, deps.uses...)
 	r.Waivers = append(r.Waivers, deps.waivers...)
 	r.Summary = summarize(r.Uses)
 	// Sorted once every path is relative, so the order doesn't depend on
@@ -692,9 +697,8 @@ func (r scanReport) failingUses() []policy.Use {
 	})
 }
 
-// notRun reports whether u is a dependency's use that doesn't run in the
-// target: no entry point reaches it, or it runs only outside FIPS 140-3
-// mode.
+// notRun reports whether u doesn't run in the target: it's a dependency's
+// use that no entry point reaches, or it runs only outside FIPS 140-3 mode.
 func notRun(u policy.Use) bool {
 	return u.Reach == policy.ReachNo || u.Reach == policy.ReachGuarded
 }
@@ -869,7 +873,7 @@ func (r scanReport) text(w io.Writer) error {
 		}
 	}
 	if len(guarded) > 0 {
-		b.WriteString("Unwaived dependency uses that run only outside FIPS 140-3 mode, which don't fail, by module and guard:\n")
+		b.WriteString("Unwaived uses that run only outside FIPS 140-3 mode, which don't fail, by module and guard:\n")
 		for _, k := range slices.Sorted(maps.Keys(guarded)) {
 			fmt.Fprintf(&b, "  %s: %s\n", k, count(guarded[k], "use"))
 		}
@@ -2237,11 +2241,9 @@ func joinQuoted(fields []string) (string, error) {
 	return strings.Join(quoted, " "), nil
 }
 
-// compareUses orders uses by position, the scanned packages' first and
-// then each dependency module's.
+// compareUses orders uses by module and position.
 func compareUses(a, b policy.Use) int {
 	return cmp.Or(
-		cmp.Compare(boolInt(a.Reach != ""), boolInt(b.Reach != "")),
 		strings.Compare(a.Module, b.Module),
 		strings.Compare(a.File, b.File),
 		cmp.Compare(a.Line, b.Line),

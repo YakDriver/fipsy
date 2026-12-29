@@ -16,7 +16,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | no |
 | `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | 0 | 0 | never |
 
-Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
+Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
 
 ## Scope
 
@@ -248,7 +248,7 @@ No dependency finding.
 
 None.
 
-### Guarded dependency uses
+### Guarded uses
 
 None.
 

@@ -14,7 +14,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 0 | 0 | 0 | 0 | no |
 | `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | never |
 
-Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
+Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
 
 ## Scope
 
@@ -39,7 +39,7 @@ Unreachable uses are a dependency's uses that no entry point reaches. Guarded us
 - **Source of 1 package.** The packages matching the patterns. Uses are references in their source to functions of crypto, the packages below it, and golang.org/x/crypto, and to third-party cryptography that a rule covers. A use no rule flags is unassessed. A use here counts whether or not the program reaches it.
 - **Source of 0 dependency packages.** The other non-standard packages in the build, with the same rules. A dependency's use counts only when the entry points can reach it: main and the initialization of every package a main package links. A function is reachable when reachable code calls it or refers to it, or uses a type that has it as a method or contains one that does. A use only code fipsy can't follow reaches, such as a //go:linkname or cgo //export function, is unproven and counts.
 - **Build settings of 1 main package.** DefaultGODEBUG, as the go command computes it from the go directive, godebug lines, and //go:debug directives, and the target's GOFIPS140, platform, cgo, tags, and GOEXPERIMENT.
-- **FIPS 140-3 mode guards.** Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A dependency's use that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &amp;&amp;, and || of those.
+- **FIPS 140-3 mode guards.** Every program, each main package and with tests each test binary, runs in FIPS 140-3 mode by default, so crypto/fips140.Enabled() is true. A use, in the scanned packages or a dependency, that only code its guards skip reaches, an if branch or the statements after a taken branch that returns, is guarded and doesn't fail. A use in the scanned packages that nothing reaches still counts. A guard is a call to fips140.Enabled(), a local variable set once from it, or !, &amp;&amp;, and || of those.
 - **Replacements of crypto/rand.Reader.** crypto/rand.Reader is the module's DRBG unless code replaces it. A program keeps it when no package it links outside the standard library assigns to it, takes its address, or names it in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as replacing it. With -overlay, -asmflags, -toolexec, or -linkshared, which build more than the files on disk show, or with -buildmode=plugin or shared, whose host programs fipsy doesn't see, no program counts as keeping it. A use that Go gives crypto/rand.Reader is approved only when every program that links it keeps it.
 - **Registrations of crypto.Hash implementations.** (crypto.Hash).New returns the implementation registered last for the hash, which for SHA-2 and SHA-3 is the standard library's, from the module, unless code registers another. A program keeps a hash when no package it links outside the standard library calls crypto.RegisterHash for it, refers to RegisterHash in any other way, such as a call whose hash fipsy can't name or a function value, or names a symbol of package crypto in a //go:linkname or //go:linknamestd directive, an assembly file, or a header that one includes, and it doesn't link plugin. A package with a .syso object, or an assembly header fipsy can't find, counts as registering every hash, and with the build flags that keep a program from counting as keeping crypto/rand.Reader, none counts as keeping one. A use that hashes through (crypto.Hash).New is approved only when every program that links it keeps the hash, and its package imports, directly or not, the standard library package that registers the hash, such as crypto/sha256, so that package initializes first. Until then (crypto.Hash).New panics.
 
@@ -247,7 +247,7 @@ No dependency finding.
 
 None.
 
-### Guarded dependency uses
+### Guarded uses
 
 None.
 

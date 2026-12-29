@@ -1,6 +1,6 @@
 # Dependencies and reachability
 
-`fipsy scan` applies the same rules to a program's dependencies as to the scanned packages. A use in a scanned package counts whether or not anything reaches it. A dependency's use gets a [reach state](evidence.md#reach-states). It can fail the scan when it's `reachable` or `unproven`: an entry point reaches it, or code fipsy can't follow may. An `unreachable` or `guarded` use doesn't fail. `fipsy-vet` and `fipsy binary` don't decide reachability.
+`fipsy scan` applies the same rules to a program's dependencies as to the scanned packages. A use in a scanned package counts whether or not anything reaches it, unless it's [guarded](#fips-140-3-mode-guards). A dependency's use gets a [reach state](evidence.md#reach-states). It can fail the scan when it's `reachable` or `unproven`: an entry point reaches it, or code fipsy can't follow may. An `unreachable` or `guarded` use doesn't fail. `fipsy-vet` and `fipsy binary` don't decide reachability.
 
 For why fipsy decides reachability from source summaries rather than from a call graph, see [the design](design/initial.md#reachability).
 
@@ -115,7 +115,7 @@ What a folded guard skips goes to a node of its own, which only an edge named `r
 - the right operand of an `&&` whose left operand is false, or of an `||` whose left operand is true;
 - when the taken branch ends with a `return` or a call to `panic`, the statements after the `if` statement in the same block, up to a label that a `goto` names.
 
-A dependency's use that only such a node reaches is `guarded`. It doesn't fail, and reports count it by module and guard. The node is named for the guard's position, such as `example.com/dep.fips140.Enabled@dep.go:11:5`, and a guarded use's `caller` can be that name.
+A use that only such a node reaches is `guarded`, in the scanned packages as in a dependency. It doesn't fail, and reports count it by module and guard. That's the usual fix for a feature that can't use approved cryptography: return an error when `fips140.Enabled()` is true. A scanned use in code nothing reaches isn't guarded, since no entry point reaches the guard, so it still counts. The node is named for the guard's position, such as `example.com/dep.fips140.Enabled@dep.go:11:5`, and a guarded use's `caller` can be that name.
 
 Only `if` statements are folded. A `switch` on `fips140.Enabled()`, a guard value returned from a function, and a package-level variable set from it aren't. A function literal in a package-level variable's initializer has guards of its own. A store into a package variable in skipped code counts where it's made.
 
@@ -151,7 +151,7 @@ Types outside these packages that implement `hash.Hash` or the `crypto/cipher` i
 
 ## Paths
 
-A dependency's use records a shortest path to its owner when the use is guarded, or when it isn't unreachable and its class is a finding (not `approved` or `unassessed`) or is in `fail_on`. When several kinds of entry point reach a use, the path comes from the one whose state the use takes, and among those the shortest. Uses in the scanned packages have no path.
+A dependency's use records a shortest path to its owner when the use is guarded, or when it isn't unreachable and its class is a finding (not `approved` or `unassessed`) or is in `fail_on`. When several kinds of entry point reach a use, the path comes from the one whose state the use takes, and among those the shortest. Uses in the scanned packages have no path unless they're guarded.
 
 Each step names a node and the edge from the step before it:
 
@@ -186,4 +186,4 @@ A dependency's use fails `fipsy scan` when all of these hold:
 - its class is in [`fail_on`](uses.md#fail_on);
 - its reach state is `reachable` or `unproven`.
 
-A `guarded` or `unreachable` use never fails, and reports count both by module. A use in the scanned packages fails on the first two conditions alone. [Commands: Exit codes](commands.md#exit-codes) lists everything else that fails a scan.
+A `guarded` or `unreachable` use never fails, and reports count both by module. A use in the scanned packages fails on the first two conditions alone, unless it's guarded. [Commands: Exit codes](commands.md#exit-codes) lists everything else that fails a scan.

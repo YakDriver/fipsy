@@ -19,7 +19,7 @@ These references are uses:
 
 One reference can be several uses, one for each rule that flags it, such as `hmac.New` with a short key and a hash that isn't SHA-2 or SHA-3.
 
-A use in the scanned packages counts whether or not the program reaches it. A dependency's use gets a [reach state](evidence.md#reach-states), and can fail the scan only when it's `reachable` or `unproven`. A dependency's `//fipsy:waive` comments don't apply ([waivers](waivers.md#dependencies)).
+A use in the scanned packages counts whether or not the program reaches it, unless it's `guarded`: only code a [`crypto/fips140.Enabled()` guard](reachability.md#fips-140-3-mode-guards) skips reaches it. A dependency's use gets a [reach state](evidence.md#reach-states), and can fail the scan only when it's `reachable` or `unproven`. A dependency's `//fipsy:waive` comments don't apply ([waivers](waivers.md#dependencies)).
 
 Test files aren't scanned unless `include_tests` or `--include-tests` is set ([configuration](configuration.md#policy)). fipsy tells a test file by its own name, ending in `_test.go`, not by a name a `//line` directive gives it. A dependency's test files are never scanned.
 
@@ -43,7 +43,7 @@ A finding is a use whose class is `not-allowed`, `outside-module`, or `unknown`.
 - Each class must be one of `not-allowed`, `outside-module`, `unknown`, and `unassessed`, listed once. `approved` isn't allowed. Any other value is an error, and `fipsy scan` exits 2.
 - `fail_on = []`, or `--fail-on ""`, fails on no class of use.
 
-An unwaived use fails the scan when its class is in `fail_on`, unless it's a dependency's use that is `unreachable` or `guarded`. Two things fail a scan whatever `fail_on` says:
+An unwaived use fails the scan when its class is in `fail_on`, unless it's `guarded`, or a dependency's use that is `unreachable`. Two things fail a scan whatever `fail_on` says:
 
 - build checks at level `fail` ([build checks](evidence.md#build-checks));
 - any [waiver problem](waivers.md#waiver-problems).

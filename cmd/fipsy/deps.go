@@ -484,6 +484,26 @@ func reachDependencies(uses []policy.Use, res reach.Result, sets []entrySet, par
 // isFinding reports whether class is one of a finding: not approved or
 // unassessed, which reports count rather than list unless the policy fails
 // on them.
+// guardScanned marks each of uses, the scanned packages', that only code a
+// fips140.Enabled() guard skips reaches as guarded, with its path, which
+// names the guard, and the kinds of entry point that reach it, as
+// reachDependencies does for a dependency's. Any other use there counts
+// whether or not an entry point reaches it, so it gets no reach state.
+func guardScanned(uses []policy.Use, res reach.Result, sets []entrySet, parts []reach.Result) {
+	for i := range uses {
+		u := &uses[i]
+		if res.State(u.Caller) != policy.ReachGuarded {
+			continue
+		}
+		u.Reach, u.Path = policy.ReachGuarded, res.Path(u.Caller)
+		for j, s := range sets {
+			if parts[j].State(u.Caller) == policy.ReachGuarded {
+				u.EntryPoints = append(u.EntryPoints, s.kind)
+			}
+		}
+	}
+}
+
 func isFinding(class string) bool {
 	return class != policy.ClassApproved && class != policy.ClassUnassessed
 }
