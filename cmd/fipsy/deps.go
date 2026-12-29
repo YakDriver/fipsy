@@ -50,14 +50,16 @@ type dependencyResult struct {
 // dependencyUses runs the analyzer, with acfg, on the packages at paths, a
 // batch at a time, and adds them to g. Each use's file is relative to its
 // module, as path@version/file, so the report doesn't depend on where the
-// module cache is. A dependency's //fipsy:waive comments don't apply.
+// module cache is. A dependency's //fipsy:waive comments don't apply,
+// except in the packages that owned names, the program owner's, whose files
+// are named as stepFile names them.
 //
 // The analyzer doesn't run on a package that implements cryptography
 // outside the module, such as github.com/cloudflare/circl/sign/ed448: its
 // references to its own functions would repeat one use many times. Instead,
 // each of its functions is a candidate use.
-func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, acfg analyzer.Config, g *reach.Graph) (dependencyResult, error) {
-	acfg.IncludeTests, acfg.IgnoreComments = false, true
+func dependencyUses(dir, root string, env goEnvOverrides, paths, buildFlags []string, owned map[string]bool, acfg analyzer.Config, g *reach.Graph) (dependencyResult, error) {
+	acfg.IncludeTests = false
 	cfg, _, err := packagesConfig(dir, env, buildFlags, false)
 	if err != nil {
 		return dependencyResult{}, err
@@ -65,13 +67,29 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 	out := dependencyResult{uses: []policy.Use{}, waivers: []policy.WaiverFinding{}, matched: map[string]bool{}}
 	mods := map[string]bool{}
 	implements := func(p *packages.Package) bool { return policy.Implements(p.PkgPath) }
-	for batch := range slices.Chunk(paths, depBatch) {
+	// The analyzer ignores comments for a whole batch, so the owner's
+	// packages are batched apart.
+	var theirs, mine []string
+	for _, p := range paths {
+		if owned[p] {
+			mine = append(mine, p)
+		} else {
+			theirs = append(theirs, p)
+		}
+	}
+	batches := slices.Concat(slices.Collect(slices.Chunk(theirs, depBatch)), slices.Collect(slices.Chunk(mine, depBatch)))
+	for _, batch := range batches {
+		acfg.IgnoreComments = !owned[batch[0]]
 		roots, pkgs, owners, err := analyze(cfg, batch, acfg, g, implements)
 		if err != nil {
 			return dependencyResult{}, err
 		}
 		for _, act := range roots {
 			m := act.Package.Module
+			name := func(f string) string { return moduleFile(m, f) }
+			if owned[act.Package.PkgPath] {
+				name = func(f string) string { return cmp.Or(stepFile(root, act.Package, true, f), f) }
+			}
 			res := act.Result.(analyzer.Result)
 			for _, us := range resultUses(res) {
 				for i := range us {
@@ -80,13 +98,16 @@ func dependencyUses(dir string, env goEnvOverrides, paths, buildFlags []string, 
 					if u.Caller == "" {
 						u.Caller = owners[reach.Pos{File: u.File, Line: u.Line, Column: u.Column}]
 					}
-					u.Module, u.File = moduleIDOrEmpty(m), moduleFile(m, u.File)
-					u.Traces = traceFiles(u.Traces, func(f string) string { return moduleFile(m, f) })
+					u.Module, u.File = moduleIDOrEmpty(m), name(u.File)
+					u.Traces = traceFiles(u.Traces, name)
+					if w := u.Waived; w != nil && w.Name == "" {
+						w.File = name(w.File)
+					}
 				}
 			}
 			for _, ws := range resultWaivers(res) {
 				for i := range ws {
-					ws[i].File = moduleFile(m, ws[i].File)
+					ws[i].File = name(ws[i].File)
 				}
 			}
 			out.add([]analyzer.Outcome{{Uses: res.Uses, Waivers: res.Waivers, Matched: res.Matched}})

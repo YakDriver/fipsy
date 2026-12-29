@@ -9,12 +9,12 @@ For why fipsy decides reachability from source summaries rather than from a call
 The dependencies are every package in the build that the patterns don't match and that isn't in the standard library, as `go list -deps` reports them. That includes GOPATH mode, where no package has a module. With `include_tests`, they also include the packages that only the tests import. A test variant of a package isn't loaded twice.
 
 - **Loading.** Dependency packages load 250 at a time, with syntax and type information. Their own imports load from export data.
-- **Classifying.** The rules run on each batch with the scan's configuration, with two differences. A dependency's test files are never read, and its `//fipsy:waive` comments don't apply ([Waivers: Dependencies](waivers.md#dependencies)). Waiver blocks do apply.
+- **Classifying.** The rules run on each batch with the scan's configuration, with two differences. A dependency's test files are never read, and its `//fipsy:waive` comments don't apply unless it's the [owner's code](waivers.md#the-owners-code) ([Waivers: Dependencies](waivers.md#dependencies)). Waiver blocks do apply.
 - **Summarizing.** Each package is summarized as its batch loads, and then its syntax is freed. [How reachability is decided](#how-reachability-is-decided) says what a summary holds.
 - **Implementations.** A package that a rule classifies as outside the module in full is summarized, but the rules don't run on it ([Implementations](#implementations)).
 - **Errors.** A package that fails to load or type-check stops the scan with exit code 2, because a skipped package would make the report look clean. So does a package error or dependency error from `go list`.
 
-A dependency's file is named within its Go module, as `path@version/file`, so the report doesn't depend on where the module cache is. In vendor mode, the go command reports no module directory, but a vendored module's files are in `vendor/` under the module's path, so they're named the same way. A vendored scan and a scan from the module cache of the same source give the same uses.
+A dependency's file is named within its Go module, as `path@version/file`, so the report doesn't depend on where the module cache is. A file of the [owner's code](waivers.md#the-owners-code) inside the scanned directory is named relative to it instead. In vendor mode, the go command reports no module directory, but a vendored module's files are in `vendor/` under the module's path, so they're named the same way. A vendored scan and a scan from the module cache of the same source give the same uses.
 
 The standard library isn't summarized, unless the patterns name its packages. It can call other code only through values that code gave it, such as a function value or a value in an interface, and the summaries of the code that made those values already record them.
 
@@ -174,7 +174,7 @@ A step's `kind` is `function`, `type`, `variable`, or `branch`, for the code a g
 - a type's or package-level variable's `example.com/p.Name`, and for a type declared in a function, its position after `@`;
 - a guarded branch's `example.com/p.fips140.Enabled@f.go:11:5`.
 
-A step has a `file`, `line`, and `column` where its function, function literal, package-level variable, or guarded branch is declared, without `//line` adjustments. The file is named as a use's is: relative to the scanned directory, or within its Go module as `path@version/file`. Types, package initializations, and standard library functions have no position.
+A step has a `file`, `line`, and `column` where its function, function literal, package-level variable, or guarded branch is declared, without `//line` adjustments. The file is named as a use's is: relative to the scanned directory for the owner's code, or within its Go module as `path@version/file`. Types, package initializations, and standard library functions have no position.
 
 Text reports write a path as `example.com/app.main → example.com/dep.Make → (uses type) example.com/dep.T → (has method) (example.com/dep.T).Hash`, with the edge before each step that isn't a call. [Reports](reports.md) shows where each format puts paths.
 

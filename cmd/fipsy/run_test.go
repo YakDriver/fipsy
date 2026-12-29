@@ -183,6 +183,34 @@ func TestRun_vendored(t *testing.T) {
 	}
 }
 
+// TestRun_ownerSubmodule checks that a failure in a submodule of the
+// program owner's, which the report names relative to the scanned
+// directory, is attributed to its use.
+func TestRun_ownerSubmodule(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":             "module app\n\ngo 1.27.5\n\nrequire app/backend v0.0.0\n\nreplace app/backend => ./backend\n",
+		"main.go":            "package main\n\nimport \"app/backend\"\n\nfunc main() { backend.Sum() }\n",
+		"main_test.go":       "package main\n\nimport (\n\t\"testing\"\n\n\t\"app/backend\"\n)\n\nfunc TestSum(t *testing.T) { backend.Sum() }\n",
+		"backend/go.mod":     "module app/backend\n\ngo 1.27.5\n",
+		"backend/backend.go": "package backend\n\nimport \"crypto/md5\"\n\nfunc Sum() [16]byte { return md5.Sum(nil) }\n",
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "-C", dir, "--gofips140", "v1.26.0", "--fail-on=", "--", "go", "test", "-json", "./..."}
+	if code := exitCode(run(args, &stdout, &stderr), &stderr); code != 0 {
+		t.Fatalf("exit code %d, want 0\n%s", code, stderr.String())
+	}
+	var r scanReport
+	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+		t.Fatalf("stdout isn't JSON: %v\n%s", err, stdout.String())
+	}
+	md5 := useAt(t, r, "backend/backend.go", 5, "crypto/md5.Sum")
+	if p := failureIn(t, r, "app", failurePanic); p.Use == nil || *p.Use != refOf(md5) {
+		t.Errorf("panic = %+v, want at %+v", p, refOf(md5))
+	}
+}
+
 // TestRun_disagree reads a saved stream with each disagreement: a panic at
 // an approved use, an error no use explains, and a rejection the Security
 // Policy allows, which isn't one.

@@ -208,14 +208,41 @@ func TestDependencyPaths(t *testing.T) {
 	}
 }
 
+// TestOwnedPackages checks which packages are the program owner's: a main
+// module's, and a directory-replaced module's whose path is below a main
+// module's, but not a third party's copy in a directory, a module that
+// only shares a prefix of the main module's path, or a version
+// replacement.
+func TestOwnedPackages(t *testing.T) {
+	t.Parallel()
+
+	dir := func(path string) *listedModule {
+		return &listedModule{Path: path, Version: "v0.0.0", Replace: &listedModule{Path: "./" + path}}
+	}
+	listing := []listedPackage{
+		{ImportPath: "app", Module: &listedModule{Path: "app", Main: true}},
+		{ImportPath: "lib/x", DepOnly: true, Module: &listedModule{Path: "lib", Main: true}},
+		{ImportPath: "app/backend", DepOnly: true, Module: dir("app/backend")},
+		{ImportPath: "example.com/fork", DepOnly: true, Module: dir("example.com/fork")},
+		{ImportPath: "apps/x", DepOnly: true, Module: dir("apps")},
+		{ImportPath: "app/pinned", DepOnly: true, Module: &listedModule{Path: "app/pinned", Version: "v1.0.0", Replace: &listedModule{Path: "example.com/pinned", Version: "v1.0.1"}}},
+		{ImportPath: "fmt", DepOnly: true, Standard: true},
+	}
+	got := slices.Sorted(maps.Keys(ownedPackages(listing)))
+	if want := []string{"app", "app/backend", "lib/x"}; !slices.Equal(got, want) {
+		t.Errorf("ownedPackages = %q, want %q", got, want)
+	}
+}
+
 func TestModuleFile(t *testing.T) {
 	t.Parallel()
 
 	m := &packages.Module{Path: "example.com/m", Version: "v1.2.3", Dir: "/cache/example.com/m@v1.2.3"}
 	tests := []struct {
-		m    *packages.Module
-		file string
-		want string
+		m     *packages.Module
+		owned bool
+		file  string
+		want  string
 	}{
 		{m: m, file: "/cache/example.com/m@v1.2.3/sub/x.go", want: "example.com/m@v1.2.3/sub/x.go"},
 		{m: m, file: "/elsewhere/x.go", want: "/elsewhere/x.go"},
@@ -348,15 +375,17 @@ func TestStepFile(t *testing.T) {
 	dep := &packages.Module{Path: "example.com/m", Version: "v1.2.3", Dir: filepath.FromSlash("/cache/example.com/m@v1.2.3")}
 	main := &packages.Module{Path: "app", Dir: root, Main: true}
 	tests := []struct {
-		name string
-		m    *packages.Module
-		file string
-		want string
+		name  string
+		m     *packages.Module
+		owned bool
+		file  string
+		want  string
 	}{
 		{name: "main module", m: main, file: "/src/app/lib/lib.go", want: "lib/lib.go"},
 		{name: "main module outside the root", m: &packages.Module{Path: "other", Dir: "/src/other", Main: true}, file: "/src/other/x.go", want: "other/x.go"},
 		{name: "main module above the root", m: &packages.Module{Path: "app", Dir: "/src", Main: true}, file: "/src/lib/lib.go", want: "app/lib/lib.go"},
 		{name: "dependency", m: dep, file: "/cache/example.com/m@v1.2.3/sub/x.go", want: "example.com/m@v1.2.3/sub/x.go"},
+		{name: "owner's submodule", m: &packages.Module{Path: "app/sub", Version: "v0.0.0", Dir: "/src/app/sub"}, owned: true, file: "/src/app/sub/x.go", want: "sub/x.go"},
 		{name: "outside the dependency", m: dep, file: "/elsewhere/x.go"},
 		{name: "standard library", file: "/goroot/src/crypto/md5/md5.go"},
 	}
@@ -364,7 +393,7 @@ func TestStepFile(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := stepFile(root, &packages.Package{Module: tt.m}, filepath.FromSlash(tt.file)); got != tt.want {
+			if got := stepFile(root, &packages.Package{Module: tt.m}, tt.owned, filepath.FromSlash(tt.file)); got != tt.want {
 				t.Errorf("stepFile = %q, want %q", got, tt.want)
 			}
 		})
@@ -408,6 +437,76 @@ func TestScan_dependencyComment(t *testing.T) {
 	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
 	if code != 1 || len(r.Uses) != 1 || r.Uses[0].Waived != nil || len(r.Waivers) != 0 {
 		t.Errorf("exit code = %d, uses = %+v, waiver findings = %+v; want 1, one unwaived use, and none\n%s", code, r.Uses, r.Waivers, stderr)
+	}
+}
+
+// TestScan_ownerComments checks that //fipsy:waive comments apply in the
+// program owner's code that the patterns don't match: the main module's
+// other packages, a workspace module, and a submodule that a directory
+// replaces. Each has a comment that waives its MD5, which an entry point
+// reaches, and a malformed one. The files are named relative to the
+// scanned directory, as a scanned package's are.
+func TestScan_ownerComments(t *testing.T) {
+	t.Parallel()
+
+	const owned = "import \"crypto/md5\"\n\nfunc Sum() [16]byte {\n\treturn md5.Sum(nil) //fipsy:waive non-security A cache key.\n}\n\n//fipsy:waive bogus\nfunc Other() {}\n"
+	const mainGo = "package main\n\nimport \"%s\"\n\nfunc main() { %s.Sum() }\n"
+	tests := []struct {
+		name    string
+		files   map[string]string
+		pattern string
+		file    string
+	}{
+		{
+			name: "narrowed pattern",
+			files: map[string]string{
+				"go.mod":                "module app\n\ngo 1.27.5\n",
+				"cmd/app/main.go":       fmt.Sprintf(mainGo, "app/internal/priv", "priv"),
+				"internal/priv/priv.go": "package priv\n\n" + owned,
+			},
+			pattern: "./cmd/app", file: "internal/priv/priv.go",
+		},
+		{
+			name: "local submodule",
+			files: map[string]string{
+				"go.mod":             "module app\n\ngo 1.27.5\n\nrequire app/backend v0.0.0\n\nreplace app/backend => ./backend\n",
+				"main.go":            fmt.Sprintf(mainGo, "app/backend", "backend"),
+				"backend/go.mod":     "module app/backend\n\ngo 1.27.5\n",
+				"backend/backend.go": "package backend\n\n" + owned,
+			},
+			pattern: "./...", file: "backend/backend.go",
+		},
+		{
+			name: "workspace module",
+			files: map[string]string{
+				"go.work":     "go 1.27.5\n\nuse (\n\t./app\n\t./lib\n)\n",
+				"app/go.mod":  "module app\n\ngo 1.27.5\n",
+				"app/main.go": fmt.Sprintf(mainGo, "lib", "lib"),
+				"lib/go.mod":  "module lib\n\ngo 1.27.5\n",
+				"lib/lib.go":  "package lib\n\n" + owned,
+			},
+			pattern: "./app/...", file: "lib/lib.go",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, tt.files)
+			r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, []string{"--", tt.pattern})...)
+			i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Function == "crypto/md5.Sum" })
+			if i < 0 {
+				t.Fatalf("no MD5 use\n%+v\n%s", r.Uses, stderr)
+			}
+			if u := r.Uses[i]; u.Waived == nil || u.File != tt.file || u.Reach != policy.ReachYes {
+				t.Errorf("MD5 use = %+v, want waived, in %s, and reachable", u, tt.file)
+			}
+			if !slices.ContainsFunc(r.Waivers, func(w policy.WaiverFinding) bool {
+				return w.Rule == policy.RuleWaiverInvalid && w.File == tt.file && w.Line == 9
+			}) {
+				t.Errorf("waiver findings = %+v, want waiver-invalid at %s:9", r.Waivers, tt.file)
+			}
+		})
 	}
 }
 
