@@ -564,7 +564,17 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 		!slices.ContainsFunc(listing, func(p listedPackage) bool {
 			return p.Name == "main" && !policy.FIPSMode(p.DefaultGODEBUG)
 		})}
-	owned := ownedPackages(listing)
+	// A workspace module that links no package isn't in the listing, but
+	// a submodule of it can be.
+	var mains []string
+	if workspace != "" || goDebugFile != "" {
+		out, err := goCommand(*fl.dir, env, "list", "-m", "-f", "{{.Path}}")
+		if err != nil {
+			return scanResult{}, err
+		}
+		mains = strings.Fields(string(out))
+	}
+	owned := ownedPackages(listing, mains)
 	g.FileName = func(p *packages.Package, file string) string { return stepFile(root, p, owned[p.PkgPath], file) }
 	var api map[string]bool
 	if slices.Contains(kinds, policy.EntryExported) {
@@ -1149,18 +1159,12 @@ type listedPackage struct {
 // ownedPackages returns the import paths of the packages in listing that
 // are the program owner's: those of a main module, which in workspace mode
 // is each workspace module, and of a module that a directory replaces
-// whose path is a main module's or below it, such as a submodule in the
-// same repository. Their //fipsy:waive comments apply whether or not the
-// patterns match them. A directory that replaces a module with another
-// path, such as a patched copy of a third party's, stays a dependency: its
-// comments are its authors'.
-func ownedPackages(listing []listedPackage) map[string]bool {
-	var mains []string
-	for _, p := range listing {
-		if m := p.Module; m != nil && m.Main {
-			mains = append(mains, m.Path)
-		}
-	}
+// whose path is one of mains, the main modules' paths, or below one, such
+// as a submodule in the same repository. Their //fipsy:waive comments
+// apply whether or not the patterns match them. A directory that replaces
+// a module with another path, such as a patched copy of a third party's,
+// stays a dependency: its comments are its authors'.
+func ownedPackages(listing []listedPackage, mains []string) map[string]bool {
 	below := func(path string) bool {
 		return slices.ContainsFunc(mains, func(main string) bool { return path == main || strings.HasPrefix(path, main+"/") })
 	}

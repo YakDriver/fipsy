@@ -210,9 +210,9 @@ func TestDependencyPaths(t *testing.T) {
 
 // TestOwnedPackages checks which packages are the program owner's: a main
 // module's, and a directory-replaced module's whose path is below a main
-// module's, but not a third party's copy in a directory, a module that
-// only shares a prefix of the main module's path, or a version
-// replacement.
+// module's, including a main module that links no package, but not a
+// third party's copy in a directory, a module that only shares a prefix of
+// the main module's path, or a version replacement.
 func TestOwnedPackages(t *testing.T) {
 	t.Parallel()
 
@@ -223,13 +223,14 @@ func TestOwnedPackages(t *testing.T) {
 		{ImportPath: "app", Module: &listedModule{Path: "app", Main: true}},
 		{ImportPath: "lib/x", DepOnly: true, Module: &listedModule{Path: "lib", Main: true}},
 		{ImportPath: "app/backend", DepOnly: true, Module: dir("app/backend")},
+		{ImportPath: "tools/gen", DepOnly: true, Module: dir("tools/gen")},
 		{ImportPath: "example.com/fork", DepOnly: true, Module: dir("example.com/fork")},
 		{ImportPath: "apps/x", DepOnly: true, Module: dir("apps")},
 		{ImportPath: "app/pinned", DepOnly: true, Module: &listedModule{Path: "app/pinned", Version: "v1.0.0", Replace: &listedModule{Path: "example.com/pinned", Version: "v1.0.1"}}},
 		{ImportPath: "fmt", DepOnly: true, Standard: true},
 	}
-	got := slices.Sorted(maps.Keys(ownedPackages(listing)))
-	if want := []string{"app", "app/backend", "lib/x"}; !slices.Equal(got, want) {
+	got := slices.Sorted(maps.Keys(ownedPackages(listing, []string{"app", "lib", "tools"})))
+	if want := []string{"app", "app/backend", "lib/x", "tools/gen"}; !slices.Equal(got, want) {
 		t.Errorf("ownedPackages = %q, want %q", got, want)
 	}
 }
@@ -486,6 +487,20 @@ func TestScan_ownerComments(t *testing.T) {
 				"lib/lib.go":  "package lib\n\n" + owned,
 			},
 			pattern: "./app/...", file: "lib/lib.go",
+		},
+		{
+			// lib links no package of its own, so only go list -m names it.
+			name: "submodule of a workspace module",
+			files: map[string]string{
+				"go.work":                "go 1.27.5\n\nuse (\n\t./app\n\t./lib\n)\n\nreplace lib/backend => ./lib/backend\n",
+				"app/go.mod":             "module app\n\ngo 1.27.5\n\nrequire lib/backend v0.0.0\n",
+				"app/main.go":            fmt.Sprintf(mainGo, "lib/backend", "backend"),
+				"lib/go.mod":             "module lib\n\ngo 1.27.5\n",
+				"lib/lib.go":             "package lib\n",
+				"lib/backend/go.mod":     "module lib/backend\n\ngo 1.27.5\n",
+				"lib/backend/backend.go": "package backend\n\n" + owned,
+			},
+			pattern: "./app/...", file: "lib/backend/backend.go",
 		},
 	}
 	for _, tt := range tests {
