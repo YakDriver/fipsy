@@ -66,7 +66,7 @@ A dependency's use in `fipsy scan` has a `reach` field. Its state decides whethe
 | `guarded` | Only code that a `crypto/fips140.Enabled()` guard skips in FIPS 140-3 mode reaches the use ([FIPS 140-3 mode guards](reachability.md#fips-140-3-mode-guards)). | No |
 | `unreachable` | No entry point reaches the use. | No |
 
-"Fails a scan" applies only to an unwaived use whose class is in [`fail_on`](uses.md#fail_on). A use in the scanned packages has no `reach` field and counts whether or not anything reaches it. `fipsy-vet` and `fipsy binary` have no reach states.
+"Fails a scan" applies only to an unwaived use whose class is in [`fail_on`](uses.md#fail_on). A use in the scanned packages counts whether or not anything reaches it, so it has no `reach` field, unless it's `guarded`. A use in code nothing reaches still counts, guard or not. `fipsy-vet` and `fipsy binary` have no reach states.
 
 When several kinds of entry point reach a use in different states, the use takes the first of `reachable`, `unproven`, and `guarded` that applies. A use that is reachable from `main` and guarded from the tests is `reachable`. A reachable or guarded use lists in `entry_points` the kinds of entry point that reach it in that state.
 

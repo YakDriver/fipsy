@@ -201,8 +201,9 @@ func emit(w io.Writer, f format, v any, text, markdown func(io.Writer) error) er
 }
 
 // reportSchema is the version of the JSON report format. It changes when a
-// field is removed or its meaning changes.
-const reportSchema = 1
+// field is removed or its meaning changes. 2 gives a guarded use in the
+// scanned packages a reach state and a path, and counts it as guarded.
+const reportSchema = 2
 
 // scopeItem is something a report's checks cover or don't, and why.
 type scopeItem struct {

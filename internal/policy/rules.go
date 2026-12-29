@@ -89,15 +89,17 @@ type Use struct {
 	Source   string   `json:"source"`
 	Evidence []string `json:"evidence"`
 	// Reach is whether the program's entry points reach Caller: ReachYes,
-	// ReachNo, ReachUnproven, or ReachGuarded. It's empty when fipsy didn't check, as for
-	// a use in the scanned packages, which counts whether or not it runs.
+	// ReachNo, ReachUnproven, or ReachGuarded. A use in the scanned
+	// packages counts whether or not it runs, so it has none unless it's
+	// ReachGuarded, and it's empty for fipsy-vet and fipsy binary.
 	Reach string `json:"reach,omitempty"`
 	// Path is a shortest path to Caller from an entry point, or from a
 	// function that code fipsy can't follow calls, for a dependency's use
-	// whose class is in fail_on.
+	// whose class is in fail_on, and for any guarded use, where it names
+	// the guard.
 	Path []Step `json:"path,omitempty"`
 	// EntryPoints are the kinds of entry point that reach Caller, for a
-	// dependency's use that's reachable or guarded: EntryMain,
+	// dependency's use that's reachable and any use that's guarded: EntryMain,
 	// EntryExported, or EntryTests.
 	EntryPoints []string `json:"entry_points,omitempty"`
 	// Waived is the waiver that matched the use, or nil.

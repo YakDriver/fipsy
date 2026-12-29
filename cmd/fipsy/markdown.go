@@ -440,7 +440,7 @@ func (r scanReport) markdown(w io.Writer) error {
 		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Unreachable), strconv.Itoa(c.Guarded), fails})
 	}
 	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Unreachable", "Guarded", "Fails unwaived"}, rows)
-	b.WriteString("Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.\n\n")
+	b.WriteString("Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.\n\n")
 
 	// Scope.
 	b.WriteString("## Scope\n\n")
@@ -558,11 +558,11 @@ func (r scanReport) markdown(w io.Writer) error {
 		mdTable(&b, []string{"Module", "Class", "Function", "Uses"}, rows)
 	}
 
-	b.WriteString("### Guarded dependency uses\n\n")
+	b.WriteString("### Guarded uses\n\n")
 	if len(guarded) == 0 {
 		b.WriteString("None.\n\n")
 	} else {
-		b.WriteString("A dependency's uses that run only outside FIPS 140-3 mode, by module and the `crypto/fips140.Enabled()` guard that skips them. They don't fail. The JSON report gives each use's position and path.\n\n")
+		b.WriteString("Uses, in the scanned packages or a dependency, that run only outside FIPS 140-3 mode, by module and the `crypto/fips140.Enabled()` guard that skips them. They don't fail. The JSON report gives each use's position and path.\n\n")
 		rows = nil
 		for _, k := range slices.SortedFunc(maps.Keys(guarded), func(a, b [4]string) int {
 			return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]), strings.Compare(a[2], b[2]), strings.Compare(a[3], b[3]))
