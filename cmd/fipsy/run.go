@@ -980,8 +980,9 @@ func (a *attributor) standard(fr frame) bool {
 }
 
 // reportFile names file, of package p at path, as the report names a use's
-// file: relative to the scanned directory for a scanned package, and
-// otherwise within its Go module, as path@version/file, or path/file for a
+// file: relative to the scanned directory for a scanned package, or for
+// another of the owner's packages inside it, and otherwise within its Go
+// module, as path@version/file, or path/file for a
 // main module. A -trimpath stack names a file within its module already.
 func (a *attributor) reportFile(path string, p listedPackage, file string) string {
 	m := p.Module
@@ -997,6 +998,11 @@ func (a *attributor) reportFile(path string, p listedPackage, file string) strin
 	}
 	if a.scanned[path] || a.scanned[strings.TrimSuffix(path, "_test")] {
 		return relPath(a.s.root, file)
+	}
+	if a.s.owned[path] {
+		if rel := relPath(a.s.root, file); rel != file {
+			return rel
+		}
 	}
 	rel, err := filepath.Rel(m.Dir, file)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

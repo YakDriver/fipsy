@@ -777,7 +777,7 @@ var explanations = func() map[string]Explanation {
 		},
 
 		RuleWaiverInvalid: {
-			Covers: "Each //fipsy:waive comment in the scanned source.",
+			Covers: "Each //fipsy:waive comment in the owner's code: the main module, workspace modules, and submodules that a directory replaces.",
 			Fix:    "Write the comment as //fipsy:waive <category> <reason>, with a category of " + list(WaiverCategories, "or") + ".",
 		},
 		RuleWaiverUnused: {

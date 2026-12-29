@@ -146,7 +146,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `package` | Import path of the package that holds the reference. |
 | `module` | Optional. The Go module that provides that package, named as in [scope](#scope). |
 | `caller` | Optional. The [owner](reachability.md#how-reachability-is-decided) of the reference: a function, a function literal, a package's `.init`, a package-level variable, or a guarded branch. |
-| `file`, `line`, `column` | Where the use is, with `//line` adjustments. The file is relative to the scanned directory, or `path@version/file` within a dependency's Go module. The column counts bytes from 1. |
+| `file`, `line`, `column` | Where the use is, with `//line` adjustments. The file is relative to the scanned directory, for the scanned packages and the rest of the [owner's code](waivers.md#the-owners-code) inside it, or `path@version/file` within a dependency's Go module. The column counts bytes from 1. |
 | `message` | Reason from the rule. |
 | `source` | Primary source of the rule, a URL with a section after a space where it has one. |
 | `evidence` | `["referenced"]` for a reference in source, plus `reachable` for a dependency's use that an entry point reaches. A dependency's implementation use has `["reachable"]`, or `[]` when it isn't reachable ([Evidence](evidence.md#kinds)). |

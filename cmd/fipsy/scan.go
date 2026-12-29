@@ -368,7 +368,10 @@ type scanResult struct {
 	// root is the scanned directory, with symlinks resolved.
 	root string
 	// listing is go list's view of the build.
-	listing     []listedPackage
+	listing []listedPackage
+	// owned names the packages in listing that are the program owner's,
+	// from ownedPackages.
+	owned       map[string]bool
 	goDebugFile string
 	env         goEnvOverrides
 	buildFlags  []string
@@ -561,7 +564,18 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 		!slices.ContainsFunc(listing, func(p listedPackage) bool {
 			return p.Name == "main" && !policy.FIPSMode(p.DefaultGODEBUG)
 		})}
-	g.FileName = func(p *packages.Package, file string) string { return stepFile(root, p, file) }
+	// A workspace module that links no package isn't in the listing, but
+	// a submodule of it can be.
+	var mains []string
+	if workspace != "" || goDebugFile != "" {
+		out, err := goCommand(*fl.dir, env, "list", "-m", "-f", "{{.Path}}")
+		if err != nil {
+			return scanResult{}, err
+		}
+		mains = strings.Fields(string(out))
+	}
+	owned := ownedPackages(listing, mains)
+	g.FileName = func(p *packages.Package, file string) string { return stepFile(root, p, owned[p.PkgPath], file) }
 	var api map[string]bool
 	if slices.Contains(kinds, policy.EntryExported) {
 		api = map[string]bool{}
@@ -585,7 +599,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	if err != nil {
 		return scanResult{}, err
 	}
-	deps, err := dependencyUses(*fl.dir, env, dependencyPaths(listing, src.packages), buildFlags, cfg, &g)
+	deps, err := dependencyUses(*fl.dir, root, env, dependencyPaths(listing, src.packages), buildFlags, owned, cfg, &g)
 	if err != nil {
 		return scanResult{}, err
 	}
@@ -623,10 +637,10 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	for i := range r.Waivers {
 		r.Waivers[i].File = relPath(root, r.Waivers[i].File)
 	}
-	// A dependency's file is already relative to its module, and its
-	// waivers come from blocks beside fipsy.hcl.
+	// A dependency's file and its comments' are named already, and its
+	// blocks are beside fipsy.hcl.
 	for _, u := range deps.uses {
-		if w := u.Waived; w != nil {
+		if w := u.Waived; w != nil && w.Name != "" {
 			w.File = rootPath(root, w.File)
 		}
 		r.Uses = append(r.Uses, u)
@@ -645,7 +659,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 		}
 	}
 	slices.SortFunc(r.Waivers, compareWaivers)
-	return scanResult{report: r, root: root, listing: listing, goDebugFile: goDebugFile, env: env, buildFlags: buildFlags, cfg: cfg}, nil
+	return scanResult{report: r, root: root, listing: listing, owned: owned, goDebugFile: goDebugFile, env: env, buildFlags: buildFlags, cfg: cfg}, nil
 }
 
 // traceFiles returns traces with each step's file named by name, as its
@@ -932,18 +946,19 @@ func pathText(steps []policy.Step) string {
 }
 
 // stepFile names file, of package p, as a path step gives it, the way a
-// use's file is named: relative to root, the scanned directory, for a main
-// module's file inside it, and otherwise within its module, as
+// use's file is named: relative to root, the scanned directory, for a file
+// inside it of a main module or another package of the program owner's,
+// which owned says p is, and otherwise within its module, as
 // path@version/file, or path/file for a main module. A file outside any
 // module, such as the standard library's, has none: its absolute path says
 // nothing that the step's name doesn't, and it names a directory on the
 // scanning machine.
-func stepFile(root string, p *packages.Package, file string) string {
+func stepFile(root string, p *packages.Package, owned bool, file string) string {
 	m := p.Module
 	if m == nil {
 		return ""
 	}
-	if m.Main {
+	if m.Main || owned {
 		if rel := relPath(root, file); rel != file {
 			return rel
 		}
@@ -1139,6 +1154,31 @@ type listedPackage struct {
 	Module         *listedModule
 	Error          *listError
 	DepsErrors     []*listError
+}
+
+// ownedPackages returns the import paths of the packages in listing that
+// are the program owner's: those of a main module, which in workspace mode
+// is each workspace module, and of a module that a directory replaces
+// whose path is one of mains, the main modules' paths, or below one, such
+// as a submodule in the same repository. Their //fipsy:waive comments
+// apply whether or not the patterns match them. A directory that replaces
+// a module with another path, such as a patched copy of a third party's,
+// stays a dependency: its comments are its authors'.
+func ownedPackages(listing []listedPackage, mains []string) map[string]bool {
+	below := func(path string) bool {
+		return slices.ContainsFunc(mains, func(main string) bool { return path == main || strings.HasPrefix(path, main+"/") })
+	}
+	owned := map[string]bool{}
+	for _, p := range listing {
+		m := p.Module
+		if m == nil || p.Standard {
+			continue
+		}
+		if m.Main || m.Replace != nil && m.Replace.Version == "" && below(m.Path) {
+			owned[p.ImportPath] = true
+		}
+	}
+	return owned
 }
 
 // listedModule is a package's module in go list -json.

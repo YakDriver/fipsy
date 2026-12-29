@@ -34,7 +34,7 @@ A waiver comment is a line comment that starts with `//fipsy:waive`, then a spac
 - **Line.** A comment after code applies to its own line. A comment that's the first thing on its line applies to the next line. Lines are counted in the file as it is, without `//line` adjustments. A comment whose line has no use is a [`waiver-unused`](reference/rules.md#waiver-unused) finding, so one on its own line above a blank line is unused.
 - **Every use on the line.** A comment waives every use on its line, whatever the rule, including uses that are `approved` or `unassessed`. A use is on the line of its function's name.
 - **Test files.** A comment in a `_test.go` file counts only when tests are included: `include_tests` or `--include-tests` for `fipsy scan`, and for `fipsy-vet` also its `-test` flag, which is on by default. Otherwise fipsy ignores it without a finding.
-- **Dependencies.** A dependency's comments don't apply ([Dependencies](#dependencies)).
+- **Dependencies.** A dependency's comments don't apply, except in the [owner's code](#the-owners-code) ([Dependencies](#dependencies)).
 
 ## Waiver blocks
 
@@ -116,9 +116,22 @@ A waiver problem always fails `fipsy scan`, whatever `fail_on` says, and can't b
 
 Errors in a block itself, such as a missing `owner` or an unknown category, aren't waiver problems. They're [configuration errors](configuration.md#errors), which stop the command.
 
+## The owner's code
+
+A waiver records the decision of the program's owner. The owner's code is:
+
+- the main module, which in workspace mode is each module go.work uses;
+- a module that a directory replaces, in a `replace` directive, when its module path is a main module's path or below it, such as `example.com/app/backend => ./backend` in module `example.com/app`.
+
+Comments apply in every package of the owner's code, whether or not the patterns match it, and fipsy reports their problems, such as `waiver-invalid` and `waiver-unused`. A package that the patterns don't match is still a dependency: its uses get a reach state, so an unreachable use doesn't fail. Its files are named relative to the scanned directory when they're inside it, as a scanned package's are.
+
+A directory that replaces a module with another path, such as a patched copy of a third party's module, isn't the owner's code: its comments are its authors'. Use waiver blocks for it.
+
+In an [implementation](reachability.md#implementations) package, even the owner's, comments don't apply and aren't checked. fipsy doesn't read its references as uses, and gives the module one use, at code it picks, so a comment can't name it. Use a waiver block.
+
 ## Dependencies
 
-A dependency's `//fipsy:waive` comments don't apply, and fipsy doesn't report them. A waiver records the decision of the program's owner, not of a dependency's authors.
+A dependency's `//fipsy:waive` comments don't apply, and fipsy doesn't report them, except in the [owner's code](#the-owners-code). A waiver records the decision of the program's owner, not of a dependency's authors.
 
 Waiver blocks apply to a dependency's uses as to the scanned packages':
 
