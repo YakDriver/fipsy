@@ -253,6 +253,14 @@ Every use whose class is a finding, or that the policy fails on, by position, th
 | `main.go:23:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | protocol |
 | `example.com/dep@v0.1.0/dep.go:13:47` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | reachable |  |
 
+### Findings by feature
+
+The failing uses, by the package of the owner's code that brings each one in: a scanned package's own, or for a dependency's use, the last package of the owner's on its path, or the first package of a path that starts in a dependency. The JSON report gives each use's `feature`.
+
+| Package | Failing | `not-allowed` | `outside-module` | `unknown` |
+|---|---|---|---|---|
+| `fail` | 3 | 0 | 2 | 1 |
+
 ### Dependency paths
 
 A shortest path from an entry point to each dependency finding. An unproven use starts from code fipsy can't follow, or has no path when fipsy has no summary of its function.

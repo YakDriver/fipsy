@@ -613,6 +613,15 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
 	reachDependencies(deps.uses, res, sets, parts, failOn)
 	guardScanned(src.uses, res, sets, parts)
+	known, mine := map[string]bool{}, maps.Clone(owned)
+	for _, p := range listing {
+		known[p.ImportPath] = true
+	}
+	for _, p := range src.packages {
+		mine[p] = true
+	}
+	attribute(src.uses, true, known, mine, failOn)
+	attribute(deps.uses, false, known, mine, failOn)
 	for name := range deps.matched {
 		src.matched[name] = true
 	}
@@ -695,6 +704,43 @@ func (r scanReport) failingUses() []policy.Use {
 	return slices.DeleteFunc(slices.Clone(r.Uses), func(u policy.Use) bool {
 		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class) || notRun(u)
 	})
+}
+
+// featureCount is how many of a report's failing uses a feature's
+// package brings in, in all and by class.
+type featureCount struct {
+	pkg string
+	// dependency says pkg is a dependency's, where the uses' paths start.
+	dependency bool
+	total      int
+	byClass    map[string]int
+}
+
+// featureCounts counts r's failing uses by their feature's package, most
+// first. A use with no feature counts under "".
+func (r scanReport) featureCounts() []featureCount {
+	byPkg := map[string]*featureCount{}
+	for _, u := range r.failingUses() {
+		var f policy.Feature
+		if u.Feature != nil {
+			f = *u.Feature
+		}
+		c := byPkg[f.Package]
+		if c == nil {
+			c = &featureCount{pkg: f.Package, dependency: f.Dependency, byClass: map[string]int{}}
+			byPkg[f.Package] = c
+		}
+		c.total++
+		c.byClass[u.Class]++
+	}
+	var out []featureCount
+	for _, c := range byPkg {
+		out = append(out, *c)
+	}
+	slices.SortFunc(out, func(a, b featureCount) int {
+		return cmp.Or(cmp.Compare(b.total, a.total), strings.Compare(a.pkg, b.pkg))
+	})
+	return out
 }
 
 // notRun reports whether u doesn't run in the target: it's a dependency's
@@ -876,6 +922,22 @@ func (r scanReport) text(w io.Writer) error {
 		b.WriteString("Unwaived uses that run only outside FIPS 140-3 mode, which don't fail, by module and guard:\n")
 		for _, k := range slices.Sorted(maps.Keys(guarded)) {
 			fmt.Fprintf(&b, "  %s: %s\n", k, count(guarded[k], "use"))
+		}
+	}
+	if counts := r.featureCounts(); len(counts) > 0 {
+		b.WriteString("Failing uses by feature, the package of the owner's code that brings them in:\n")
+		for _, c := range counts {
+			var classes []string
+			for _, class := range r.Inputs.FailOn {
+				if n := c.byClass[class]; n > 0 {
+					classes = append(classes, fmt.Sprintf("%s %d", class, n))
+				}
+			}
+			pkg := cmp.Or(c.pkg, "no path")
+			if c.dependency {
+				pkg += ", a dependency where the paths start"
+			}
+			fmt.Fprintf(&b, "  %s: %s (%s)\n", pkg, count(c.total, "use"), strings.Join(classes, ", "))
 		}
 	}
 	if len(r.Waivers) > 0 {

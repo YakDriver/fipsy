@@ -904,6 +904,74 @@ func TestScan_scannedGuard(t *testing.T) {
 	}
 }
 
+// TestStepPackage checks which package a path step's name is in.
+func TestStepPackage(t *testing.T) {
+	t.Parallel()
+
+	known := map[string]bool{"example.com/m": true, "example.com/m/sub": true, "gopkg.in/yaml.v3": true}
+	for name, want := range map[string]string{
+		"example.com/m.F":                            "example.com/m",
+		"(*example.com/m.T).M":                       "example.com/m",
+		"example.com/m/sub.F[example.com/m.T]":       "example.com/m/sub",
+		"example.com/m/sub.fips140.Enabled@s.go:3:5": "example.com/m/sub",
+		"example.com/m/sub.func@s.go:9:2":            "example.com/m/sub",
+		"gopkg.in/yaml.v3.Marshal":                   "gopkg.in/yaml.v3",
+		"example.com/m/sub.init":                     "example.com/m/sub",
+		"crypto/md5.Sum":                             "",
+	} {
+		if got := stepPackage(name, known); got != want {
+			t.Errorf("stepPackage(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestScan_feature checks each finding's feature: the owner's code that
+// brings it in. That's the last step of a dependency use's path in the
+// owner's code, the use's own caller in a scanned package, or the first
+// step of a path that starts at a dependency's initialization. Text and
+// Markdown count the failing uses by the feature's package.
+func TestScan_feature(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":             "module app\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n\nreplace example.com/dep => ./dep\n",
+		"main.go":            "package main\n\nimport (\n\t\"app/internal/a\"\n\t\"app/internal/b\"\n)\n\nfunc main() {\n\ta.Run()\n\tb.Run()\n}\n",
+		"internal/a/a.go":    "package a\n\nimport \"example.com/dep\"\n\nfunc Run() { helper() }\n\nfunc helper() { dep.MD5() }\n",
+		"internal/b/b.go":    "package b\n\nimport (\n\t\"crypto/sha1\"\n\n\t_ \"example.com/dep/table\"\n)\n\nfunc Run() { sha1.Sum(nil) }\n",
+		"dep/go.mod":         "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/dep.go":         "package dep\n\nimport \"crypto/md5\"\n\nfunc MD5() { md5.Sum(nil) }\n",
+		"dep/table/table.go": "package table\n\nimport \"crypto/md5\"\n\nfunc init() { md5.Sum(nil) }\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	got := map[string]policy.Feature{}
+	for _, u := range r.Uses {
+		if isFinding(u.Class) && u.Feature != nil {
+			got[u.Caller] = *u.Feature
+		}
+	}
+	want := map[string]policy.Feature{
+		"example.com/dep.MD5":        {Package: "app/internal/a", Name: "app/internal/a.helper"},
+		"app/internal/b.Run":         {Package: "app/internal/b", Name: "app/internal/b.Run"},
+		"example.com/dep/table.init": {Package: "example.com/dep/table", Name: "example.com/dep/table.init", Dependency: true},
+	}
+	if code != 1 || !maps.Equal(got, want) {
+		t.Errorf("exit code = %d, features by caller = %+v; want 1 and %+v\n%+v\n%s", code, got, want, r.Uses, stderr)
+	}
+
+	for format, line := range map[string]string{
+		"text":     "  app/internal/a: 1 use (outside-module 1)\n  app/internal/b: 1 use (outside-module 1)\n  example.com/dep/table, a dependency where the paths start: 1 use (outside-module 1)\n",
+		"markdown": "| `app/internal/a` | 1 | 0 | 1 | 0 |\n| `app/internal/b` | 1 | 0 | 1 | 0 |\n| `example.com/dep/table` (dependency) | 1 | 0 | 1 | 0 |\n",
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := exitCode(run(slices.Concat([]string{"scan", "-C", dir, "--format", format, "--gofips140", "v1.26.0"}, validatedTarget), &stdout, &stderr), &stderr); code != 1 {
+			t.Errorf("%s exit code = %d, want 1\n%s", format, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), line) {
+			t.Errorf("%s report has no lines %q\n%s", format, line, stdout.String())
+		}
+	}
+}
+
 // TestScan_implementationGuarded checks that a guarded implementation use
 // wins over an unreachable one, so the guard is reported.
 func TestScan_implementationGuarded(t *testing.T) {

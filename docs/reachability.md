@@ -178,6 +178,17 @@ A step has a `file`, `line`, and `column` where its function, function literal, 
 
 Text reports write a path as `example.com/app.main → example.com/dep.Make → (uses type) example.com/dep.T → (has method) (example.com/dep.T).Hash`, with the edge before each step that isn't a call. [Reports](reports.md) shows where each format puts paths.
 
+## Features
+
+A finding's `feature` says which part of the program brings it in, so a plan can weigh a feature against what it costs in FIPS 140-3 mode. It's set for every use whose class is a finding or that `fail_on` names, when fipsy can tell:
+
+- **A use in the scanned packages** is its own feature: its package and `caller`.
+- **A dependency's use with a path** takes the path's last step in the [owner's code](waivers.md#the-owners-code): where the owner's code hands off to the dependency. For terraform-provider-aws's OpenPGP findings that's `internal/vault/helper/pgpkeys`, and for Terraform core's Alibaba Cloud SDK findings it's `internal/backend/remote-state/oss`.
+- **A path with no step in the owner's code**, such as one from a dependency's initialization, takes its first step, with `dependency` set. golang.org/x/crypto/ssh's algorithm tables are an example: linking ssh reaches them.
+- **A dependency's use with no path**, unreachable or unproven with no summary, has none.
+
+Text and Markdown reports count the failing uses by the feature's package, most first. A step's package is the longest import path in the build that its name starts with.
+
 ## Which dependency uses fail
 
 A dependency's use fails `fipsy scan` when all of these hold:
