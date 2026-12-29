@@ -38,6 +38,8 @@ func differences(module string) map[string]difference {
 		"gcmDecryptOnly":      {rule: "gcm-nonce", result: "rejected"},
 		"ecb":                 {rule: "ecb", rules: []string{"ecb"}, result: "ok"},
 		"ecdsaSignRandomSHA1": {rule: "ecdsa-hash", rules: []string{"ecdsa-hash"}, result: "ok"},
+		// fips140=only doesn't check where a key comes from.
+		"hmacMathRandKey": {rule: "key-math-rand", rules: []string{"key-math-rand"}, result: "ok"},
 	}
 	switch module {
 	case "v1.26.0":

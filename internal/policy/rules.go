@@ -496,6 +496,7 @@ const (
 	ciphers   = "https://github.com/golang/go/blob/go1.27.5/src/crypto/cipher"
 	rsaSource = "https://github.com/golang/go/blob/go1.27.5/src/crypto/rsa/rsa.go"
 	only1000  = "fips140=only accepts any iteration count. The Security Policy requires at least 1,000."
+	sp800133  = "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf"
 )
 
 // v126 covers v1.26.0 only. Security Policy 5247 (v1.0.0 and v1.0.1) has
@@ -603,6 +604,13 @@ var useRules = []Rule{
 	unknown("ed25519-unknown", "The options aren't known statically, so fipsy can't tell whether they select Ed25519ctx: a context without a hash.", table8),
 	notAllowed("rand-custom", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides, and Go uses the caller's random source here.", table8),
 	unknown("rand-unknown", "Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it.", table8),
+	{
+		ID: "key-math-rand", Class: ClassNotAllowed, Modules: allModules,
+		Reason: "math/rand or math/rand/v2 wrote into this key, secret, or salt, and neither is an approved RBG. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one.",
+		Source: sp800133 + " SP 800-133 Rev. 2 §4",
+		Only:   "fips140=only doesn't check where a key, secret, or salt comes from.",
+	},
+	unknown("key-constant", "This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module.", sp800133+" SP 800-133 Rev. 2 §4"),
 }
 
 // Exemption is a type that implements an interface an implementation rule
@@ -793,10 +801,10 @@ var (
 const (
 	sha2v126 = "SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	sha3v126 = "SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
-	hmacv126 = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
+	hmacv126 = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)." + keyOriginNote
 	sha2v10  = "SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 	sha3v10  = "SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
-	hmacv10  = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
+	hmacv10  = "HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)." + keyOriginNote
 
 	// The standard library registers its own SHA-2 and SHA-3, which are
 	// the module's.
@@ -804,13 +812,16 @@ const (
 	v126Digest = ": the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
 	v10Digest  = ": the Message Digest service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
 
-	hkdfv126   = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)."
-	pbkdf2v126 = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7)."
+	hkdfv126   = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14)." + keyOriginNote
+	pbkdf2v126 = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7)." + keyOriginNote
 	mlkemv126  = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): the ML-KEM Key Generation, KEM Encap, and KEM Decap services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
-	hkdfv10    = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)."
-	pbkdf2v10  = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key."
+	hkdfv10    = "HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12)." + keyOriginNote
+	pbkdf2v10  = "PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and Table 12). Security Policy 5247 doesn't set the iteration count or key length, so fipsy approves only what 5581 and SP 800-132 allow, and fips140=only rejects a shorter key." + keyOriginNote
 	mlkemv10   = "ML-KEM-768 and ML-KEM-1024 (FIPS 203): ML-KEM key generation, encapsulation, and decapsulation in modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6 and §2.10). 5247's approved services have no ML-KEM row of their own. Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module."
 	forwards   = " golang.org/x/crypto forwards to the standard library at this version."
+	// keyOriginNote is where a symmetric key, an HKDF secret, or a PBKDF2
+	// salt comes from, which SP 800-133 Rev. 2 and SP 800-132 govern.
+	keyOriginNote = " A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module."
 
 	rsaKeygen     = "RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, and two primes, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
 	ecdsaKeygen   = "ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable"
@@ -837,8 +848,8 @@ const (
 	v10ECDH    = ": the Key Generation and Key Agreement services of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 12, and §2.10)." + ecdhLimits
 	ecdhLimits = " Table 8 doesn't allow a shared secret from a key a non-approved DRBG made, so a key loaded with NewPrivateKey is unassessed. §2.10 leaves deriving keys from the shared secret to the application."
 
-	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
-	aesv10  = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check."
+	aesv126 = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check." + keyOriginNote
+	aesv10  = "AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of modules v1.0.0 and v1.0.1, CAVP A6650 and A8668 (Security Policy 5247 Table 6, Table 8, Table 12, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check." + keyOriginNote
 )
 
 // approved returns an approved-service rule. With the target's module

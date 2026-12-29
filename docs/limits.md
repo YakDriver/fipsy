@@ -57,7 +57,7 @@ Other requirements are in the approved services' descriptions:
 
 - AES-GCM with random nonces: §2.7 allows at most 2³² encryptions with one key. See [aes-5581](reference/approved-services.md#aes-5581).
 - ECDH: §2.10 leaves deriving keys from the shared secret to the application. See [ecdh-5581](reference/approved-services.md#ecdh-5581).
-- Key origin: fipsy doesn't check where an ML-KEM encapsulation or decapsulation key, an Ed25519 key, or an ML-DSA key comes from, and the certificate gives no assurance for keys loaded from outside the module. See [mlkem-5581](reference/approved-services.md#mlkem-5581), [ed25519-sig-5581](reference/approved-services.md#ed25519-sig-5581), and [mldsa-sig-5581](reference/approved-services.md#mldsa-sig-5581).
+- Key origin: for an AES key, an HMAC key, an HKDF secret, and a PBKDF2 salt, fipsy reports only `math/rand` and constants ([`key-math-rand`](reference/rules.md#key-math-rand), [`key-constant`](reference/rules.md#key-constant)). It doesn't check where an ML-KEM encapsulation or decapsulation key, an Ed25519 key, or an ML-DSA key comes from, and the certificate gives no assurance for keys loaded from outside the module. See [mlkem-5581](reference/approved-services.md#mlkem-5581), [ed25519-sig-5581](reference/approved-services.md#ed25519-sig-5581), and [mldsa-sig-5581](reference/approved-services.md#mldsa-sig-5581).
 
 ## Checks fipsy doesn't have
 

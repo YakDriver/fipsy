@@ -12,8 +12,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 |---|---|---|---|---|---|---|
 | `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | no |
 | `outside-module` | Cryptography the module doesn't provide. | 4 | 0 | 0 | 0 | no |
-| `unknown` | A value that decides the class isn't known statically. | 0 | 0 | 0 | 0 | no |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 2 | 0 | 0 | 0 | no |
+| `unknown` | A value that decides the class isn't known statically. | 1 | 0 | 0 | 0 | no |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | no |
 | `approved` | An approved service of the module, with every deciding argument known and allowed. | 2 | 0 | 0 | 0 | never |
 
 Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses are a dependency's uses that run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
@@ -71,7 +71,7 @@ Packages:
 
 ## Criteria
 
-fipsy applied 0 build checks, 77 rules, and 24 approved services for module `v1.26.0`. Each cites its primary source.
+fipsy applied 0 build checks, 79 rules, and 24 approved services for module `v1.26.0`. Each cites its primary source.
 
 ### Approved services
 
@@ -83,14 +83,14 @@ A use is approved only when its function is listed here for the target's module,
 | `sha512-5581` | `crypto/sha512` | `New`, `New384`, `New512_224`, `New512_256`, `Sum384`, `Sum512`, `Sum512_224`, `Sum512_256` | SHA-2 (SHA2-224, SHA2-256, SHA2-384, SHA2-512, SHA2-512/224, SHA2-512/256): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `sha3-5581` | `crypto/sha3` | `New224`, `New256`, `New384`, `New512`, `Sum224`, `Sum256`, `Sum384`, `Sum512`, `(*SHA3).Write`, `(*SHA3).Sum`, `(*SHA3).Reset`, `(*SHA3).Size`, `(*SHA3).BlockSize` | SHA-3 (SHA3-224, SHA3-256, SHA3-384, SHA3-512): the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `hash-new-5581` | `crypto` | `Hash.New` | SHA-2 or SHA-3 from (crypto.Hash).New, which returns the implementation registered last, from a package that imports the standard library package that registers the hash, so it's registered first, in programs where no package outside the standard library registers one for it or can change the registry otherwise: the Message Digest service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `hmac-5581` | `crypto/hmac` | `New` | HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `hmac-5581` | `crypto/hmac` | `New` | HMAC with SHA-2 or SHA-3 and a key of at least 112 bits: the Message Authentication service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `shake-5581` | `crypto/sha3` | `SumSHAKE128`, `SumSHAKE256`, `(*SHAKE).Read` | SHAKE128, SHAKE256, cSHAKE128, and cSHAKE256 (FIPS 202, SP 800-185) with an output of 2 to 8,192 bytes, the lengths CAVP tested, from SumSHAKE128 or SumSHAKE256 or from a single Read of a SHAKE that nothing else reads or copies: the Extendable Output Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `x-shake-5581` | `golang.org/x/crypto/sha3` | `ShakeSum128`, `ShakeSum256` | SHAKE128 and SHAKE256 (FIPS 202) with an output of 2 to 8,192 bytes, the lengths CAVP tested: the Extendable Output Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `hkdf-5581` | `crypto/hkdf` | `Key`, `Extract`, `Expand` | HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `pbkdf2-5581` | `crypto/pbkdf2` | `Key` | PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `x-hkdf-5581` | `golang.org/x/crypto/hkdf` | `Extract` | HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `x-pbkdf2-5581` | `golang.org/x/crypto/pbkdf2` | `Key` | PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
-| `aes-5581` | `crypto/cipher` | `NewCBCEncrypter`, `NewCBCDecrypter`, `NewCTR`, `NewGCMWithRandomNonce`, `NewGCM` | AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `hkdf-5581` | `crypto/hkdf` | `Key`, `Extract`, `Expand` | HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `pbkdf2-5581` | `crypto/pbkdf2` | `Key` | PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `x-hkdf-5581` | `golang.org/x/crypto/hkdf` | `Extract` | HKDF (KDA HKDF SP 800-56Cr1) with SHA-2 or SHA-3 and a secret of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `x-pbkdf2-5581` | `golang.org/x/crypto/pbkdf2` | `Key` | PBKDF2 (SP 800-132) with SHA-2 or SHA-3, a salt of at least 128 bits, at least 1,000 iterations, and a key of at least 112 bits: the Key Derivation Function service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 14, and §2.7). A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. golang.org/x/crypto forwards to the standard library at this version. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `aes-5581` | `crypto/cipher` | `NewCBCEncrypter`, `NewCBCDecrypter`, `NewCTR`, `NewGCMWithRandomNonce`, `NewGCM` | AES-CBC and AES-CTR (SP 800-38A), and AES-GCM (SP 800-38D) with random nonces from the module or for decryption only, over a block from crypto/aes.NewCipher: the Data Encryption, Decryption service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6, Table 8, Table 14, and §2.7). §2.7 allows no more than 2³² encryptions with one key and random nonces, which fipsy doesn't check. A key, secret, or salt that fipsy traces to math/rand or to a constant isn't approved (key-math-rand, key-constant). fipsy doesn't check where any other comes from, and the certificate gives no assurance for keys loaded from outside the module. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `rsa-keygen-5581` | `crypto/rsa` | `GenerateKey`, `GenerateMultiPrimeKey` | RSA key generation (FIPS 186-5) with a 2,048-, 3,072-, or 4,096-bit modulus, the sizes CAVP tested, and two primes, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable: the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `ecdsa-keygen-5581` | `crypto/ecdsa` | `GenerateKey` | ECDSA key generation (FIPS 186-5) on P-224, P-256, P-384, or P-521, with randomness from the module's DRBG: Go ignores the caller's source in a program with cryptocustomrand off, and otherwise reads it, which is the DRBG only for crypto/rand.Reader in programs where nothing can replace that variable: the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `ed25519-keygen-5581` | `crypto/ed25519` | `GenerateKey` | EdDSA key generation (FIPS 186-5) on Ed25519 with randomness from the module's DRBG: Go reads the caller's source, and nil is the DRBG with cryptocustomrand off, while crypto/rand.Reader, which nil means with cryptocustomrand=1, is the DRBG only in programs where nothing can replace that variable: the Key Generation service of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
@@ -113,7 +113,7 @@ A use is approved only when its function is listed here for the target's module,
 </details>
 
 <details>
-<summary>77 rules</summary>
+<summary>79 rules</summary>
 
 | ID | Class | Reason | Source |
 |---|---|---|---|
@@ -191,6 +191,8 @@ A use is approved only when its function is listed here for the target's module,
 | `ed25519-unknown` | unknown | The options aren't known statically, so fipsy can't tell whether they select Ed25519ctx: a context without a hash. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `rand-custom` | not-allowed | Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides, and Go uses the caller's random source here. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `rand-unknown` | unknown | Keys and signatures need randomness from the module's DRBG, which only crypto/rand.Reader provides. fipsy can't tell whether this random source is crypto/rand.Reader, or, for a package that's in no scanned program, whether cryptocustomrand=1 makes Go use it. | [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
+| `key-math-rand` | not-allowed | math/rand or math/rand/v2 wrote into this key, secret, or salt, and neither is an approved RBG. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. | [SP 800-133 Rev. 2 §4](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf) |
+| `key-constant` | unknown | This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module. | [SP 800-133 Rev. 2 §4](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf) |
 | `hash-implementation` | unknown | A type outside the standard library implements hash.Hash. If it's a cryptographic hash or MAC, it runs outside the module. fipsy can't tell whether it is, because checksums such as CRC-32 and xxHash implement hash.Hash too. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `cipher-implementation` | unknown | A type outside the standard library implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, so it may be a cipher or mode that runs outside the module. fipsy can't tell what it computes. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `unassessed` | unassessed | No rule flags this use, but fipsy has no basis to classify it as an approved service of the module, so it hasn't judged it. | [source](https://yakdriver.github.io/fipsy/uses.html#classes) |
@@ -235,6 +237,7 @@ Every use whose class is a finding, or that the policy fails on, by position, th
 | `app/app.go:13:17` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 | `app/app.go:19:14` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 | `app/app.go:30:12` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
+| `panics/panics.go:11:12` | `unknown` | `key-constant` | `crypto/hmac.New` with `key: a constant` | This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module. [SP 800-133 Rev. 2 §4](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf) |  |  |
 | `panics/panics.go:11:21` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 
 ### Dependency paths
@@ -254,12 +257,21 @@ None.
 Where each argument of a call that argument checks read came from: the argument at the call, then the value assigned to each local variable fipsy followed, to the expression that made it. Stopped says why fipsy didn't follow the last step, as for a parameter.
 
 <details>
-<summary>unassessed: 2 arguments</summary>
+<summary>unknown: 2 arguments</summary>
 
 | Location | Rule | Function | Argument | Trace | Stopped |
 |---|---|---|---|---|---|
-| `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | hash | `sha1.New` at `panics/panics.go:11` |  |
-| `panics/panics.go:11:12` | `unassessed` | `crypto/hmac.New` | key | `[]byte("0123456789abcdef")` at `panics/panics.go:11` |  |
+| `panics/panics.go:11:12` | `key-constant` | `crypto/hmac.New` | hash | `sha1.New` at `panics/panics.go:11` |  |
+| `panics/panics.go:11:12` | `key-constant` | `crypto/hmac.New` | key | `[]byte("0123456789abcdef")` at `panics/panics.go:11` |  |
+
+</details>
+
+<details>
+<summary>unassessed: 1 argument</summary>
+
+| Location | Rule | Function | Argument | Trace | Stopped |
+|---|---|---|---|---|---|
+| `app/app.go:37:20` | `unassessed` | `crypto/aes.NewCipher` | key | `make([]byte, 16)` at `app/app.go:37` |  |
 
 </details>
 
@@ -286,8 +298,8 @@ Uses by class and what the run showed of them. A failed use is a panic's call si
 |---|---|---|---|---|
 | `not-allowed` | 0 | 0 | 0 | 0 |
 | `outside-module` | 0 | 2 | 0 | 2 |
-| `unknown` | 0 | 0 | 0 | 0 |
-| `unassessed` | 0 | 0 | 0 | 2 |
+| `unknown` | 0 | 0 | 0 | 1 |
+| `unassessed` | 0 | 0 | 0 | 1 |
 | `approved` | 1 | 0 | 0 | 1 |
 
 | Kind | Package | Tests | At | Message | Use or candidates | Run check |
@@ -318,7 +330,6 @@ By package and function. The JSON report gives each use's position.
 | Package | Rule | Function | Uses |
 |---|---|---|---|
 | `example.com/run/app` | `unassessed` | `crypto/aes.NewCipher` | 1 |
-| `example.com/run/panics` | `unassessed` | `crypto/hmac.New` | 1 |
 
 ## Exceptions
 
