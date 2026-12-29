@@ -127,6 +127,8 @@ Comments apply in every package of the owner's code, whether or not the patterns
 
 A directory that replaces a module with another path, such as a patched copy of a third party's module, isn't the owner's code: its comments are its authors'. Use waiver blocks for it.
 
+In an [implementation](reachability.md#implementations) package, even the owner's, comments don't apply and aren't checked. fipsy doesn't read its references as uses, and gives the module one use, at code it picks, so a comment can't name it. Use a waiver block.
+
 ## Dependencies
 
 A dependency's `//fipsy:waive` comments don't apply, and fipsy doesn't report them, except in the [owner's code](#the-owners-code). A waiver records the decision of the program's owner, not of a dependency's authors.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -598,6 +599,31 @@ func TestScan_implementation(t *testing.T) {
 	want := []string{"circl (github.com/cloudflare/circl/sign/ed448.PrivateKey).Public reachable"}
 	if !slices.Equal(got, want) {
 		t.Errorf("uses = %q, want %q", got, want)
+	}
+}
+
+// TestScan_implementationOwned checks that an implementation module in the
+// workspace, which is the program owner's, has its use's file named
+// relative to the scanned directory.
+func TestScan_implementationOwned(t *testing.T) {
+	t.Parallel()
+
+	dir := implModule(t, "")
+	for name, data := range map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n",
+		"go.work": "go 1.27.5\n\nuse (\n\t.\n\t./circl\n)\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, []string{"--", "."})...)
+	var got []string
+	for _, u := range r.Uses {
+		got = append(got, u.Rule+" "+u.File)
+	}
+	if want := []string{"circl circl/sign/ed448/ed448.go"}; !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
 	}
 }
 

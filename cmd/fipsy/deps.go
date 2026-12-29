@@ -86,10 +86,7 @@ func dependencyUses(dir, root string, env goEnvOverrides, paths, buildFlags []st
 		}
 		for _, act := range roots {
 			m := act.Package.Module
-			name := func(f string) string { return moduleFile(m, f) }
-			if owned[act.Package.PkgPath] {
-				name = func(f string) string { return cmp.Or(stepFile(root, act.Package, true, f), f) }
-			}
+			name := depFile(root, act.Package, owned[act.Package.PkgPath])
 			res := act.Result.(analyzer.Result)
 			for _, us := range resultUses(res) {
 				for i := range us {
@@ -118,12 +115,21 @@ func dependencyUses(dir, root string, env goEnvOverrides, paths, buildFlags []st
 				mods[moduleID(p.Module)] = true
 			}
 			if implements(p) {
-				out.impls = append(out.impls, implementationCandidates(p, acfg.Module)...)
+				out.impls = append(out.impls, implementationCandidates(p, acfg.Module, depFile(root, p, owned[p.PkgPath]))...)
 			}
 		}
 	}
 	out.packages, out.modules = paths, slices.Sorted(maps.Keys(mods))
 	return out, nil
+}
+
+// depFile returns how a file of p, a dependency, is named: within its
+// module, or as stepFile names it when p is the owner's, which owned says.
+func depFile(root string, p *packages.Package, owned bool) func(string) string {
+	if owned {
+		return func(f string) string { return cmp.Or(stepFile(root, p, true, f), f) }
+	}
+	return func(f string) string { return moduleFile(p.Module, f) }
 }
 
 // add adds outcomes to r. A dependency's uses are sorted with the scanned
@@ -175,8 +181,8 @@ func chooseAlternatives(alts []analyzer.Alternative, res reach.Result, sets []en
 // package that implements cryptography outside the module, with the rule
 // that classifies it for module version v: each declared function, each
 // function literal, and the package's initialization, which runs whenever a
-// program links it.
-func implementationCandidates(p *packages.Package, v string) []policy.Use {
+// program links it. name names p's files.
+func implementationCandidates(p *packages.Package, v string, name func(string) string) []policy.Use {
 	r, ok := policy.ImplementationRule(p.PkgPath)
 	if !ok {
 		return nil
@@ -189,7 +195,7 @@ func implementationCandidates(p *packages.Package, v string) []policy.Use {
 		at := p.Fset.Position(pos)
 		out = append(out, policy.Use{
 			Rule: r.ID, Class: r.Class, Function: owner, Caller: owner,
-			Package: p.PkgPath, Module: moduleIDOrEmpty(p.Module), File: moduleFile(p.Module, at.Filename), Line: at.Line, Column: at.Column,
+			Package: p.PkgPath, Module: moduleIDOrEmpty(p.Module), File: name(at.Filename), Line: at.Line, Column: at.Column,
 			Message: r.Reason + ". fipsy reports the rule once for the module, at its code nearest an entry point: a program can call this code through an interface, such as crypto.Signer, without naming it.",
 			Source:  r.Source, Evidence: []string{},
 		})
