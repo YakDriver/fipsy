@@ -21,7 +21,7 @@ h := sha1.Sum(key)
 A waiver comment is a line comment that starts with `//fipsy:waive`, then a space or a tab, a category, white space, and a reason. The reason is the rest of the comment.
 
 - **Line comments only.** A `/* */` comment isn't a waiver, and neither is `// fipsy:waive`, with a space after `//`. fipsy ignores both without a finding.
-- **Category.** One of these. fipsy records the category and doesn't check that it fits the use.
+- **Category.** One of these. fipsy records the category and doesn't check that it fits the use, except for `verified`.
 
   | Category | For |
   |---|---|
@@ -29,6 +29,9 @@ A waiver comment is a line comment that starts with `//fipsy:waive`, then a spac
   | `protocol` | Algorithm that a protocol requires and that protects nothing, such as the WebSocket handshake. |
   | `legacy` | Decrypting or verifying existing data. |
   | `accepted-risk` | Risk that the program's owner accepts. |
+  | `verified` | A use the program's owner checked is an approved service of the module, where fipsy couldn't decide, such as an HMAC whose key fipsy can't see. The reason gives the evidence, such as "each SigV4 signing key is 32 bytes". |
+
+  A `verified` waiver can't waive a `not-allowed` or `outside-module` use, since neither is an approved service. A comment waives the other uses on its line and is a [`waiver-invalid`](reference/rules.md#waiver-invalid) finding for those. A block is a `waiver-invalid` finding at each such use it matches, even one that another waiver waives, with the block's file and line, and the block isn't unused. Like any waiver, it doesn't make the use `approved`: reports count verified uses apart from other waived ones, and the audit summary lists them under Verified approved.
 
 - **Reason.** Required. A comment with no category, no reason, or another category is a [`waiver-invalid`](reference/rules.md#waiver-invalid) finding and waives nothing.
 - **Line.** A comment after code applies to its own line. A comment that's the first thing on its line applies to the next line. Lines are counted in the file as it is, without `//line` adjustments. A comment whose line has no use is a [`waiver-unused`](reference/rules.md#waiver-unused) finding, so one on its own line above a blank line is unused.
@@ -106,7 +109,7 @@ A problem with a waiver is one of three findings:
 
 | Rule | Problem | Where |
 |---|---|---|
-| [`waiver-invalid`](reference/rules.md#waiver-invalid) | `//fipsy:waive` comment with no category, no reason, or an unknown category. | At the comment. |
+| [`waiver-invalid`](reference/rules.md#waiver-invalid) | `//fipsy:waive` comment with no category, no reason, or an unknown category, which waives nothing. A `verified` comment or block that matches a `not-allowed` or `outside-module` use, which it doesn't waive ([Comments](#comments)). | At the comment. For a block, at the use, with the block's file and line. SARIF reports it once, at the block. |
 | [`waiver-unused`](reference/rules.md#waiver-unused) | Comment whose line has no use, or a block that matches no use in the scanned packages or their dependencies. For a block whose `package` isn't in the build, the message says so. | At the comment or block. |
 | [`waiver-expired`](reference/rules.md#waiver-expired) | Use that an expired block matches. | At the use. SARIF reports it once, at the block. |
 

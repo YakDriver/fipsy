@@ -470,8 +470,17 @@ func applyWaivers(pass *analysis.Pass, files []*ast.File, uses []policy.Use, dia
 					}
 				}
 				wp := pass.Fset.Position(c.Pos())
+				var rejected []string
 				for _, i := range matched {
+					if category == policy.CategoryVerified && !policy.Verifiable(uses[i].Class) {
+						rejected = append(rejected, uses[i].Class+" "+uses[i].Function)
+						continue
+					}
 					uses[i].Waived = &policy.Waived{Category: category, Reason: reason, File: wp.Filename, Line: wp.Line}
+				}
+				if len(rejected) > 0 {
+					slices.Sort(rejected)
+					out = append(out, finding(c, policy.RuleWaiverInvalid, policy.Unverifiable(slices.Compact(rejected))))
 				}
 			}
 		}
@@ -507,11 +516,25 @@ func applyBlocks(pass *analysis.Pass, cfg Config, uses []policy.Use, diags []ana
 				})
 				continue
 			}
-			if u.Waived == nil {
-				u.Waived = &policy.Waived{
-					Name: b.Name, Category: b.Category, Reason: b.Reason, Owner: b.Owner, Expires: b.Expires,
-					File: b.File, Line: b.Line,
-				}
+			// Whatever else waives the use, a verified block that matches
+			// one it can't waive is a finding.
+			if b.Category == policy.CategoryVerified && !policy.Verifiable(u.Class) {
+				p := pass.Fset.Position(diags[i].Pos)
+				out = append(out, waiverFinding{
+					Rule:    policy.RuleWaiverInvalid,
+					Message: fmt.Sprintf("Waiver %q is verified, so it doesn't waive %s. %s", b.Name, u.Function, policy.Unverifiable([]string{u.Class + " " + u.Function})),
+					Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
+					WaiverFile: b.File, WaiverLine: b.Line,
+					pos: diags[i].Pos,
+				})
+				continue
+			}
+			if u.Waived != nil {
+				continue
+			}
+			u.Waived = &policy.Waived{
+				Name: b.Name, Category: b.Category, Reason: b.Reason, Owner: b.Owner, Expires: b.Expires,
+				File: b.File, Line: b.Line,
 			}
 		}
 	}

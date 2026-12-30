@@ -953,6 +953,94 @@ func TestScan_archFeature(t *testing.T) {
 	}
 }
 
+// TestScan_verifiedWaiver checks the verified category: a comment and a
+// block waive an unknown HMAC, whose key fipsy can't see, the comment the
+// approved SHA-256 on its line too, and the summary counts them as
+// verified. Neither can waive an outside-module use: the
+// comment's and the block's uses stay unwaived, with a waiver-invalid
+// finding at the comment and at each of the block's uses, one that a
+// comment waives too. Nor can either waive a not-allowed use.
+func TestScan_verifiedWaiver(t *testing.T) {
+	t.Parallel()
+
+	const mainGo = "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/md5\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha1\"\n\t\"crypto/sha256\"\n\t\"os\"\n)\n\n" +
+		"func main() {\n" +
+		"\tkey := []byte(os.Getenv(\"K\"))\n" +
+		"\t_ = hmac.New(sha256.New, key) //fipsy:waive verified The key is AWS4 and a 40-byte secret.\n" +
+		"\tmd5.Sum(nil)                  //fipsy:waive verified It's fine.\n" +
+		"\tsha1.Sum(nil)\n" +
+		"\tsha1.Sum([]byte(\"x\")) //fipsy:waive legacy Old IDs.\n" +
+		"\tvar priv *rsa.PrivateKey\n" +
+		"\t_, _ = rsa.DecryptPKCS1v15(nil, priv, nil) //fipsy:waive verified Checked.\n" +
+		"\t_, _ = rsa.EncryptPKCS1v15(rand.Reader, &priv.PublicKey, nil)\n" +
+		"\tsign(key)\n" +
+		"}\n\n" +
+		"func sign(key []byte) { _ = hmac.New(sha256.New, key) }\n"
+	const hcl = "waiver \"sigv4\" {\n  package  = \"app\"\n  uses     = [\"crypto/hmac.New\"]\n  category = \"verified\"\n  reason   = \"Each SigV4 key is 32 bytes.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"ids\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"verified\"\n  reason   = \"IDs.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"pkcs1\" {\n  uses     = [\"crypto/rsa.EncryptPKCS1v15\"]\n  category = \"verified\"\n  reason   = \"Checked.\"\n  owner    = \"@team\"\n}\n"
+	// at is the line of the first line of text that has s.
+	at := func(text, s string) int {
+		t.Helper()
+
+		i := strings.Index(text, s)
+		if i < 0 {
+			t.Fatalf("no %q", s)
+		}
+		return strings.Count(text[:i], "\n") + 1
+	}
+	dir := writeTree(t, map[string]string{"go.mod": "module app\n\ngo 1.27.5\n", "main.go": mainGo, "fipsy.hcl": hcl})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	waived := map[string]string{}
+	for _, u := range r.Uses {
+		if u.Waived != nil {
+			waived[fmt.Sprintf("%s:%d", u.Function, u.Line)] = u.Waived.Category
+		}
+	}
+	hmacLine := at(mainGo, "hmac.New(sha256.New, key) //")
+	want := map[string]string{
+		fmt.Sprintf("crypto/hmac.New:%d", hmacLine):                policy.CategoryVerified,
+		fmt.Sprintf("crypto/sha256.New:%d", hmacLine):              policy.CategoryVerified,
+		fmt.Sprintf("crypto/sha1.Sum:%d", at(mainGo, "legacy")):    "legacy",
+		fmt.Sprintf("crypto/hmac.New:%d", at(mainGo, "func sign")): policy.CategoryVerified,
+	}
+	if !maps.Equal(waived, want) {
+		t.Errorf("waived = %v, want %v\n%s", waived, want, stderr)
+	}
+	var invalid []string
+	for _, w := range r.Waivers {
+		if w.Rule == policy.RuleWaiverInvalid {
+			invalid = append(invalid, fmt.Sprintf("main.go:%d %s:%d", w.Line, w.WaiverFile, w.WaiverLine))
+		}
+	}
+	slices.Sort(invalid)
+	wantInvalid := []string{
+		fmt.Sprintf("main.go:%d :0", at(mainGo, "md5.Sum")),
+		fmt.Sprintf("main.go:%d fipsy.hcl:%d", at(mainGo, "sha1.Sum(nil)"), at(hcl, `"ids"`)),
+		fmt.Sprintf("main.go:%d fipsy.hcl:%d", at(mainGo, "legacy"), at(hcl, `"ids"`)),
+		fmt.Sprintf("main.go:%d :0", at(mainGo, "DecryptPKCS1v15")),
+		fmt.Sprintf("main.go:%d fipsy.hcl:%d", at(mainGo, "EncryptPKCS1v15"), at(hcl, `"pkcs1"`)),
+	}
+	slices.Sort(wantInvalid)
+	if code != 1 || !slices.Equal(invalid, wantInvalid) {
+		t.Errorf("exit code = %d, waiver-invalid at %q; want 1 and %q\n%+v", code, invalid, wantInvalid, r.Waivers)
+	}
+	c := r.Summary[slices.IndexFunc(r.Summary, func(c classCount) bool { return c.Class == policy.ClassUnknown })]
+	if c.Waived != 2 || c.Verified != 2 {
+		t.Errorf("unknown summary = %+v, want 2 waived, 2 verified", c)
+	}
+	for format, want := range map[string]string{
+		"text":     "2 unknown (2 waived, 2 verified)",
+		"markdown": "### Verified approved\n\nUses that the program's owner checked",
+	} {
+		var stdout, stderr bytes.Buffer
+		exitCode(run(slices.Concat([]string{"scan", "-C", dir, "--format", format, "--gofips140", "v1.26.0"}, validatedTarget), &stdout, &stderr), &stderr)
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("%s report lacks %q\n%s", format, want, stdout.String())
+		}
+	}
+}
+
 // TestScan_waiverBlocks checks waiver blocks across packages: one that
 // matches a use in any scanned package isn't stale, one that matches none
 // is, and a block's file is relative to the scanned directory even above it.
@@ -1051,7 +1139,7 @@ func TestScan_uses(t *testing.T) {
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("uses = %+v, want %+v", got, tt.want)
 			}
-			wantSummary := []classCount{{"not-allowed", 0, 0, 0, 0}, {"outside-module", 1, 0, 0, 0}, {"unknown", 1, 0, 0, 0}, {"unassessed", 0, 0, 0, 0}, {"approved", 1, 0, 0, 0}}
+			wantSummary := []classCount{{Class: "not-allowed"}, {Class: "outside-module", Uses: 1}, {Class: "unknown", Uses: 1}, {Class: "unassessed"}, {Class: "approved", Uses: 1}}
 			if tt.name == "with tests" {
 				wantSummary[1].Uses = 2
 			}

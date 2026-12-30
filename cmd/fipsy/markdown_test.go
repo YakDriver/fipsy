@@ -156,7 +156,7 @@ func TestScan_markdownComplete(t *testing.T) {
 		}
 	}
 	for _, c := range r.Summary {
-		has("summary", mdCode(c.Class), md(classMeanings[c.Class]), fmt.Sprint(c.Uses), fmt.Sprint(c.Waived), fmt.Sprint(c.Unreachable), fmt.Sprint(c.Guarded))
+		has("summary", mdCode(c.Class), md(classMeanings[c.Class]), fmt.Sprint(c.Uses), fmt.Sprint(c.Waived), fmt.Sprint(c.Verified), fmt.Sprint(c.Unreachable), fmt.Sprint(c.Guarded))
 	}
 	if waived == 0 {
 		t.Error("fixture has no waived use")

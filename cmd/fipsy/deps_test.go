@@ -627,6 +627,27 @@ func TestScan_implementationOwned(t *testing.T) {
 	}
 }
 
+// TestScan_implementationVerified checks that a verified block can't waive
+// an implementation's use, which is outside-module, even after another
+// block waives it: the use keeps the first block's waiver, and the verified
+// block is a waiver-invalid finding at the use.
+func TestScan_implementationVerified(t *testing.T) {
+	t.Parallel()
+
+	hcl := "waiver \"ed448\" {\n  package  = \"github.com/cloudflare/circl/sign/ed448\"\n  category = \"legacy\"\n  reason   = \"Reads old signatures.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"checked\" {\n  package  = \"github.com/cloudflare/circl/sign/ed448\"\n  category = \"verified\"\n  reason   = \"Checked.\"\n  owner    = \"@team\"\n}\n"
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", implModule(t, hcl), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	i := slices.IndexFunc(r.Uses, func(u policy.Use) bool { return u.Package == "github.com/cloudflare/circl/sign/ed448" })
+	if i < 0 || r.Uses[i].Waived == nil || r.Uses[i].Waived.Name != "ed448" {
+		t.Fatalf("ed448 use isn't waived by ed448\n%+v\n%s", r.Uses, stderr)
+	}
+	if !slices.ContainsFunc(r.Waivers, func(w policy.WaiverFinding) bool {
+		return w.Rule == policy.RuleWaiverInvalid && w.WaiverLine == 8 && w.File == r.Uses[i].File
+	}) {
+		t.Errorf("waiver findings = %+v, want waiver-invalid for checked at the use", r.Waivers)
+	}
+}
+
 // TestScan_implementationWaiver checks that a waiver block can waive an
 // implementation's use, and that one aimed at its internal references is
 // stale, because they aren't uses.

@@ -438,10 +438,10 @@ func (r scanReport) markdown(w io.Writer) error {
 		case slices.Contains(in.FailOn, c.Class):
 			fails = "yes"
 		}
-		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Unreachable), strconv.Itoa(c.Guarded), fails})
+		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Verified), strconv.Itoa(c.Unreachable), strconv.Itoa(c.Guarded), fails})
 	}
-	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Unreachable", "Guarded", "Fails unwaived"}, rows)
-	b.WriteString("Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.\n\n")
+	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Verified", "Unreachable", "Guarded", "Fails unwaived"}, rows)
+	b.WriteString("Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.\n\n")
 
 	// Scope.
 	b.WriteString("## Scope\n\n")
@@ -640,7 +640,7 @@ func (r scanReport) markdown(w io.Writer) error {
 
 	// Exceptions.
 	b.WriteString("## Exceptions\n\n")
-	rows = nil
+	var verified, accepted [][]string
 	for _, u := range r.Uses {
 		w := u.Waived
 		if w == nil {
@@ -652,13 +652,32 @@ func (r scanReport) markdown(w io.Writer) error {
 			at = mdCode(w.Name) + " at " + at
 			owner, expires = md(w.Owner), md(w.Expires)
 		}
-		rows = append(rows, []string{at, md(w.Category), md(w.Reason), owner, expires, useLocation(u), useFunction(u), mdCode(u.Class)})
+		row := []string{at, md(w.Category), md(w.Reason), owner, expires, useLocation(u), useFunction(u), mdCode(u.Class)}
+		if w.Category == policy.CategoryVerified {
+			verified = append(verified, row)
+		} else {
+			accepted = append(accepted, row)
+		}
 	}
-	if len(rows) == 0 {
+	if len(verified)+len(accepted) == 0 {
 		b.WriteString("No use is waived.\n\n")
 	} else {
 		fmt.Fprintf(&b, "A waived use keeps its class and is listed under Results too. A waiver is a `//fipsy:waive` comment, which gives a category and a reason, or a waiver block in the config, which gives an owner and may expire. Expiry was checked against %s.\n\n", mdCode(in.Date))
-		mdTable(&b, []string{"Waiver", "Category", "Reason", "Owner", "Expires", "Use at", "Use", "Class"}, rows)
+		header := []string{"Waiver", "Category", "Reason", "Owner", "Expires", "Use at", "Use", "Class"}
+		b.WriteString("### Verified approved\n\n")
+		if len(verified) == 0 {
+			b.WriteString("None.\n\n")
+		} else {
+			b.WriteString("Uses that the program's owner checked are approved services of the module, where fipsy couldn't decide. The reason gives the evidence.\n\n")
+			mdTable(&b, header, verified)
+		}
+		b.WriteString("### Other waivers\n\n")
+		if len(accepted) == 0 {
+			b.WriteString("None.\n\n")
+		} else {
+			b.WriteString("Uses that aren't approved services, or that fipsy couldn't decide, which the program's owner accepts for the reason given.\n\n")
+			mdTable(&b, header, accepted)
+		}
 	}
 
 	kinds := []string{"declared", policy.EvidenceReferenced, policy.EvidenceReachable}

@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -263,7 +264,24 @@ func (w WaiverBlock) Expired(date string) bool {
 }
 
 // WaiverCategories are the categories a waiver can give.
-var WaiverCategories = []string{"non-security", "protocol", "legacy", "accepted-risk"}
+var WaiverCategories = []string{"non-security", "protocol", "legacy", "accepted-risk", CategoryVerified}
+
+// CategoryVerified is the waiver category for a use that the program's
+// owner checked is an approved service, which fipsy couldn't decide, such as
+// an HMAC whose key length fipsy can't see. The reason gives the evidence.
+const CategoryVerified = "verified"
+
+// Unverifiable explains that a verified waiver doesn't waive uses, each a
+// class and a function.
+func Unverifiable(uses []string) string {
+	return fmt.Sprintf("A verified waiver records that a use is an approved service, and a not-allowed or outside-module use isn't one, so it waives none of: %s. Use another category.", strings.Join(uses, ", "))
+}
+
+// Verifiable reports whether a waiver can record that a use of class is an
+// approved service. A not-allowed or outside-module use can't be one.
+func Verifiable(class string) bool {
+	return class != ClassNotAllowed && class != ClassOutsideModule
+}
 
 // Rules for problems with inline waivers.
 const (
