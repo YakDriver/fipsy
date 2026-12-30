@@ -72,13 +72,13 @@ A field the tables below call optional is left out when it's empty. Other fields
 | Field | Meaning |
 |---|---|
 | `vcs` | Optional. `git` when the scanned directory is in a git checkout. fipsy runs `git` to read it, offline. |
+| `vcs_error` | Optional. Why there's no revision when fipsy can't tell whether the directory is in a checkout, because `git` isn't on PATH, or can't read the checkout it's in. Text and Markdown then say the revision is unknown, not that the directory isn't a checkout. |
 | `revision` | Optional. The checkout's `HEAD` commit. |
 | `time` | Optional. Its commit time, in RFC 3339 and UTC. |
 | `modified` | Whether the checkout differs from `revision`, untracked files included, as `git status --porcelain` shows, which is how the go command sets `vcs.modified`. `false` outside a checkout. |
-| `files` | The main modules' `go.mod` and `go.sum`, and the workspace's `go.work` and `go.work.sum`, those that exist, each with `path` and `sha256`. Paths are named as `inputs.sources` are. |
+| `files` | The main modules' `go.mod` and `go.sum`, or with `-modfile` the modfile and its `.sum`, and the workspace's `go.work` and `go.work.sum`, those that exist, each with `path` and `sha256`. With `-overlay`, a file the overlay replaces is read from its replacement, as the go command reads it, and one it deletes isn't listed. Paths are named as `inputs.sources` are. |
 | `modules` | Each dependency module, named as `scope.dependency_modules` names it, with `sum`, its `h1:` hash in those go.sum files. A module that another version replaces has the replacement's hash. A module that a directory replaces, and one go.sum doesn't list, have no `sum`. |
 
-When `git` isn't on PATH, or a checkout's revision or status can't be read, the report has no revision and a note says why.
 
 #### target
 

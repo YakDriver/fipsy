@@ -78,7 +78,10 @@ type scanReport struct {
 type scanSubject struct {
 	// VCS is "git" when the scanned directory is in a git checkout, and
 	// otherwise empty, with no revision.
-	VCS      string `json:"vcs,omitempty"`
+	VCS string `json:"vcs,omitempty"`
+	// VCSError says why there's no revision when fipsy can't tell whether
+	// the directory is in a checkout, or can't read the one it's in.
+	VCSError string `json:"vcs_error,omitempty"`
 	Revision string `json:"revision,omitempty"`
 	// Time is the revision's commit time, in RFC 3339 and UTC.
 	Time string `json:"time,omitempty"`
@@ -97,8 +100,12 @@ type scanSubject struct {
 }
 
 // String describes the source: "git <revision> at <time>", with whether
-// the checkout has changes the revision doesn't, or "not a git checkout".
+// the checkout has changes the revision doesn't, "not a git checkout", or
+// "revision unknown" and why.
 func (s scanSubject) String() string {
+	if s.VCSError != "" {
+		return "revision unknown: " + s.VCSError
+	}
 	if s.VCS == "" {
 		return "not a git checkout"
 	}
@@ -127,10 +134,11 @@ type moduleSum struct {
 }
 
 // gitSubject returns s with the revision of the git checkout that holds
-// dir, if any. The note says why it has none when dir may be in one.
-func gitSubject(dir string, s scanSubject) (scanSubject, string) {
+// dir, if any, or with VCSError when git can't tell.
+func gitSubject(dir string, s scanSubject) scanSubject {
 	if _, err := exec.LookPath("git"); err != nil {
-		return s, "git isn't on PATH, so the subject has no revision."
+		s.VCSError = "git isn't on PATH, so fipsy can't tell whether the directory is in a checkout"
+		return s
 	}
 	git := func(args ...string) (string, error) {
 		cmd := exec.Command("git", slices.Concat([]string{"-C", dir}, args)...) //nolint:gosec // G204: fixed git subcommands and flags.
@@ -140,34 +148,93 @@ func gitSubject(dir string, s scanSubject) (scanSubject, string) {
 		return string(out), err
 	}
 	if _, err := git("rev-parse", "--git-dir"); err != nil {
-		return s, ""
+		return s
 	}
 	// The go command reads a revision the same way for vcs.revision.
 	out, err := git("-c", "log.showsignature=false", "log", "-1", "--format=%H:%ct")
 	if err != nil {
-		return s, fmt.Sprintf("The scanned directory is in a git checkout, but its revision couldn't be read, so the subject has none: %v.", err)
+		s.VCSError = "the directory is in a git checkout, but git log fails there"
+		return s
 	}
 	rev, ct, _ := strings.Cut(strings.TrimSpace(out), ":")
 	sec, err := strconv.ParseInt(ct, 10, 64)
 	if err != nil {
-		return s, fmt.Sprintf("The scanned directory is in a git checkout, but its commit time %q couldn't be read, so the subject has no revision.", ct)
+		s.VCSError = "the directory is in a git checkout, but git log gives no commit time"
+		return s
 	}
 	status, err := git("status", "--porcelain")
 	if err != nil {
-		return s, fmt.Sprintf("The scanned directory is in a git checkout, but its status couldn't be read, so the subject has no revision: %v.", err)
+		s.VCSError = "the directory is in a git checkout, but git status fails there"
+		return s
 	}
 	s.VCS, s.Revision, s.Time, s.Modified = "git", rev, time.Unix(sec, 0).UTC().Format(time.RFC3339), strings.TrimSpace(status) != ""
-	return s, ""
+	return s
+}
+
+// readOverlay returns the replacements of the last -overlay flag in flags,
+// as absolute paths, the go command's paths relative to dir, where it
+// runs. A deleted file's replacement is "".
+func readOverlay(dir string, flags []string) (map[string]string, error) {
+	file := ""
+	for _, f := range flags {
+		for _, name := range []string{"-overlay=", "--overlay="} {
+			if v, ok := strings.CutPrefix(f, name); ok {
+				file = v
+			}
+		}
+	}
+	if file == "" {
+		return nil, nil
+	}
+	abs := func(p string) string {
+		if p == "" || filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(dir, p)
+	}
+	data, err := os.ReadFile(abs(file)) //nolint:gosec // G304: the overlay the go command reads.
+	if err != nil {
+		return nil, fmt.Errorf("reading -overlay: %w", err)
+	}
+	var o struct{ Replace map[string]string }
+	if err := json.Unmarshal(data, &o); err != nil {
+		return nil, fmt.Errorf("reading -overlay %s: %w", file, err)
+	}
+	out := map[string]string{}
+	for from, to := range o.Replace {
+		out[resolvedDir(abs(from))] = abs(to)
+	}
+	return out, nil
+}
+
+// resolvedDir returns path with its directory's symlinks resolved, so two
+// spellings of a file match, such as /tmp/x and /private/tmp/x on macOS,
+// even when the file doesn't exist.
+func resolvedDir(path string) string {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return path
+	}
+	return filepath.Join(dir, filepath.Base(path))
 }
 
 // subjectFiles returns each of files that exists, with its SHA-256, named
 // relative to root as rootPath names it, sorted, and the hash of each
-// module in their go.sum files, by module path and version.
-func subjectFiles(root string, files []string) ([]config.Source, map[[2]string]string, error) {
+// module in their go.sum files, by module path and version. A file that
+// overlay replaces is read from its replacement, as the go command reads
+// it, and one it deletes doesn't exist.
+func subjectFiles(root string, files []string, overlay map[string]string) ([]config.Source, map[[2]string]string, error) {
 	out := []config.Source{}
 	sums := map[[2]string]string{}
 	for _, f := range files {
-		data, err := os.ReadFile(f) //nolint:gosec // G304: a go.mod, go.sum, go.work, or go.work.sum the go command reads.
+		read, replaced := overlay[resolvedDir(f)]
+		if replaced && read == "" {
+			continue
+		}
+		if !replaced {
+			read = f
+		}
+		data, err := os.ReadFile(read) //nolint:gosec // G304: a go.mod, go.sum, go.work, or go.work.sum the go command reads.
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -728,7 +795,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 			}
 			// It's relative to the directory with -modfile.
 			if !filepath.IsAbs(gomod) {
-				gomod = filepath.Join(*fl.dir, gomod)
+				gomod = filepath.Join(root, gomod)
 			}
 			modFiles = append(modFiles, gomod, strings.TrimSuffix(gomod, ".mod")+".sum")
 		}
@@ -796,14 +863,15 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	for name := range implMatched {
 		src.matched[name] = true
 	}
-	files, sums, err := subjectFiles(root, modFiles)
+	overlay, err := readOverlay(root, src.goflags)
 	if err != nil {
 		return scanResult{}, err
 	}
-	var note string
-	if r.Subject, note = gitSubject(root, scanSubject{Files: files, Modules: moduleSums(deps.modules, listing, sums)}); note != "" {
-		r.Notes = append(r.Notes, note)
+	files, sums, err := subjectFiles(root, modFiles, overlay)
+	if err != nil {
+		return scanResult{}, err
 	}
+	r.Subject = gitSubject(root, scanSubject{Files: files, Modules: moduleSums(deps.modules, listing, sums)})
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
 	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *fl.includeTests, g.FoldFIPS)

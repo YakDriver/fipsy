@@ -475,6 +475,79 @@ func TestScan_subject(t *testing.T) {
 	}
 }
 
+// TestScan_subjectGoFlags checks the subject's files with GOFLAGS: with
+// -modfile and a relative -C directory, they're the modfile and its .sum,
+// named relative to the scanned directory; with -overlay, a replaced
+// go.sum is hashed and read from its replacement.
+func TestScan_subjectGoFlags(t *testing.T) {
+	const sum = "example.com/m v1.0.0 h1:disk=\n"
+	const overlaid = "example.com/m v1.0.0 h1:overlay=\n"
+	tests := []struct {
+		name    string
+		goflags string
+		want    map[string]string
+	}{
+		{name: "modfile", goflags: "-modfile=alt.mod", want: map[string]string{"alt.mod": "module app\n\ngo 1.27.5\n", "alt.sum": sum}},
+		{name: "overlay", goflags: "-overlay=o.json", want: map[string]string{"go.mod": "module app\n\ngo 1.27.5\n", "go.sum": overlaid}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"go.mod":      "module app\n\ngo 1.27.5\n",
+				"go.sum":      sum,
+				"alt.mod":     "module app\n\ngo 1.27.5\n",
+				"alt.sum":     sum,
+				"overlay.sum": overlaid,
+				"main.go":     "package main\n\nfunc main() {}\n",
+			})
+			o, err := json.Marshal(map[string]map[string]string{"Replace": {"go.sum": "overlay.sum"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "o.json"), o, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, err := filepath.Rel(wd, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOFLAGS", tt.goflags)
+
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", rel, "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code == 2 {
+				t.Fatalf("exit code 2\n%s", stderr)
+			}
+			got := map[string]string{}
+			for _, f := range r.Subject.Files {
+				got[f.Path] = f.SHA256
+			}
+			want := map[string]string{}
+			for path, data := range tt.want {
+				h := sha256.Sum256([]byte(data))
+				want[path] = hex.EncodeToString(h[:])
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("files = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestGitSubject_noGit checks that without git on PATH, the subject says
+// its revision is unknown rather than that the directory isn't a checkout.
+func TestGitSubject_noGit(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	s := gitSubject(t.TempDir(), scanSubject{})
+	if s.VCS != "" || s.VCSError == "" || !strings.HasPrefix(s.String(), "revision unknown: ") {
+		t.Errorf("subject = %+v, %q; want no VCS, a VCS error, and an unknown revision", s, s)
+	}
+}
+
 // TestModuleSums checks which hash each dependency module gets: its own,
 // a version replacement's, and none for a directory replacement or a
 // module go.sum doesn't list.
