@@ -1108,6 +1108,11 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Source: [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581)
 - Covers: A method of a type outside the standard library that implements hash.Hash, unless the rule exempts the type.
 - Exempt: `github.com/cespare/xxhash/v2.Digest`, xxHash (XXH64), which its authors describe as a non-cryptographic hash. ([source](https://github.com/Cyan4973/xxHash))
+- Exempt: `github.com/klauspost/compress/zstd/internal/xxhash.Digest`, A copy of github.com/cespare/xxhash's xxHash (XXH64), a non-cryptographic hash. ([source](https://github.com/klauspost/compress/blob/v1.20.2/zstd/internal/xxhash/xxhash.go))
+- Exempt: `github.com/ulikunitz/xz.crc32Hash`, Writes the CRC-32 that it wraps, which xz makes with hash/crc32.NewIEEE, in little-endian order. ([source](https://github.com/ulikunitz/xz/blob/v0.5.15/crc.go))
+- Exempt: `github.com/ulikunitz/xz.crc64Hash`, Writes the CRC-64 that it wraps, which xz makes with hash/crc64.New, in little-endian order. ([source](https://github.com/ulikunitz/xz/blob/v0.5.15/crc.go))
+- Exempt: `github.com/ulikunitz/xz.noneHash`, xz's "none" check, which computes nothing and returns its input unchanged. ([source](https://github.com/ulikunitz/xz/blob/v0.5.15/none-check.go))
+- Exempt: `github.com/aliyun/aliyun-oss-go-sdk/oss.digest`, CRC-64, computed with hash/crc64.Update. ([source](https://github.com/aliyun/aliyun-oss-go-sdk/blob/v2.2.7/oss/crc.go))
 - Exempt: `golang.org/x/crypto/ssh.truncatingMAC`, Truncates the output of an HMAC that ssh makes with crypto/hmac.New, a use fipsy classifies where it's made. ([source](https://github.com/golang/crypto/blob/v0.59.0/ssh/mac.go))
 - Fix: Use a SHA-2 or SHA-3 hash, or HMAC with one, from the standard library. If the type is a checksum or isn't for security, waive the use as non-security.
 

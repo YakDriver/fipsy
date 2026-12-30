@@ -210,13 +210,18 @@ A use is approved only when its function is listed here for the target's module,
 </details>
 
 <details>
-<summary>3 exempt types</summary>
+<summary>8 exempt types</summary>
 
 These types implement an interface that a rule covers, but they aren't cryptography, or they only wrap cryptography that a rule classifies where it's made.
 
 | Type | Rule | Reason | Source |
 |---|---|---|---|
 | `github.com/cespare/xxhash/v2.Digest` | `hash-implementation` | xxHash (XXH64), which its authors describe as a non-cryptographic hash. | [source](https://github.com/Cyan4973/xxHash) |
+| `github.com/klauspost/compress/zstd/internal/xxhash.Digest` | `hash-implementation` | A copy of github.com/cespare/xxhash's xxHash (XXH64), a non-cryptographic hash. | [source](https://github.com/klauspost/compress/blob/v1.20.2/zstd/internal/xxhash/xxhash.go) |
+| `github.com/ulikunitz/xz.crc32Hash` | `hash-implementation` | Writes the CRC-32 that it wraps, which xz makes with hash/crc32.NewIEEE, in little-endian order. | [source](https://github.com/ulikunitz/xz/blob/v0.5.15/crc.go) |
+| `github.com/ulikunitz/xz.crc64Hash` | `hash-implementation` | Writes the CRC-64 that it wraps, which xz makes with hash/crc64.New, in little-endian order. | [source](https://github.com/ulikunitz/xz/blob/v0.5.15/crc.go) |
+| `github.com/ulikunitz/xz.noneHash` | `hash-implementation` | xz's "none" check, which computes nothing and returns its input unchanged. | [source](https://github.com/ulikunitz/xz/blob/v0.5.15/none-check.go) |
+| `github.com/aliyun/aliyun-oss-go-sdk/oss.digest` | `hash-implementation` | CRC-64, computed with hash/crc64.Update. | [source](https://github.com/aliyun/aliyun-oss-go-sdk/blob/v2.2.7/oss/crc.go) |
 | `golang.org/x/crypto/ssh.truncatingMAC` | `hash-implementation` | Truncates the output of an HMAC that ssh makes with crypto/hmac.New, a use fipsy classifies where it's made. | [source](https://github.com/golang/crypto/blob/v0.59.0/ssh/mac.go) |
 | `golang.org/x/crypto/ssh.noneCipher` | `cipher-implementation` | SSH's "none" cipher, which copies its input unchanged. | [source](https://github.com/golang/crypto/blob/v0.59.0/ssh/cipher.go) |
 
