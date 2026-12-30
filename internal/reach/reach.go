@@ -1523,18 +1523,36 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 	return r
 }
 
-// Without returns a view of g whose searches leave out the nodes whose
-// names, without a method's receiver parentheses, start with one of
-// prefixes, as if that code weren't in the program. Add every package to
-// g first.
+// Without returns a view of g whose searches leave out the code whose
+// names Under accepts for prefixes: functions, function literals, packages' initializations, and
+// guarded branches. Its types and variables stay, since other code can use
+// a value of a type, by reflection too, or read a variable, such as a
+// function value, without running that code. Add every package to g
+// first.
 func (g *Graph) Without(prefixes ...string) *Graph {
 	v := *g
 	v.without = make([]bool, len(g.names))
 	for id, name := range g.names {
-		name = strings.TrimLeft(name, "(*")
-		v.without[id] = slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+		if k := g.kinds[id]; k == KindType || k == KindVariable {
+			continue
+		}
+		v.without[id] = Under(name, prefixes)
 	}
 	return &v
+}
+
+// Under reports whether name, a node's or a path step's, without a
+// method's receiver parentheses, starts with one of prefixes. A prefix
+// ending in "." is a package's path and the dot, which matches only names
+// in that package, not in one whose path goes on past the dot, such as
+// example.com/p.v2/q's for "example.com/p.". One ending in "/" matches
+// every package below it.
+func Under(name string, prefixes []string) bool {
+	name = strings.TrimLeft(name, "(*")
+	return slices.ContainsFunc(prefixes, func(p string) bool {
+		rest, ok := strings.CutPrefix(name, p)
+		return ok && (!strings.HasSuffix(p, ".") || !strings.Contains(rest, "/"))
+	})
 }
 
 // State returns whether the entry points reach fn, a function's or

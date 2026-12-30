@@ -598,7 +598,7 @@ func (r scanReport) markdown(w io.Writer) error {
 	if len(through) == 0 {
 		b.WriteString("None.\n\n")
 	} else {
-		b.WriteString("A dependency's uses that the entry points reach only through an implementation, a package that a rule classifies as outside the module in full, by the implementation's use. Replacing or guarding it removes them, so they fail with its use and not on their own, and its waiver covers them. The JSON report gives each use's `through`.\n\n")
+		b.WriteString("A dependency's uses that the entry points reach only through an implementation, a package that a rule classifies as outside the module in full, by the implementation's use. Replacing or guarding it removes them, so they fail with its use and not on their own. The JSON report gives each use's `through`.\n\n")
 		rows = nil
 		for _, k := range slices.SortedFunc(maps.Keys(through), compareThrough) {
 			for _, u := range through[k] {

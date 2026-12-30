@@ -149,20 +149,24 @@ The use's `function` and `caller` are the candidate's name: a function's full na
 
 A package whose rule forwards some functions to the standard library, such as `golang.org/x/crypto/hkdf`, isn't an implementation ([Forwarding in golang.org/x/crypto](#forwarding-in-golangorgxcrypto)).
 
+Types outside these packages that implement `hash.Hash` or the `crypto/cipher` interfaces are [`hash-implementation`](reference/rules.md#hash-implementation) and [`cipher-implementation`](reference/rules.md#cipher-implementation) uses at their methods. They're described in [Uses and classes](uses.md#what-counts-as-a-use).
+
 ### Uses through an implementation
 
-A dependency's use that the entry points reach only through an implementation, such as terraform-provider-aws's `golang.org/x/crypto/argon2.IDKey`, which only `github.com/ProtonMail/go-crypto`'s key encryption calls, belongs to the same decision: replacing or guarding the implementation removes it. So it fails with the implementation's use, not on its own, and its `through` names that use. fipsy searches from the entry points again without an implementation's code, or the initialization of the packages that only it links, once for each implementation whose use fails and that some failing use's shortest path goes through, and a use that the search doesn't reach, or reaches only as `guarded`, is through it. A use with any other path, from an entry point or from code fipsy can't follow, fails on its own.
+A dependency's use that the entry points reach only through an implementation, such as terraform-provider-aws's `golang.org/x/crypto/argon2.IDKey`, which only `github.com/ProtonMail/go-crypto`'s key encryption calls, belongs to the same decision: replacing or guarding the implementation removes it. So it fails with the implementation's use, not on its own, and its `through` names that use.
+
+To find these uses, fipsy searches from the entry points again. The search leaves out the implementation's code: its functions, function literals, initializations, and guarded branches, and the initializations of the packages that only it links. It keeps the implementation's types and variables, since other code can use a value of its type or read its variable, such as a function value, without running its code. A use that this search doesn't reach, or reaches only as `guarded`, is through the implementation. A use with any other path, from an entry point or from code fipsy can't follow, fails on its own. fipsy searches only for an implementation that some failing use's shortest path goes through or starts at.
 
 A use is marked only when:
 
 - it's a dependency's, unwaived, `reachable` or `unproven`, and its class is in `fail_on`;
-- the implementation's use is `reachable` or `unproven` and its class is in `fail_on`, waived or not. So the implementation's use fails for both, unless a waiver covers it, and then that waiver covers both.
+- the implementation's use is unwaived, `reachable` or `unproven`, and its class is in `fail_on`. So that use fails for every use through it.
 
-An implementation's own use stands for all its code that fipsy could pick, so it's through another implementation only when none of that code is reachable without the other. A rule for a path prefix, such as `golang.org/x/crypto/openpgp/`, covers the package at its root as well. When every path to a use goes through two implementations, such as `circl` code that only `ProtonMail/go-crypto` calls, the use is through the outer one, whose own use isn't through another. An implementation whose use is through another marks nothing of its own, so no two uses fail only through each other. The implementation's use is the one for its rule with no waiver blocks, if there's one ([Implementations](#implementations)).
+A waived implementation's use marks nothing. A waiver block matches some of the implementation's code, which needn't be the code a use is reached through, so waiving it doesn't waive what it reaches: each of those uses fails on its own until a waiver covers it.
 
-On terraform-provider-aws, 8 of the 43 uses that failed before are through ProtonMail/go-crypto, which leaves 35: argon2, blake2b, cast5, circl's X25519, x/crypto/hkdf's three, and the BLAKE2s that `blake2s`'s initialization registers, which only circl imports. On Terraform core, the first 7 are, and Blowfish is through bcrypt.
+An implementation's own use stands for all the code that fipsy could pick for it ([Implementations](#implementations)), so it's through another implementation only when none of that code is reachable without the other. A rule for a path prefix, such as `golang.org/x/crypto/openpgp/`, covers the package at its root as well. When every path to a use goes through two implementations, such as `circl` code that only `ProtonMail/go-crypto` calls, the use is through the outer one, whose own use isn't through another. An implementation whose use is through another marks nothing of its own, so no two uses fail only through each other. When the implementation has several uses, one for each set of waiver blocks, `through` names the first unwaived one that's reachable or unproven.
 
-Types outside these packages that implement `hash.Hash` or the `crypto/cipher` interfaces are [`hash-implementation`](reference/rules.md#hash-implementation) and [`cipher-implementation`](reference/rules.md#cipher-implementation) uses at their methods. They're described in [Uses and classes](uses.md#what-counts-as-a-use).
+On terraform-provider-aws, 8 of the 43 uses that failed before are through ProtonMail/go-crypto, so 35 fail. They're argon2, blake2b, cast5, circl's X25519, x/crypto/hkdf's three, and the BLAKE2s that `blake2s`'s initialization registers, which only circl imports. On Terraform core, the first 7 are, and Blowfish is through bcrypt.
 
 ## Paths
 

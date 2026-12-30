@@ -547,6 +547,26 @@ func TestWithout(t *testing.T) {
 	}
 }
 
+func TestUnder(t *testing.T) {
+	t.Parallel()
+
+	prefixes := []string{"example.com/p.", "example.com/tree/"}
+	for name, want := range map[string]bool{
+		"example.com/p.F":             true,
+		"(*example.com/p.T).M":        true,
+		"example.com/p.func@p.go:1:2": true,
+		"example.com/p.v2/q.F":        false,
+		"example.com/pp.F":            false,
+		"example.com/tree/a.F":        true,
+		"example.com/tree/a/b.F":      true,
+		"example.com/treehouse.F":     false,
+	} {
+		if got := reach.Under(name, prefixes); got != want {
+			t.Errorf("Under(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 // TestMerge checks that a merged result takes, for each function, the
 // best state, and the path of the result it came from.
 func TestMerge(t *testing.T) {

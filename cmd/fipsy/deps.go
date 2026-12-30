@@ -524,13 +524,12 @@ func reachDependencies(uses []policy.Use, res reach.Result, sets []entrySet, par
 // the entry points reach only through a package that an implementation
 // rule covers, such as github.com/ProtonMail/go-crypto: replacing or
 // guarding that package removes the use. Through names the
-// implementation's use for the rule that implementationUses kept first,
-// by its blocks, so an unwaived one when there's one. A use is marked when
-// it's unwaived, reachable or unproven, and in fail_on, and the
-// implementation's use is reachable or unproven and in fail_on too, so it
-// fails for both, or its waiver covers both. A search from sets without
-// the implementation's code, and without the initialization of the
-// packages only it links, shows what only that code reaches.
+// implementation's use for the rule that implementationUses kept first
+// among the unwaived ones that are reachable or unproven and in fail_on,
+// so it fails for every use marked through it. A use is marked when it's
+// unwaived, reachable or unproven, and in fail_on. A search from sets
+// without the implementation's code, and without the initialization of
+// the packages only it links, shows what only that code reaches.
 //
 // A use reachable only through two implementations is marked with an
 // outer one, whose own use isn't through another. An implementation whose
@@ -556,7 +555,10 @@ func throughImplementations(uses, candidates []policy.Use, sets []entrySet, list
 	seen := map[string]bool{}
 	for i, u := range uses {
 		r, ok := policy.ImplementationRule(u.Package)
-		if !ok || r.ID != u.Rule || !runs(u) || seen[r.ID] {
+		// A waiver of the implementation's use covers what its blocks
+		// match, which needn't be the code a marked use is reached
+		// through, so a waived use marks nothing.
+		if !ok || r.ID != u.Rule || !runs(u) || u.Waived != nil || seen[r.ID] {
 			continue
 		}
 		seen[r.ID] = true
@@ -571,10 +573,6 @@ func throughImplementations(uses, candidates []policy.Use, sets []entrySet, list
 	for _, p := range listing {
 		byID[p.ImportPath] = p
 	}
-	in := func(name string, prefixes []string) bool {
-		name = strings.TrimLeft(name, "(*")
-		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) })
-	}
 	// only[i] are the modules, by index in mods, that every path to
 	// uses[i] goes through. A use whose shortest path, which a use that
 	// runs and is in fail_on has, neither goes through an implementation
@@ -582,7 +580,7 @@ func throughImplementations(uses, candidates []policy.Use, sets []entrySet, list
 	// it, so only the others need a search.
 	only := make([][]int, len(uses))
 	for m, mod := range mods {
-		without := withoutLinks(sets, byID, func(path string) bool { return in(path+".", mod.prefixes) })
+		without := withoutLinks(sets, byID, func(path string) bool { return reach.Under(path+".", mod.prefixes) })
 		// A path from an initialization that only the implementation
 		// links has no step in its code.
 		dropped := map[string]bool{}
@@ -599,10 +597,10 @@ func throughImplementations(uses, candidates []policy.Use, sets []entrySet, list
 		}
 		var through []int
 		for i, u := range uses {
-			if !runs(u) || in(u.Caller, mod.prefixes) || len(u.Path) == 0 {
+			if !runs(u) || reach.Under(u.Caller, mod.prefixes) || len(u.Path) == 0 {
 				continue
 			}
-			if dropped[u.Path[0].Name] || slices.ContainsFunc(u.Path, func(st policy.Step) bool { return in(st.Name, mod.prefixes) }) {
+			if dropped[u.Path[0].Name] || slices.ContainsFunc(u.Path, func(st policy.Step) bool { return reach.Under(st.Name, mod.prefixes) }) {
 				through = append(through, i)
 			}
 		}
