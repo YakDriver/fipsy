@@ -30,4 +30,9 @@ func main() {
 	lib.Wrap(lib.Generic{})
 	_ = lib.Factory()
 	lib.Declared()
+	lib.ReadElems()
+	lib.Check()
+	lib.Alias()
+	lib.CallNested()
+	lib.GetChecked()
 }

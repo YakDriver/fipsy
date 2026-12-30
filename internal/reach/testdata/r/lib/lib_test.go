@@ -22,3 +22,8 @@ func ExampleUncalled() {
 }
 
 func fromExample() {}
+
+var otherElems = map[string]func(){}
+
+// TestShare makes testShared share otherElems's storage in the test binary.
+func TestShare(t *testing.T) { testShared = otherElems }

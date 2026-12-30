@@ -2337,7 +2337,6 @@ func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *r
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("loading packages: %w", err)
 	}
-	owners := reach.Owners{}
 	var checked []*packages.Package
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
@@ -2346,21 +2345,13 @@ func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *r
 		if m := p.Module; m != nil && m.Dir == "" {
 			m.Dir = vendoredModuleDir(m.Path, p.PkgPath, p.Dir)
 		}
-		o, err := g.Add(p)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("summarizing %s: %w", p.ID, err)
-		}
-		// As within a package, //line directives can give references in
-		// two packages one position, and then neither owner is the use's.
-		for k, v := range o {
-			if prev, ok := owners[k]; ok && prev != v {
-				v = ""
-			}
-			owners[k] = v
-		}
 		if skip == nil || !skip(p) {
 			checked = append(checked, p)
 		}
+	}
+	owners, err := g.AddAll(pkgs)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	// The analyzer has no facts, so it runs only on these packages, and
 	// their dependencies need no syntax.

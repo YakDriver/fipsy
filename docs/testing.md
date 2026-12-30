@@ -39,10 +39,11 @@ Tests in `internal/policy` and `cmd/fipsy` check the rule data itself:
 
 ### Reach fixtures
 
-The reachability fixture is a small Go module, [`internal/reach/testdata/r`](https://github.com/YakDriver/fipsy/tree/main/internal/reach/testdata/r), with a `main` package and a `lib` package. `internal/reach/reach_test.go` loads it with `go/packages` and checks the [reach state](evidence.md#reach-states) of named functions, including:
+The reachability fixture is a small Go module, [`internal/reach/testdata/r`](https://github.com/YakDriver/fipsy/tree/main/internal/reach/testdata/r), with a `main` package, a `lib` package, an `ssh` package with `golang.org/x/crypto/ssh`'s algorithm tables, and a `pull` package that names a `lib` variable in a linkname. `internal/reach/reach_test.go` loads it with `go/packages` and checks the [reach state](evidence.md#reach-states) of named functions, including:
 
 - functions called, not called, and reached only through a type's methods, a field's type, a slice's pointer type, a type argument, or reflection;
-- function tables in package variables, read and unread, and stores into elements and other packages' variables;
+- function tables in package variables, read and unread, stores into elements and other packages' variables, reads that only test whether an element is there, calls in stored values, and each way a variable can share its storage;
+- `ssh`'s tables, from a program that only parses a key and one that opens a connection;
 - function literals, assembly that names a Go function, and `//go:linkname`, which makes a function unproven;
 - a function with no summary, which is unproven, and test functions, which aren't roots unless tests are entry points;
 - `crypto/fips140.Enabled()` guards, folded and not: `if` branches, statements after a taken branch that returns, `&&`, `||`, `else if`, `goto`, a shadowed `panic`, and a local variable set from the guard;

@@ -2,9 +2,10 @@ package reach_test
 
 import (
 	"go/types"
-	"maps"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/YakDriver/fipsy/internal/policy"
@@ -53,16 +54,14 @@ func loadPackages(t *testing.T, fold bool) (*reach.Graph, reach.Owners, []*packa
 		}
 		return filepath.ToSlash(rel)
 	}}
-	owners := reach.Owners{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
 			t.Fatalf("loading %s: %v", p.ID, p.Errors[0])
 		}
-		o, err := g.Add(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		maps.Copy(owners, o)
+	}
+	owners, err := g.AddAll(pkgs)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return &g, owners, pkgs
 }
@@ -89,10 +88,45 @@ func TestReach(t *testing.T) {
 		{fn: "r/lib.unread", want: policy.ReachNo},
 		{fn: "r/lib.inTable", want: policy.ReachYes},
 		{fn: "r/lib.fromBuild", want: policy.ReachYes},
-		// A store into an element counts where it's made: another
-		// variable can share the storage.
-		{fn: "r/lib.inStore", want: policy.ReachYes},
+		// A store into an element of an unexported variable whose
+		// storage only it holds is the variable's, which nothing reads.
+		{fn: "r/lib.inStore", want: policy.ReachNo},
+		{fn: "r/lib.inUnreadElems", want: policy.ReachNo},
+		{fn: "r/lib.inReadElems", want: policy.ReachYes},
+		{fn: "r/lib.inSlots", want: policy.ReachNo},
+		{fn: "r/lib.inArray", want: policy.ReachNo},
+		// A call in a stored value runs where the store is made, and
+		// the rest is the variable's.
+		{fn: "r/lib.fromCount", want: policy.ReachYes},
+		{fn: "r/lib.inSplitVar", want: policy.ReachNo},
+		{fn: "r/lib.inSplitElems", want: policy.ReachNo},
+		{fn: "r/lib.inSplitStored", want: policy.ReachNo},
+		{fn: "r/lib.inChained", want: policy.ReachYes},
+		{fn: "r/lib.inLitWithCalls", want: policy.ReachNo},
+		// Testing whether an element is there gets none.
+		{fn: "r/lib.inChecked", want: policy.ReachNo},
+		// A store into an element of a variable that can share its
+		// storage counts where it's made.
 		{fn: "r/lib.fromAlias", want: policy.ReachYes},
+		{fn: "r/lib.inExported", want: policy.ReachYes},
+		{fn: "r/lib.inReassigned", want: policy.ReachYes},
+		{fn: "r/lib.inAddressed", want: policy.ReachYes},
+		{fn: "r/lib.inRanged", want: policy.ReachYes},
+		{fn: "r/lib.inMulti", want: policy.ReachYes},
+		{fn: "r/lib.inInitMulti", want: policy.ReachYes},
+		{fn: "r/lib.inNested", want: policy.ReachYes},
+		// Getting an element isn't a test for whether it's there.
+		{fn: "r/lib.inGotten", want: policy.ReachYes},
+		{fn: "r/lib.inMethods", want: policy.ReachYes},
+		{fn: "r/lib.inReturned", want: policy.ReachYes},
+		{fn: "r/lib.inLinked", want: policy.ReachYes},
+		{fn: "r/lib.inWithCall", want: policy.ReachYes},
+		{fn: "r/lib.inAsmElems", want: policy.ReachYes},
+		// Through r/pull's linkname, code fipsy can't follow can replace
+		// the variable.
+		{fn: "r/lib.inPulledElems", want: policy.ReachUnproven},
+		// A test file of the package makes it share.
+		{fn: "r/lib.inTestShared", want: policy.ReachYes},
 		// Replacing a variable that nothing reads.
 		{fn: "r/lib.inReplaced", want: policy.ReachNo},
 		// A function literal is a node of its own.
@@ -139,7 +173,7 @@ func TestReach_testRoots(t *testing.T) {
 
 	g, _ := load(t)
 	roots := g.TestRoots()
-	if want := []string{"r/lib.TestCalled", "r/lib.ExampleUncalled"}; !slices.Equal(roots, want) {
+	if want := []string{"r/lib.TestCalled", "r/lib.ExampleUncalled", "r/lib.TestShare"}; !slices.Equal(roots, want) {
 		t.Fatalf("TestRoots() = %q, want %q", roots, want)
 	}
 	if got := g.Reach(roots).State("r/lib.fromTest"); got != policy.ReachYes {
@@ -167,6 +201,25 @@ func TestReach_owners(t *testing.T) {
 		if o == "r/lib.unreadRef" && res.State(o) != policy.ReachNo {
 			t.Errorf("reference at %+v: state %s, want unreachable", pos, res.State(o))
 		}
+	}
+	// A test file shares testShared, so in the package as in its test
+	// variant, the store into its element is init's.
+	src, err := os.ReadFile(filepath.Join("testdata", "r", "lib", "elems.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := slices.Index(strings.Split(string(src), "\n"), "\ttestShared[\"a\"] = inTestShared") + 1
+	n := 0
+	for pos, o := range owners {
+		if filepath.Base(pos.File) == "elems.go" && pos.Line == line {
+			n++
+			if o != reach.InitID("r/lib") {
+				t.Errorf("owner at %+v = %q, want r/lib.init", pos, o)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d references at elems.go:%d, want 1", n, line)
 	}
 }
 
@@ -251,6 +304,60 @@ func TestReach_fold(t *testing.T) {
 	}
 	if got := fres.Path("r/lib.legacyMode"); !slices.Equal(got, want) {
 		t.Errorf("Path(legacyMode) = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestReach_tables checks golang.org/x/crypto/ssh's algorithm tables:
+// parsing a key reaches none of the algorithms, and a connection reaches
+// those init stores, past the guard only outside FIPS 140-3 mode.
+func TestReach_tables(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		fn               string
+		parse, dial      string
+		parseKeep, dialK string
+	}{
+		{fn: "(*r/ssh.mlkem).Client", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		{fn: "r/ssh.x25519", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		{fn: "r/ssh.ecHash", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		{fn: "r/ssh.p256", parse: policy.ReachYes, dial: policy.ReachYes, parseKeep: policy.ReachYes, dialK: policy.ReachYes},
+		// A store that a guard skips counts where it's made, whether or
+		// not code reads the map.
+		{fn: "r/ssh.dhSHA1", parse: policy.ReachGuarded, dial: policy.ReachGuarded, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		{fn: "r/ssh.hmacSHA256", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		{fn: "r/ssh.newGCMCipher", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		{fn: "(r/ssh.rsaPublicKey).Type", parse: policy.ReachYes, dial: policy.ReachNo, parseKeep: policy.ReachYes, dialK: policy.ReachNo},
+	}
+	folded, _ := loadFold(t, true)
+	kept, _ := loadFold(t, false)
+	parse := []string{reach.InitID("r/ssh"), "r/ssh.ParseAuthorizedKey"}
+	dial := []string{reach.InitID("r/ssh"), "r/ssh.Dial"}
+	results := []struct {
+		name string
+		res  reach.Result
+		want func(parse, dial, parseKeep, dialKeep string) string
+	}{
+		{"folded parse", folded.Reach(parse), func(p, _, _, _ string) string { return p }},
+		{"folded dial", folded.Reach(dial), func(_, d, _, _ string) string { return d }},
+		{"unfolded parse", kept.Reach(parse), func(_, _, p, _ string) string { return p }},
+		{"unfolded dial", kept.Reach(dial), func(_, _, _, d string) string { return d }},
+	}
+	for _, tt := range tests {
+		for _, r := range results {
+			if got, want := r.res.State(tt.fn), r.want(tt.parse, tt.dial, tt.parseKeep, tt.dialK); got != want {
+				t.Errorf("%s: State(%q) = %q, want %q", r.name, tt.fn, got, want)
+			}
+		}
+	}
+	want := []policy.Step{
+		{Name: "r/ssh.Dial", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "ssh/ssh.go", Line: 101, Column: 6},
+		{Name: "r/ssh.kexAlgoMap", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "ssh/ssh.go", Line: 47, Column: 2},
+		{Name: "r/ssh.mlkem", Kind: reach.KindType, Edge: reach.EdgeUsesType},
+		{Name: "(*r/ssh.mlkem).Client", Kind: reach.KindFunction, Edge: reach.EdgeMethod, File: "ssh/ssh.go", Line: 15, Column: 15},
+	}
+	if got := results[1].res.Path("(*r/ssh.mlkem).Client"); !slices.Equal(got, want) {
+		t.Errorf("Path(Client) = %+v\nwant %+v", got, want)
 	}
 }
 
