@@ -112,6 +112,9 @@ type Graph struct {
 	// runs marks the nodes whose own code makes a call, other than to a
 	// builtin that changes nothing or a conversion.
 	runs map[int]bool
+	// shared marks the package-level variables whose storage code can
+	// get without reading them (sharedVars).
+	shared map[int]bool
 }
 
 // node returns the node for name. Functions and package-level variables
@@ -120,7 +123,7 @@ type Graph struct {
 // can have the name of a package-level function.
 func (g *Graph) node(name, kind string) int {
 	if g.ids == nil {
-		g.ids, g.typed, g.runs = map[string]int{}, map[int]bool{}, map[int]bool{}
+		g.ids, g.typed, g.runs, g.shared = map[string]int{}, map[int]bool{}, map[int]bool{}, map[int]bool{}
 	}
 	key := name
 	if kind == KindType {
@@ -182,7 +185,7 @@ type Owners map[Pos]string
 func (g *Graph) Add(p *packages.Package) (Owners, error) {
 	init := g.node(InitID(p.PkgPath), KindFunction)
 	g.body[init] = true
-	w := summarizer{g: g, info: p.TypesInfo, fset: p.Fset, pkg: p.PkgPath, owners: Owners{}, file: func(f string) string { return f }}
+	w := summarizer{g: g, info: p.TypesInfo, fset: p.Fset, pkg: p.PkgPath, owners: Owners{}, file: func(f string) string { return f }, callsFrom: -1}
 	if g.FileName != nil {
 		w.file = func(f string) string { return g.FileName(p, f) }
 	}
@@ -192,6 +195,9 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 	}
 	for _, f := range p.Syntax {
 		g.directives(p, f)
+	}
+	g.Share(p)
+	for _, f := range p.Syntax {
 		test := strings.HasSuffix(p.Fset.File(f.FileStart).Name(), "_test.go")
 		if test {
 			g.tests = append(g.tests, testRoots(p, f)...)
@@ -333,6 +339,10 @@ type summarizer struct {
 	// where a store doesn't move to a variable's node: in FIPS 140-3 mode
 	// it never happens.
 	skipped bool
+	// callsFrom, unless it's -1, is the node that the calls in a value a
+	// store puts in a variable run from, where the store is made. The
+	// rest of the value is the variable's.
+	callsFrom int
 }
 
 const fipsEnabled = "crypto/fips140.Enabled"
@@ -646,13 +656,12 @@ func (w summarizer) declare(id int, pos token.Pos) {
 }
 
 // valueSpec records what a package-level variable's initializer refers to,
-// and whether initialization calls something.
-// A call in it runs during initialization, so with one, everything the
-// initializer refers to is reachable from init: the call could use any of
-// it. Without one, only the variable holds what it refers to, so that's
-// reachable from code that refers to the variable. That keeps a table of
-// functions, such as a map of cipher constructors, from making them all
-// reachable when nothing reads the table.
+// and whether initialization calls something. A call in it runs during
+// initialization, so what the call refers to is reachable from init. Only
+// the variable holds the rest, so that's reachable from code that refers
+// to the variable (storeWalk). That keeps a table of functions, such as a
+// map of cipher constructors, from making them all reachable when nothing
+// reads the table.
 func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 	// Every variable has a declaration, whether its initializer has a
 	// call, or it has none, as a //go:linkname variable may not.
@@ -662,29 +671,40 @@ func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 		}
 	}
 	for i, e := range v.Values {
-		from := init
-		if w.hasCall(e) {
+		call := w.hasCall(e)
+		if call {
 			w.g.runs[init] = true
-		} else {
-			var vars []int
-			for j, name := range v.Names {
-				if name.Name == "_" || len(v.Values) == len(v.Names) && j != i {
-					continue
-				}
-				if obj, ok := w.info.Defs[name].(*types.Var); ok {
-					vars = append(vars, w.varNode(obj))
-				}
-			}
-			if len(vars) == 0 {
+		}
+		var vars []int
+		for j, name := range v.Names {
+			if name.Name == "_" || len(v.Values) == len(v.Names) && j != i {
 				continue
 			}
-			from = vars[0]
-			for _, other := range vars[1:] {
-				w.g.link(other, from, refers)
+			if obj, ok := w.info.Defs[name].(*types.Var); ok {
+				vars = append(vars, w.varNode(obj))
 			}
 		}
-		w.walk(from, e)
+		if len(vars) == 0 {
+			if call {
+				w.walk(init, e)
+			}
+			continue
+		}
+		for _, other := range vars[1:] {
+			w.g.link(other, vars[0], refers)
+		}
+		w.storeWalk(init, vars[0], e)
 	}
+}
+
+// storeWalk walks x, a value that code at the node from stores in the
+// variable whose node is store. Its calls run where the store is made, so
+// what they refer to, their arguments included, is from's. They can't use
+// the rest of x, which is built after they return, so that's the
+// variable's: only code that reads the variable can use it.
+func (w summarizer) storeWalk(from, store int, x ast.Expr) {
+	w.callsFrom = from
+	w.walk(store, x)
 }
 
 // pureBuiltins are the builtins that change no state, so a call to one
@@ -702,27 +722,31 @@ func (w summarizer) hasCall(n ast.Node) bool {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			tv, ok := w.info.Types[n.Fun]
-			if ok && tv.IsType() {
-				return true
-			}
-			if id, isIdent := ast.Unparen(n.Fun).(*ast.Ident); ok && tv.IsBuiltin() && isIdent && slices.Contains(pureBuiltins, id.Name) {
-				return true
-			}
-			found = true
+			// Inspect goes on to siblings, which mustn't clear it.
+			found = found || w.isCall(n)
 		}
 		return !found
 	})
 	return found
 }
 
+// isCall reports whether c calls a function, rather than being a
+// conversion or a call to a builtin in pureBuiltins.
+func (w summarizer) isCall(c *ast.CallExpr) bool {
+	tv, ok := w.info.Types[c.Fun]
+	if ok && tv.IsType() {
+		return false
+	}
+	if id, isIdent := ast.Unparen(c.Fun).(*ast.Ident); ok && tv.IsBuiltin() && isIdent && slices.Contains(pureBuiltins, id.Name) {
+		return false
+	}
+	return true
+}
+
 // storedVar returns the package-level variable of the package being
-// summarized that an assignment to lhs, v = x, replaces, or nil. A store
-// into an element or field, as in v[k] = x, isn't one: another variable can
-// share v's storage, as after alias = v, and code that reads it reads the
-// store. Another package's variable, such as http.DefaultTransport, may be
-// read by code fipsy has no summary of, so a store into it doesn't count
-// either.
+// summarized that an assignment to lhs, v = x, replaces, or nil. Another
+// package's variable, such as http.DefaultTransport, may be read by code
+// fipsy has no summary of, so a store into it doesn't count.
 func (w summarizer) storedVar(lhs ast.Expr) *types.Var {
 	id, ok := ast.Unparen(lhs).(*ast.Ident)
 	if !ok {
@@ -730,6 +754,197 @@ func (w summarizer) storedVar(lhs ast.Expr) *types.Var {
 	}
 	if v, ok := w.info.Uses[id].(*types.Var); ok && isPackageVar(v) && v.Pkg().Path() == w.pkg {
 		return v
+	}
+	return nil
+}
+
+// storedElem returns the variable and index of lhs when it's an element of
+// an unexported package-level map, slice, or array of the package being
+// summarized, v[k], that isn't shared. Only code that reads v can then get
+// what a store into the element puts there: the store is the variable's,
+// as v = x is. An exported variable can be replaced from another package,
+// as alias = v can share it, and code that reads the alias reads the
+// store, so a store into an element of either counts where it's made.
+func (w summarizer) storedElem(lhs ast.Expr) (*types.Var, ast.Expr) {
+	ix, ok := ast.Unparen(lhs).(*ast.IndexExpr)
+	if !ok {
+		return nil, nil
+	}
+	v := w.storedVar(ix.X)
+	if v == nil || v.Exported() || w.g.shared[w.g.node(varID(v), KindVariable)] {
+		return nil, nil
+	}
+	switch v.Type().Underlying().(type) {
+	case *types.Map, *types.Slice, *types.Array:
+		return v, ix.Index
+	}
+	return nil, nil
+}
+
+// AddAll adds pkgs, as packages.Load returns them, with Add, after Share
+// for each of them, and returns the owners of their references. When
+// //line directives give references in two packages one position, as in
+// one package, neither owner is the use's, so the position has none.
+func (g *Graph) AddAll(pkgs []*packages.Package) (Owners, error) {
+	for _, p := range pkgs {
+		g.Share(p)
+	}
+	owners := Owners{}
+	for _, p := range pkgs {
+		o, err := g.Add(p)
+		if err != nil {
+			return nil, fmt.Errorf("summarizing %s: %w", p.ID, err)
+		}
+		for k, v := range o {
+			if prev, ok := owners[k]; ok && prev != v {
+				v = ""
+			}
+			owners[k] = v
+		}
+	}
+	return owners, nil
+}
+
+// Share records which of p's package-level variables another variable can
+// share storage with, so that a store into one of their elements counts
+// where it's made. Add calls it before it records any store. A test file
+// can share a variable, and a package and its test variant have to agree
+// on where a store counts, or a use's owner differs between them, so
+// AddAll calls it for every package before adding any.
+func (g *Graph) Share(p *packages.Package) {
+	w := summarizer{g: g, info: p.TypesInfo, pkg: p.PkgPath}
+	for _, f := range p.Syntax {
+		w.sharedVars(p, f)
+	}
+}
+
+// sharedVars marks the package's variables whose storage f can let code get
+// without reading them. A variable whose initializer, or a value assigned
+// to it, isn't a fresh one can hold another's storage, and the assignment
+// doesn't refer to the variable. Code can replace a variable whose address
+// it takes, or that a selector names, as a method with a pointer receiver
+// does. Other aliases, such as &v[0], v[:], or w := v, come from code that
+// refers to v, so what's stored in v is reachable once that code is. Only
+// the package can assign its unexported variables, so with its other files
+// and its test files, that's all of them. Assembly that names a variable,
+// and a linkname in another package, refer to its node.
+func (w summarizer) sharedVars(p *packages.Package, f *ast.File) {
+	share := func(e ast.Expr) {
+		if v := w.storedVar(e); v != nil {
+			w.g.shared[w.g.node(varID(v), KindVariable)] = true
+		}
+	}
+	// Code fipsy can't follow can replace a variable a linkname names.
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			if fields := linkname(c.Text); len(fields) > 0 {
+				if _, ok := p.Types.Scope().Lookup(fields[0]).(*types.Var); ok {
+					w.g.shared[w.g.node(p.PkgPath+"."+fields[0], KindVariable)] = true
+				}
+			}
+		}
+	}
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, s := range gd.Specs {
+			vs, ok := s.(*ast.ValueSpec)
+			if !ok || len(vs.Values) == 0 {
+				continue
+			}
+			for i, name := range vs.Names {
+				v, ok := w.info.Defs[name].(*types.Var)
+				if !ok || len(vs.Values) == len(vs.Names) && w.fresh(vs.Values[i]) {
+					continue
+				}
+				w.g.shared[w.g.node(varID(v), KindVariable)] = true
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			// a, b = f() refers to both from the code that runs it.
+			if len(n.Lhs) != len(n.Rhs) {
+				break
+			}
+			for i, lhs := range n.Lhs {
+				if !w.fresh(n.Rhs[i]) {
+					share(lhs)
+				}
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				share(n.X)
+			}
+		case *ast.SelectorExpr:
+			share(n.X)
+		}
+		return true
+	})
+}
+
+// fresh reports whether e makes new storage: a composite literal, a call to
+// the builtin make, or nil.
+func (w summarizer) fresh(e ast.Expr) bool {
+	e = ast.Unparen(e)
+	switch e := e.(type) {
+	case *ast.CompositeLit:
+		return true
+	case *ast.CallExpr:
+		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		b, ok := w.info.Uses[id].(*types.Builtin)
+		return ok && b.Name() == "make"
+	}
+	return w.info.Types[e].IsNil()
+}
+
+// elemRead returns e as an index expression when it reads an element of a
+// package-level variable, v[k] or pkg.V[k], or nil.
+func (w summarizer) elemRead(e ast.Expr) *ast.IndexExpr {
+	ix, ok := ast.Unparen(e).(*ast.IndexExpr)
+	if !ok {
+		return nil
+	}
+	id := calledIdent(ix.X)
+	if id == nil {
+		return nil
+	}
+	if v, ok := w.info.Uses[id].(*types.Var); ok && isPackageVar(v) {
+		return ix
+	}
+	return nil
+}
+
+// presence returns the index expression that n reads only to test whether
+// an element of a package-level variable is there, or nil: _, ok := v[k],
+// and v[k] == nil or v[k] != nil. Such a read gets no element, so it
+// doesn't refer to the variable.
+func (w summarizer) presence(n ast.Node) *ast.IndexExpr {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		if len(n.Lhs) != 2 || len(n.Rhs) != 1 {
+			return nil
+		}
+		if id, ok := n.Lhs[0].(*ast.Ident); !ok || id.Name != "_" {
+			return nil
+		}
+		return w.elemRead(n.Rhs[0])
+	case *ast.BinaryExpr:
+		if n.Op != token.EQL && n.Op != token.NEQ {
+			return nil
+		}
+		if w.info.Types[n.Y].IsNil() {
+			return w.elemRead(n.X)
+		}
+		if w.info.Types[n.X].IsNil() {
+			return w.elemRead(n.Y)
+		}
 	}
 	return nil
 }
@@ -821,10 +1036,12 @@ func (g *Graph) Exported(p *packages.Package) []string {
 
 // walk records what the code in n refers to, from the node from. A function
 // literal is a node of its own, which from refers to, or calls when the
-// literal is called where it's written. An assignment of a value with no
-// call in it to one of the package's variables, v = x, records the value's
-// references from the variable instead: only code that reads the variable
-// can use them.
+// literal is called where it's written. An assignment to one of the
+// package's variables, v = x, or to an element of one that storedElem
+// allows, v[k] = x, records the references of x outside its calls from the
+// variable instead (storeWalk): only code that reads the variable can use
+// them. A read that only tests whether an element is there doesn't refer
+// to the variable.
 func (w summarizer) walk(from int, n ast.Node) {
 	g, info := w.g, w.info
 	called := map[ast.Node]bool{}
@@ -832,6 +1049,12 @@ func (w summarizer) walk(from int, n ast.Node) {
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
+			if w.callsFrom >= 0 && w.isCall(n) {
+				cw := w
+				cw.callsFrom = -1
+				cw.walk(w.callsFrom, n)
+				return false
+			}
 			switch fun := ast.Unparen(n.Fun).(type) {
 			case *ast.Ident:
 				called[fun] = true
@@ -882,25 +1105,46 @@ func (w summarizer) walk(from int, n ast.Node) {
 			// A literal outside a function declaration, in a package
 			// variable's initializer, has guards of its own.
 			lw := w
+			lw.callsFrom = -1
 			if lw.guards == nil && lw.gotos == nil {
 				lw.guards, lw.gotos = w.findGuards(n.Body), findGotos(n.Body)
 			}
 			lw.walk(lit, n.Body)
 			return false
 		case *ast.AssignStmt:
+			if ix := w.presence(n); ix != nil {
+				w.walk(from, n.Lhs[1])
+				w.walk(from, ix.Index)
+				return false
+			}
 			if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) {
 				break
 			}
 			for i, lhs := range n.Lhs {
-				v := w.storedVar(lhs)
-				if v == nil || w.skipped || w.hasCall(n.Rhs[i]) {
-					w.walk(from, lhs)
-					w.walk(from, n.Rhs[i])
+				if v := w.storedVar(lhs); v != nil && !w.skipped {
+					w.storeWalk(from, w.varNode(v), n.Rhs[i])
 					continue
 				}
-				w.walk(w.varNode(v), n.Rhs[i])
+				if v, index := w.storedElem(lhs); v != nil && !w.skipped {
+					w.walk(from, index)
+					w.storeWalk(from, w.varNode(v), n.Rhs[i])
+					continue
+				}
+				// A store into an element gets none of the variable's
+				// other elements, so it doesn't refer to the variable.
+				if ix := w.elemRead(lhs); ix != nil {
+					w.walk(from, ix.Index)
+				} else {
+					w.walk(from, lhs)
+				}
+				w.walk(from, n.Rhs[i])
 			}
 			return false
+		case *ast.BinaryExpr:
+			if ix := w.presence(n); ix != nil {
+				w.walk(from, ix.Index)
+				return false
+			}
 		case *ast.Ident:
 			if fn, ok := info.Uses[n].(*types.Func); ok && fn.Pkg() != nil {
 				p := w.fset.Position(n.Pos())
@@ -1078,14 +1322,7 @@ func (g *Graph) directives(p *packages.Package, f *ast.File) {
 				g.unproven = append(g.unproven, g.node(p.PkgPath+"."+strings.TrimSpace(name), KindFunction))
 				continue
 			}
-			rest, ok := strings.CutPrefix(c.Text, "//go:linkname ")
-			if !ok {
-				rest, ok = strings.CutPrefix(c.Text, "//go:linknamestd ")
-			}
-			if !ok {
-				continue
-			}
-			fields := strings.Fields(rest)
+			fields := linkname(c.Text)
 			if len(fields) == 0 {
 				continue
 			}
@@ -1102,6 +1339,19 @@ func (g *Graph) directives(p *packages.Package, f *ast.File) {
 			}
 		}
 	}
+}
+
+// linkname returns the arguments of comment when it's a //go:linkname or
+// //go:linknamestd directive, or nil.
+func linkname(comment string) []string {
+	rest, ok := strings.CutPrefix(comment, "//go:linkname ")
+	if !ok {
+		rest, ok = strings.CutPrefix(comment, "//go:linknamestd ")
+	}
+	if !ok {
+		return nil
+	}
+	return strings.Fields(rest)
 }
 
 // linknameID converts a linker symbol name, such as "example.com/p.F" or
