@@ -4,6 +4,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 ## Summary
 
+**Subject:** SUBJECT.
+
 **Result: fail.** The scan fails because:
 
 - 2 failures under fips140=only fail a run check.
@@ -364,6 +366,7 @@ Notes:
 
 - **fipsy:** FIPSY
 - **Go toolchain:** `go1.27.5`
+- **Subject:** SUBJECT, `go.mod` sha256:`298f00a8f9cc7b54c8d30ca14e383dbe1d70422acb9e793d7876efdb9009a49f`; go.sum hashes for 0 of 0 dependency modules, in the JSON report
 - **Workspace:** `off`
 - **Config:** `none`
 - **Policy:** fail on no class; test files excluded; required module `none`; entry points `auto` (exported)

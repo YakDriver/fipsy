@@ -1,5 +1,6 @@
 FIPSY
 Inputs: ./..., config none, date 2026-12-14
+Subject: SUBJECT, go.mod sha256:298f00a8f9cc7b54c8d30ca14e383dbe1d70422acb9e793d7876efdb9009a49f, go.sum hashes for 0 of 0 dependency modules
 Target: go1.27.5 linux/amd64, CGO_ENABLED=0, GOFIPS140=v1.26.0-cd900eea, GOAMD64=v1
 Policy: fail on no class of use, entry points auto (exported)
   Module v1.26.0: CMVP 5581 (Active, sunset 2031-11-12), CAVP A8028

@@ -265,6 +265,7 @@ func TestRun_golden(t *testing.T) {
 				doc = strings.ReplaceAll(doc, s, "FIPSY")
 			}
 			doc = strings.NewReplacer("- **CGO_ENABLED:** `1`", "- **CGO_ENABLED:** `0`", "CGO_ENABLED=1", "CGO_ENABLED=0").Replace(doc)
+			doc = subjectRE.ReplaceAllString(doc, "SUBJECT")
 			golden := filepath.Join(runFixture, "disagree."+map[format]string{formatText: "txt", formatMarkdown: "md"}[f])
 			if *update {
 				if err := os.WriteFile(golden, []byte(doc), 0o600); err != nil {

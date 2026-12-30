@@ -4,6 +4,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 ## Summary
 
+**Subject:** SUBJECT.
+
 **Result: fail.** The scan fails because:
 
 - 3 unwaived uses have a class the policy fails on (not-allowed, outside-module, unknown).
@@ -361,6 +363,7 @@ Notes:
 
 - **fipsy:** FIPSY
 - **Go toolchain:** `go1.27.5`
+- **Subject:** SUBJECT, `go.mod` sha256:`8acac60819a39d82d4573332ee9755d25b5148eed019d44b307012c8c7c5f2a7`; go.sum hashes for 0 of 1 dependency module, in the JSON report
 - **Workspace:** `off`
 - **Config:** `fipsy.hcl`, `fipsy.hcl` sha256:`cd3de6e07a20f18fb7e943e6930e778e41ff6a4a1f9d25264605153ac037ea82`
 - **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`; entry points `auto` (main)

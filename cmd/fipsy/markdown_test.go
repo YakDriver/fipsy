@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,9 +22,14 @@ func markdownFixture(name string) string {
 	return filepath.Join("testdata", "markdown", name)
 }
 
+// subjectRE matches a report's subject, which for a fixture depends on
+// the checkout of fipsy that holds it, and on whether git is on PATH.
+var subjectRE = regexp.MustCompile(`git [0-9a-f]{40,64} at [0-9TZ:-]+(, with changes the revision doesn't have)?|not a git checkout|` +
+	`revision unknown: (git isn't on PATH, so fipsy can't tell whether the directory is in a checkout|git can't tell whether the directory is in a checkout|the directory is in a git checkout, but git (log fails there|log gives no commit time|status fails there))`)
+
 // scanMarkdown runs fipsy scan with --format markdown on a fixture, and
 // returns the report, with the fipsy line, which depends on how the test was
-// built, replaced by FIPSY. CGO_ENABLED comes from the host, which tests
+// built, replaced by FIPSY, and the subject by SUBJECT. CGO_ENABLED comes from the host, which tests
 // can't set without giving up t.Parallel, and the fixtures have no cgo
 // files, so it reads 0 either way.
 func scanMarkdown(t *testing.T, dir string) (string, int) {
@@ -36,6 +42,7 @@ func scanMarkdown(t *testing.T, dir string) (string, int) {
 		t.Fatalf("exit code 2\n%s", stderr.String())
 	}
 	doc := strings.ReplaceAll(stdout.String(), md(thisFipsy().String()), "FIPSY")
+	doc = subjectRE.ReplaceAllString(doc, "SUBJECT")
 	doc = strings.NewReplacer("- **CGO_ENABLED:** `1`", "- **CGO_ENABLED:** `0`", "CGO_ENABLED=1 ", "CGO_ENABLED=0 ").Replace(doc)
 	return doc, code
 }

@@ -176,7 +176,7 @@ func TestScan_text(t *testing.T) {
 	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--date", "2026-12-14", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded, want findings")
 	}
-	if want := thisFipsy().String() + "\nInputs: ./..., config none, date 2026-12-14\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
+	if want := thisFipsy().String() + "\nInputs: ./..., config none, date 2026-12-14\nSubject: "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{
@@ -411,6 +411,239 @@ func scanJSON(t *testing.T, args ...string) (scanReport, int, string) {
 		}
 	}
 	return r, code, stderr.String()
+}
+
+// TestScan_subject checks the subject in a git checkout, clean and then
+// with an untracked file, and in a directory that isn't one, and that it
+// hashes go.mod and go.sum and gives a dependency module its go.sum hash.
+func TestScan_subject(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git:", err)
+	}
+	files := map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n",
+		"go.sum":  "example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	}
+	plain := writeTree(t, files)
+	repo := writeTree(t, files)
+	git := func(args ...string) string {
+		t.Helper()
+
+		cmd := exec.Command("git", slices.Concat([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args)...)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	rev := git("rev-parse", "HEAD")
+
+	subject := func(dir string) scanSubject {
+		t.Helper()
+
+		r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+		if code == 2 {
+			t.Fatalf("exit code 2\n%s", stderr)
+		}
+		return r.Subject
+	}
+	clean := subject(repo)
+	if clean.VCS != "git" || clean.Revision != rev || clean.Modified || clean.Time == "" {
+		t.Errorf("clean checkout: subject = %+v, want git %s, unmodified, with a time", clean, rev)
+	}
+	var paths []string
+	for _, f := range clean.Files {
+		paths = append(paths, f.Path)
+	}
+	if !slices.Equal(paths, []string{"go.mod", "go.sum"}) {
+		t.Errorf("files = %+v, want go.mod and go.sum", clean.Files)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := subject(repo); !s.Modified || s.Revision != rev {
+		t.Errorf("untracked file: subject = %+v, want modified at %s", s, rev)
+	}
+	if s := subject(plain); s.VCS != "" || s.Revision != "" || len(s.Files) != 2 {
+		t.Errorf("not a checkout: subject = %+v, want no VCS and two files", s)
+	}
+}
+
+// TestScan_subjectGoFlags checks the subject's files with GOFLAGS: with
+// -modfile and a relative -C directory, they're the modfile and its .sum,
+// named relative to the scanned directory; with -overlay, a replaced
+// go.sum is hashed and read from its replacement.
+func TestScan_subjectGoFlags(t *testing.T) {
+	const sum = "example.com/m v1.0.0 h1:disk=\n"
+	const overlaid = "example.com/m v1.0.0 h1:overlay=\n"
+	tests := []struct {
+		name    string
+		goflags string
+		want    map[string]string
+	}{
+		{name: "modfile", goflags: "-modfile=alt.mod", want: map[string]string{"alt.mod": "module app\n\ngo 1.27.5\n", "alt.sum": sum}},
+		{name: "overlay", goflags: "-overlay=o.json", want: map[string]string{"go.mod": "module app\n\ngo 1.27.5\n", "go.sum": overlaid}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"go.mod":      "module app\n\ngo 1.27.5\n",
+				"go.sum":      sum,
+				"alt.mod":     "module app\n\ngo 1.27.5\n",
+				"alt.sum":     sum,
+				"overlay.sum": overlaid,
+				"main.go":     "package main\n\nfunc main() {}\n",
+			})
+			o, err := json.Marshal(map[string]map[string]string{"Replace": {"go.sum": "overlay.sum"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "o.json"), o, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, err := filepath.Rel(wd, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOFLAGS", tt.goflags)
+
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", rel, "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code == 2 {
+				t.Fatalf("exit code 2\n%s", stderr)
+			}
+			got := map[string]string{}
+			for _, f := range r.Subject.Files {
+				got[f.Path] = f.SHA256
+			}
+			want := map[string]string{}
+			for path, data := range tt.want {
+				h := sha256.Sum256([]byte(data))
+				want[path] = hex.EncodeToString(h[:])
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("files = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestGitSubject_noGit checks that without git on PATH, the subject says
+// its revision is unknown rather than that the directory isn't a checkout.
+func TestGitSubject_noGit(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	s := gitSubject(t.TempDir(), scanSubject{})
+	if s.VCS != "" || s.VCSError == "" || !strings.HasPrefix(s.String(), "revision unknown: ") {
+		t.Errorf("subject = %+v, %q; want no VCS, a VCS error, and an unknown revision", s, s)
+	}
+}
+
+// TestGitSubject_gitFails checks that when git fails in a way that doesn't
+// say the directory isn't a checkout, here on a broken global config, the
+// subject says its revision is unknown.
+func TestGitSubject_gitFails(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git:", err)
+	}
+	bad := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(bad, []byte("[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", bad)
+
+	if s := gitSubject(t.TempDir(), scanSubject{}); s.VCSError == "" || s.VCS != "" {
+		t.Errorf("subject = %+v, want a VCS error and no VCS", s)
+	}
+}
+
+// TestSubjectFiles checks that a go.sum entry that isn't an h1: hash
+// doesn't replace one that is, and that an overlay entry for a file's
+// path through a symlinked directory doesn't apply to it: the go command
+// matches overlay paths lexically, and that one the overlay deletes isn't
+// listed.
+func TestSubjectFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.sum":      "example.com/m v1.0.0 h1:good=\nexample.com/m v1.0.0 h2:other=\n",
+		"plain.sum":   "example.com/m v1.0.0 h1:good=\n",
+		"overlay.sum": "example.com/m v1.0.0 h1:overlay=\n",
+	})
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	key := [2]string{"example.com/m", "v1.0.0"}
+	_, sums, err := subjectFiles(dir, []string{filepath.Join(dir, "go.sum")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sums[key]; got != "h1:good=" {
+		t.Errorf("hash = %q, want h1:good=", got)
+	}
+	o, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(alias, "plain.sum"): "overlay.sum"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "o.json"), o, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := readOverlay(dir, []string{"-overlay=o.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sums, err = subjectFiles(dir, []string{filepath.Join(dir, "plain.sum")}, overlay); err != nil {
+		t.Fatal(err)
+	}
+	if got := sums[key]; got != "h1:good=" {
+		t.Errorf("with an overlay entry through a symlink: hash = %q, want h1:good=", got)
+	}
+	// An overlay that deletes a file leaves it out.
+	o, err = json.Marshal(map[string]map[string]string{"Replace": {"plain.sum": ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "o.json"), o, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if overlay, err = readOverlay(dir, []string{"-overlay=o.json"}); err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := subjectFiles(dir, []string{filepath.Join(dir, "plain.sum")}, overlay)
+	if err != nil || len(files) != 0 {
+		t.Errorf("with plain.sum deleted: files = %+v, err = %v; want none", files, err)
+	}
+}
+
+// TestModuleSums checks which hash each dependency module gets: its own,
+// a version replacement's, and none for a directory replacement or a
+// module go.sum doesn't list.
+func TestModuleSums(t *testing.T) {
+	t.Parallel()
+
+	listing := []listedPackage{
+		{ImportPath: "app", Module: &listedModule{Path: "app", Main: true}},
+		{ImportPath: "a/x", Module: &listedModule{Path: "a", Version: "v1.0.0"}},
+		{ImportPath: "b/x", Module: &listedModule{Path: "b", Version: "v1.0.0", Replace: &listedModule{Path: "c", Version: "v2.0.0"}}},
+		{ImportPath: "d/x", Module: &listedModule{Path: "d", Version: "v0.0.0", Replace: &listedModule{Path: "./d"}}},
+		{ImportPath: "e/x", Module: &listedModule{Path: "e", Version: "v1.0.0"}},
+	}
+	sums := map[[2]string]string{{"a", "v1.0.0"}: "h1:a", {"b", "v1.0.0"}: "h1:b", {"c", "v2.0.0"}: "h1:c"}
+	got := moduleSums([]string{"a@v1.0.0", "b@v1.0.0 => c@v2.0.0", "d@v0.0.0 => ./d", "e@v1.0.0"}, listing, sums)
+	want := []moduleSum{{"a@v1.0.0", "h1:a"}, {"b@v1.0.0 => c@v2.0.0", "h1:c"}, {"d@v0.0.0 => ./d", ""}, {"e@v1.0.0", ""}}
+	if !slices.Equal(got, want) {
+		t.Errorf("moduleSums = %+v, want %+v", got, want)
+	}
 }
 
 // TestScan_workspace checks that in workspace mode the go.work godebug lines
