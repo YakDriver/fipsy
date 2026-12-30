@@ -697,6 +697,31 @@ var interfaceRules = []Rule{
 				Source: "https://github.com/Cyan4973/xxHash",
 			},
 			{
+				Type:   "github.com/klauspost/compress/zstd/internal/xxhash.Digest",
+				Reason: "A copy of github.com/cespare/xxhash's xxHash (XXH64), a non-cryptographic hash.",
+				Source: "https://github.com/klauspost/compress/blob/v1.20.2/zstd/internal/xxhash/xxhash.go",
+			},
+			{
+				Type:   "github.com/ulikunitz/xz.crc32Hash",
+				Reason: "Writes the CRC-32 that it wraps, which xz makes with hash/crc32.NewIEEE, in little-endian order.",
+				Source: "https://github.com/ulikunitz/xz/blob/v0.5.15/crc.go",
+			},
+			{
+				Type:   "github.com/ulikunitz/xz.crc64Hash",
+				Reason: "Writes the CRC-64 that it wraps, which xz makes with hash/crc64.New, in little-endian order.",
+				Source: "https://github.com/ulikunitz/xz/blob/v0.5.15/crc.go",
+			},
+			{
+				Type:   "github.com/ulikunitz/xz.noneHash",
+				Reason: "xz's \"none\" check, which computes nothing and returns its input unchanged.",
+				Source: "https://github.com/ulikunitz/xz/blob/v0.5.15/none-check.go",
+			},
+			{
+				Type:   "github.com/aliyun/aliyun-oss-go-sdk/oss.digest",
+				Reason: "CRC-64, computed with hash/crc64.Update.",
+				Source: "https://github.com/aliyun/aliyun-oss-go-sdk/blob/v2.2.7/oss/crc.go",
+			},
+			{
 				Type:   "golang.org/x/crypto/ssh.truncatingMAC",
 				Reason: "Truncates the output of an HMAC that ssh makes with crypto/hmac.New, a use fipsy classifies where it's made.",
 				Source: "https://github.com/golang/crypto/blob/v0.59.0/ssh/mac.go",

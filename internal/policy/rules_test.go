@@ -521,6 +521,17 @@ func TestInterfaceRule(t *testing.T) {
 		{iface: "crypto/cipher.Block", typ: "example.com/p.block", want: "cipher-implementation"},
 		{iface: "crypto/cipher.AEAD", typ: "example.com/p.aead", want: "cipher-implementation"},
 		{iface: "hash.Hash", typ: "github.com/cespare/xxhash/v2.Digest"},
+		{iface: "hash.Hash", typ: "github.com/klauspost/compress/zstd/internal/xxhash.Digest"},
+		{iface: "hash.Hash", typ: "github.com/ulikunitz/xz.crc32Hash"},
+		{iface: "hash.Hash", typ: "github.com/ulikunitz/xz.crc64Hash"},
+		{iface: "hash.Hash", typ: "github.com/ulikunitz/xz.noneHash"},
+		{iface: "hash.Hash", typ: "github.com/aliyun/aliyun-oss-go-sdk/oss.digest"},
+		// An exemption names one type, not its package or module.
+		{iface: "hash.Hash", typ: "github.com/klauspost/compress/zstd/internal/xxhash.digest", want: "hash-implementation"},
+		{iface: "hash.Hash", typ: "github.com/klauspost/compress/zstd.Digest", want: "hash-implementation"},
+		{iface: "hash.Hash", typ: "github.com/ulikunitz/xz.sha256Hash", want: "hash-implementation"},
+		{iface: "hash.Hash", typ: "github.com/aliyun/aliyun-oss-go-sdk/oss.md5Digest", want: "hash-implementation"},
+		{iface: "hash.Hash", typ: "github.com/Azure/go-ntlmssp/internal/md4.digest", want: "hash-implementation"},
 		{iface: "hash.Hash", typ: "golang.org/x/crypto/ssh.truncatingMAC"},
 		{iface: "crypto/cipher.Stream", typ: "golang.org/x/crypto/ssh.noneCipher"},
 		// An exemption is for its own rule's interfaces only.
