@@ -4,7 +4,8 @@
 
 ```hcl
 target {
-  packages  = ["./cmd/..."]
+  packages  = ["./..."]
+  exclude   = ["./internal/testutil/..."]
   goos      = "linux"
   goarch    = "amd64"
   tags      = ["netgo"]
@@ -46,7 +47,7 @@ A `fipsy.hcl` anywhere else is never read, including one in a workspace module's
 
 **Relative paths** in the file are relative to the file's directory:
 
-- `target.packages`: a relative pattern, one that is `.` or `..` or starts with `./` or `../`, names directories from the file's directory. fipsy scan rewrites it for the scanned directory, so `-C` doesn't change what it names. Other patterns, such as import paths, `all`, or `std`, are passed as written.
+- `target.packages` and `target.exclude`: a relative pattern, one that is `.` or `..` or starts with `./` or `../`, names directories from the file's directory. fipsy scan rewrites it for the scanned directory, so `-C` doesn't change what it names. Other patterns, such as import paths, `all`, or `std`, are passed as written.
 - `waiver_files`: paths with `/` as the separator, relative to the file's directory.
 
 Reports give the config's path, and its waiver files' paths, relative to the scanned directory, with each file's SHA-256 in `inputs.sources`.
@@ -58,12 +59,23 @@ The `target` block describes the build fipsy scan assumes. There can be at most 
 | Attribute | Type | Default | Effect |
 |---|---|---|---|
 | `packages` | list of strings | none, so `./...` | Package patterns fipsy scan checks when the command line names none. Patterns on the command line replace these. |
+| `exclude` | list of strings | none | Package patterns for packages to leave out of those the patterns match, such as test helpers that don't ship. They apply to patterns on the command line too. See [target.exclude](#targetexclude). |
 | `goos` | string | `go env GOOS` | GOOS for every go command fipsy scan runs. The [`platform`](reference/rules.md#platform) build check reads it. |
 | `goarch` | string | `go env GOARCH` | GOARCH for every go command fipsy scan runs. The `platform` build check reads it. |
 | `tags` | list of strings | unset, so GOFLAGS' `-tags` | Build tags. Set, even to `[]`, they replace any `-tags` in GOFLAGS: fipsy scan passes `-tags` with these tags to the go command, and the report records them. Unset, GOFLAGS' tags apply. |
 | `gofips140` | string | `go env GOFIPS140` | GOFIPS140 for every go command fipsy scan runs, which selects the module. fipsy resolves it in the toolchain's `$GOROOT/lib/fips140`, as the go command does, so an alias such as `certified` selects what it does in that Go version. `off` is unset, and `latest` selects no module fipsy knows. In fipsy-vet, it names the module the rules are checked against. |
 
 An empty string for `goos`, `goarch`, or `gofips140` leaves the value to go env. `gofips140` is checked when a command runs, not when the file loads: a malformed value, or one the toolchain doesn't have, is an error then. [The go command](commands.md#the-go-command) lists the settings that only go env sets, such as `CGO_ENABLED`.
+
+### target.exclude
+
+Go patterns can't exclude, so `exclude` names what to leave out. A package that both the patterns and `exclude` match, as `go list` matches them, isn't a scanned package:
+
+- A package that a program links is scanned as a [dependency](reachability.md#dependencies), so a use in it counts only when an entry point reaches it. A helper that only tests call, in a package that ships, stops failing, and a use the program reaches still fails.
+- An excluded main package isn't scanned, gets no build checks, and isn't an entry point.
+- An excluded package's tests aren't entry points with `include_tests`, and its exported API isn't one. A scanned package's tests that reach excluded code still count it.
+
+A pattern that matches no scanned package excludes nothing. It's an error for `exclude` to leave no package. The report lists the excluded packages in `scope.excluded` and the patterns in `inputs.exclude`.
 
 ## policy
 

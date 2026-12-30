@@ -2660,3 +2660,97 @@ func TestScan_traceTextLabels(t *testing.T) {
 		t.Errorf("text lacks %q:\n%s", want, stdout.String())
 	}
 }
+
+// TestScan_exclude checks that target.exclude makes the packages it matches
+// dependencies, so that a use in one counts only when an entry point
+// reaches it, that an excluded main package is neither scanned nor an entry
+// point, and that an excluded package's tests aren't entry points while
+// the scanned packages' tests still reach excluded code.
+func TestScan_exclude(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"go.mod":               "module app\n\ngo 1.27.5\n",
+		"cmd/app/main.go":      "package main\n\nimport \"app/lib\"\n\nfunc main() { lib.Shipped() }\n",
+		"cmd/app/main_test.go": "package main\n\nimport (\n\t\"testing\"\n\n\t\"app/testutil\"\n)\n\nfunc TestApp(t *testing.T) { testutil.Key() }\n",
+		"lib/lib.go":           "package lib\n\nimport \"crypto/md5\"\n\nfunc Shipped() { md5.Sum(nil) }\n",
+		// A helper only tests call, in a package that ships.
+		"lib/helper.go":        "package lib\n\nimport \"crypto/sha1\"\n\nfunc ForTests() { sha1.Sum(nil) }\n",
+		"lib/lib_test.go":      "package lib\n\nimport \"testing\"\n\nfunc TestForTests(t *testing.T) { ForTests() }\n",
+		"testutil/testutil.go": "package testutil\n\nimport \"crypto/des\"\n\nfunc Key() { _, _ = des.NewCipher(nil) }\n",
+		"tools/gen/main.go":    "package main\n\nimport (\n\t\"crypto/rc4\"\n\n\t\"app/lib\"\n)\n\nfunc main() {\n\t_, _ = rc4.NewCipher(nil)\n\tlib.ForTests()\n}\n",
+	}
+	failing := func(r scanReport) []string {
+		var out []string
+		for _, u := range r.failingUses() {
+			out = append(out, u.Rule)
+		}
+		slices.Sort(out)
+		return out
+	}
+	scan := func(t *testing.T, files map[string]string, args ...string) scanReport {
+		t.Helper()
+		r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, files), "--gofips140", "v1.26.0"}, validatedTarget, args)...)
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1\n%s", code, stderr)
+		}
+		return r
+	}
+
+	if got, want := failing(scan(t, files)), []string{"des", "md5", "rc4", "sha1"}; !slices.Equal(got, want) {
+		t.Errorf("without exclude: failing = %q, want %q", got, want)
+	}
+
+	files["fipsy.hcl"] = "target {\n  exclude = [\"./lib\", \"./testutil\", \"./tools/...\"]\n}\n"
+	r := scan(t, files)
+	if got, want := failing(r), []string{"md5"}; !slices.Equal(got, want) {
+		t.Errorf("failing = %q, want %q", got, want)
+	}
+	reach := map[string]string{}
+	for _, u := range r.Uses {
+		reach[u.Rule+" "+u.File] = string(u.Reach)
+	}
+	want := map[string]string{
+		"md5 lib/lib.go":           string(policy.ReachYes),
+		"sha1 lib/helper.go":       string(policy.ReachNo),
+		"des testutil/testutil.go": string(policy.ReachNo),
+	}
+	if !maps.Equal(reach, want) {
+		t.Errorf("uses = %v, want %v", reach, want)
+	}
+	if want := []string{"./lib", "./testutil", "./tools/..."}; !slices.Equal(r.Inputs.Exclude, want) {
+		t.Errorf("inputs exclude = %q, want %q", r.Inputs.Exclude, want)
+	}
+	if want := []string{"app/lib", "app/testutil", "app/tools/gen"}; !slices.Equal(r.Scope.Excluded, want) {
+		t.Errorf("scope excluded = %q, want %q", r.Scope.Excluded, want)
+	}
+	if want := []string{"app/cmd/app"}; !slices.Equal(r.Scope.Packages, want) {
+		t.Errorf("scope packages = %q, want %q", r.Scope.Packages, want)
+	}
+	// An excluded main package gets no build checks either.
+	var mains []string
+	for _, p := range r.Packages {
+		mains = append(mains, p.Package)
+	}
+	if want := []string{"app/cmd/app"}; !slices.Equal(mains, want) {
+		t.Errorf("main packages = %q, want %q", mains, want)
+	}
+	if want := []string{"app/lib", "app/testutil"}; !slices.Equal(r.Scope.Dependencies, want) {
+		t.Errorf("scope dependencies = %q, want %q", r.Scope.Dependencies, want)
+	}
+	if !slices.ContainsFunc(r.Scope.Out, func(s scopeItem) bool { return s.Item == "Source of 3 excluded packages as scanned packages" }) {
+		t.Errorf("scope out = %+v, want the excluded packages", r.Scope.Out)
+	}
+
+	// cmd/app's test reaches testutil. lib's test, which reaches ForTests,
+	// is excluded with lib.
+	if got, want := failing(scan(t, files, "--include-tests")), []string{"des", "md5"}; !slices.Equal(got, want) {
+		t.Errorf("with tests: failing = %q, want %q", got, want)
+	}
+
+	files["fipsy.hcl"] = "target {\n  exclude = [\"./...\"]\n}\n"
+	_, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, files), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 2 || !strings.Contains(stderr, "target.exclude ./... leaves none of the packages ./... matches") {
+		t.Errorf("excluding everything: exit code = %d, want 2\n%s", code, stderr)
+	}
+}

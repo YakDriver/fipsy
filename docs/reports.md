@@ -55,6 +55,7 @@ A field the tables below call optional is left out when it's empty. Other fields
 | Field | Meaning |
 |---|---|
 | `patterns` | Package patterns, from the command line, else `target.packages`, else `./...`. |
+| `exclude` | Optional. `target.exclude`'s patterns, rewritten as `patterns` are. |
 | `config` | `fipsy.hcl` that was read, relative to the scanned directory, or `""` for none. |
 | `sources` | Files the config was read from, `fipsy.hcl` and its waiver files, each with `path` and `sha256`. |
 | `fail_on` | Classes of use that fail the scan. |
@@ -113,6 +114,7 @@ A field the tables below call optional is left out when it's empty. Other fields
 | `in`, `out` | What the checks covered and what they didn't, each an `item` and a `reason`. |
 | `packages`, `modules` | Packages matching the patterns, and the Go modules that provide them. |
 | `dependencies`, `dependency_modules` | [Dependency](reachability.md#dependencies) packages, and their Go modules. |
+| `excluded` | Optional. Packages matching the patterns that [`target.exclude`](configuration.md#targetexclude) leaves out of `packages`. Those that aren't main are dependencies. |
 | `entry_points` | Kinds of [entry point](reachability.md#entry-points): `main`, `exported`, `tests`. |
 | `exported` | Optional. The packages whose exported API is an entry point. |
 

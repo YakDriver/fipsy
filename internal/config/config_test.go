@@ -28,6 +28,7 @@ func write(t *testing.T, files map[string]string) string {
 
 const full = `target {
   packages  = [".", "./cmd/...", "example.com/x/..."]
+  exclude   = ["./internal/testutil/..."]
   goos      = "linux"
   goarch    = "amd64"
   tags      = ["netgo", "osusergo"]
@@ -82,6 +83,7 @@ func TestLoad(t *testing.T) {
 		},
 		Target: config.Target{
 			Packages: []string{".", "./cmd/...", "example.com/x/..."},
+			Exclude:  []string{"./internal/testutil/..."},
 			GOOS:     "linux", GOARCH: "amd64", Tags: []string{"netgo", "osusergo"}, TagsSet: true, GOFIPS140: "v1.26.0",
 		},
 		Policy: config.Policy{Module: "v1.26.0", FailOn: []string{"not-allowed", "outside-module"}, IncludeTests: true, EntryPoints: config.EntryBoth},
@@ -90,7 +92,7 @@ func TestLoad(t *testing.T) {
 				Name: "aws-checksums", Package: "github.com/aws/aws-sdk-go-v2/service/internal/checksum",
 				Uses: []string{"crypto/md5.New", "crypto/sha1.New"}, Category: "non-security",
 				Reason: "Integrity checksums that the S3 API requires. No security is claimed.",
-				Owner:  "@YakDriver", Expires: "2027-06-30", File: path, Line: 18,
+				Owner:  "@YakDriver", Expires: "2027-06-30", File: path, Line: 19,
 			},
 			{
 				Name: "websocket", Uses: []string{"crypto/sha1.Sum"}, Category: "protocol",
@@ -106,7 +108,7 @@ func TestLoad(t *testing.T) {
 func TestConfig_Patterns(t *testing.T) {
 	t.Parallel()
 
-	dir := write(t, map[string]string{config.FileName: "target {\n  packages = [\".\", \"./cmd/...\", \"../other\", \"example.com/x\"]\n}\n"})
+	dir := write(t, map[string]string{config.FileName: "target {\n  packages = [\".\", \"./cmd/...\", \"../other\", \"example.com/x\"]\n  exclude = [\"./cmd/gen\", \"example.com/x/testutil\"]\n}\n"})
 	sub := filepath.Join(dir, "cmd")
 	if err := os.Mkdir(sub, 0o750); err != nil {
 		t.Fatal(err)
@@ -116,16 +118,16 @@ func TestConfig_Patterns(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		dir  string
-		want []string
+		dir           string
+		want, exclude []string
 	}{
-		{dir: dir, want: []string{".", "./cmd/...", "../other", "example.com/x"}},
-		{dir: sub, want: []string{"..", "./...", "../../other", "example.com/x"}},
+		{dir: dir, want: []string{".", "./cmd/...", "../other", "example.com/x"}, exclude: []string{"./cmd/gen", "example.com/x/testutil"}},
+		{dir: sub, want: []string{"..", "./...", "../../other", "example.com/x"}, exclude: []string{"./gen", "example.com/x/testutil"}},
 	}
 	for _, tt := range tests {
-		got, err := c.Patterns(tt.dir)
-		if err != nil || !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("Patterns(%s) = %q, %v; want %q", tt.dir, got, err, tt.want)
+		got, exclude, err := c.Patterns(tt.dir)
+		if err != nil || !reflect.DeepEqual(got, tt.want) || !reflect.DeepEqual(exclude, tt.exclude) {
+			t.Errorf("Patterns(%s) = %q, %q, %v; want %q, %q", tt.dir, got, exclude, err, tt.want, tt.exclude)
 		}
 	}
 }
@@ -185,6 +187,8 @@ func TestLoad_errors(t *testing.T) {
 		{name: "bad tag", files: map[string]string{config.FileName: "target {\n  tags = [\"a,b\"]\n}\n"}, want: "fipsy.hcl:2,10-17: Invalid tags"},
 		{name: "tag with a quote", files: map[string]string{config.FileName: "target {\n  tags = [\"a'b\"]\n}\n"}, want: "fipsy.hcl:2,10-17: Invalid tags"},
 		{name: "empty package", files: map[string]string{config.FileName: "target {\n  packages = [\"\"]\n}\n"}, want: "fipsy.hcl:2,14-18: Invalid packages"},
+		{name: "empty exclude", files: map[string]string{config.FileName: "target {\n  exclude = [\"./x\", \"\"]\n}\n"}, want: "fipsy.hcl:2,13-24: Invalid exclude"},
+		{name: "null exclude", files: map[string]string{config.FileName: "target {\n  exclude = null\n}\n"}, want: "fipsy.hcl:2,13-17: Invalid exclude"},
 		{name: "unknown category", files: map[string]string{config.FileName: strings.Replace(waiver, "legacy", "fine", 1)}, want: "fipsy.hcl:3,14-20: Invalid category"},
 		{name: "missing reason", files: map[string]string{config.FileName: strings.Replace(waiver, "  reason   = \"r\"\n", "", 1)}, want: "fipsy.hcl:1,"},
 		{name: "blank reason", files: map[string]string{config.FileName: strings.Replace(waiver, "\"r\"", "\" \"", 1)}, want: "fipsy.hcl:4,14-17: Invalid reason"},
