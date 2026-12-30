@@ -516,9 +516,8 @@ func applyBlocks(pass *analysis.Pass, cfg Config, uses []policy.Use, diags []ana
 				})
 				continue
 			}
-			if u.Waived != nil {
-				continue
-			}
+			// Whatever else waives the use, a verified block that matches
+			// one it can't waive is a finding.
 			if b.Category == policy.CategoryVerified && !policy.Verifiable(u.Class) {
 				p := pass.Fset.Position(diags[i].Pos)
 				out = append(out, waiverFinding{
@@ -528,6 +527,9 @@ func applyBlocks(pass *analysis.Pass, cfg Config, uses []policy.Use, diags []ana
 					WaiverFile: b.File, WaiverLine: b.Line,
 					pos: diags[i].Pos,
 				})
+				continue
+			}
+			if u.Waived != nil {
 				continue
 			}
 			u.Waived = &policy.Waived{

@@ -725,7 +725,8 @@ func TestScan_archFeature(t *testing.T) {
 // approved SHA-256 on its line too, and the summary counts them as
 // verified. Neither can waive an outside-module use: the
 // comment's and the block's uses stay unwaived, with a waiver-invalid
-// finding at the comment and at the block's use.
+// finding at the comment and at each of the block's uses, one that a
+// comment waives too.
 func TestScan_verifiedWaiver(t *testing.T) {
 	t.Parallel()
 
@@ -737,6 +738,7 @@ func TestScan_verifiedWaiver(t *testing.T) {
 			"\t_ = hmac.New(sha256.New, key) //fipsy:waive verified The key is AWS4 and a 40-byte secret.\n" +
 			"\tmd5.Sum(nil)                  //fipsy:waive verified It's fine.\n" +
 			"\tsha1.Sum(nil)\n" +
+			"\tsha1.Sum([]byte(\"x\")) //fipsy:waive legacy Old IDs.\n" +
 			"\tsign(key)\n" +
 			"}\n\n" +
 			"func sign(key []byte) { _ = hmac.New(sha256.New, key) }\n",
@@ -750,7 +752,7 @@ func TestScan_verifiedWaiver(t *testing.T) {
 			waived[fmt.Sprintf("%s:%d", u.Function, u.Line)] = u.Waived.Category
 		}
 	}
-	if want := map[string]string{"crypto/hmac.New:13": policy.CategoryVerified, "crypto/sha256.New:13": policy.CategoryVerified, "crypto/hmac.New:19": policy.CategoryVerified}; !maps.Equal(waived, want) {
+	if want := map[string]string{"crypto/hmac.New:13": policy.CategoryVerified, "crypto/sha256.New:13": policy.CategoryVerified, "crypto/sha1.Sum:16": "legacy", "crypto/hmac.New:20": policy.CategoryVerified}; !maps.Equal(waived, want) {
 		t.Errorf("waived = %v, want %v\n%s", waived, want, stderr)
 	}
 	var invalid []string
@@ -760,7 +762,7 @@ func TestScan_verifiedWaiver(t *testing.T) {
 		}
 	}
 	slices.Sort(invalid)
-	if want := []string{"main.go:14 :0", "main.go:15 fipsy.hcl:9"}; code != 1 || !slices.Equal(invalid, want) {
+	if want := []string{"main.go:14 :0", "main.go:15 fipsy.hcl:9", "main.go:16 fipsy.hcl:9"}; code != 1 || !slices.Equal(invalid, want) {
 		t.Errorf("exit code = %d, waiver-invalid at %q; want 1 and %q\n%+v", code, invalid, want, r.Waivers)
 	}
 	c := r.Summary[slices.IndexFunc(r.Summary, func(c classCount) bool { return c.Class == policy.ClassUnknown })]

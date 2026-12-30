@@ -315,9 +315,8 @@ func applyBlocks(uses []policy.Use, blocks []policy.WaiverBlock, date string) ([
 				})
 				continue
 			}
-			if u.Waived != nil {
-				continue
-			}
+			// Whatever else waives the use, a verified block that matches
+			// one it can't waive is a finding.
 			if b.Category == policy.CategoryVerified && !policy.Verifiable(u.Class) {
 				out = append(out, policy.WaiverFinding{
 					Rule:    policy.RuleWaiverInvalid,
@@ -325,6 +324,9 @@ func applyBlocks(uses []policy.Use, blocks []policy.WaiverBlock, date string) ([
 					Package: u.Package, File: u.File, Line: u.Line, Column: u.Column,
 					WaiverFile: b.File, WaiverLine: b.Line,
 				})
+				continue
+			}
+			if u.Waived != nil {
 				continue
 			}
 			u.Waived = &policy.Waived{
