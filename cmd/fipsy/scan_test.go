@@ -176,7 +176,7 @@ func TestScan_text(t *testing.T) {
 	if err := run([]string{"scan", "-C", scanFixture, "--gofips140", "v1.26.0", "--date", "2026-12-14", "--format", "text", "./..."}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded, want findings")
 	}
-	if want := thisFipsy().String() + "\nInputs: ./..., config none, date 2026-12-14\nTarget: "; !strings.HasPrefix(stdout.String(), want) {
+	if want := thisFipsy().String() + "\nInputs: ./..., config none, date 2026-12-14\nSubject: "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
 	for _, want := range []string{
@@ -411,6 +411,89 @@ func scanJSON(t *testing.T, args ...string) (scanReport, int, string) {
 		}
 	}
 	return r, code, stderr.String()
+}
+
+// TestScan_subject checks the subject in a git checkout, clean and then
+// with an untracked file, and in a directory that isn't one, and that it
+// hashes go.mod and go.sum and gives a dependency module its go.sum hash.
+func TestScan_subject(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git:", err)
+	}
+	files := map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n",
+		"go.sum":  "example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	}
+	plain := writeTree(t, files)
+	repo := writeTree(t, files)
+	git := func(args ...string) string {
+		t.Helper()
+
+		cmd := exec.Command("git", slices.Concat([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args)...)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	rev := git("rev-parse", "HEAD")
+
+	subject := func(dir string) scanSubject {
+		t.Helper()
+
+		r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+		if code == 2 {
+			t.Fatalf("exit code 2\n%s", stderr)
+		}
+		return r.Subject
+	}
+	clean := subject(repo)
+	if clean.VCS != "git" || clean.Revision != rev || clean.Modified || clean.Time == "" {
+		t.Errorf("clean checkout: subject = %+v, want git %s, unmodified, with a time", clean, rev)
+	}
+	var paths []string
+	for _, f := range clean.Files {
+		paths = append(paths, f.Path)
+	}
+	if !slices.Equal(paths, []string{"go.mod", "go.sum"}) {
+		t.Errorf("files = %+v, want go.mod and go.sum", clean.Files)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := subject(repo); !s.Modified || s.Revision != rev {
+		t.Errorf("untracked file: subject = %+v, want modified at %s", s, rev)
+	}
+	if s := subject(plain); s.VCS != "" || s.Revision != "" || len(s.Files) != 2 {
+		t.Errorf("not a checkout: subject = %+v, want no VCS and two files", s)
+	}
+}
+
+// TestModuleSums checks which hash each dependency module gets: its own,
+// a version replacement's, and none for a directory replacement or a
+// module go.sum doesn't list.
+func TestModuleSums(t *testing.T) {
+	t.Parallel()
+
+	listing := []listedPackage{
+		{ImportPath: "app", Module: &listedModule{Path: "app", Main: true}},
+		{ImportPath: "a/x", Module: &listedModule{Path: "a", Version: "v1.0.0"}},
+		{ImportPath: "b/x", Module: &listedModule{Path: "b", Version: "v1.0.0", Replace: &listedModule{Path: "c", Version: "v2.0.0"}}},
+		{ImportPath: "d/x", Module: &listedModule{Path: "d", Version: "v0.0.0", Replace: &listedModule{Path: "./d"}}},
+		{ImportPath: "e/x", Module: &listedModule{Path: "e", Version: "v1.0.0"}},
+	}
+	sums := map[[2]string]string{{"a", "v1.0.0"}: "h1:a", {"b", "v1.0.0"}: "h1:b", {"c", "v2.0.0"}: "h1:c"}
+	got := moduleSums([]string{"a@v1.0.0", "b@v1.0.0 => c@v2.0.0", "d@v0.0.0 => ./d", "e@v1.0.0"}, listing, sums)
+	want := []moduleSum{{"a@v1.0.0", "h1:a"}, {"b@v1.0.0 => c@v2.0.0", "h1:c"}, {"d@v0.0.0 => ./d", ""}, {"e@v1.0.0", ""}}
+	if !slices.Equal(got, want) {
+		t.Errorf("moduleSums = %+v, want %+v", got, want)
+	}
 }
 
 // TestScan_workspace checks that in workspace mode the go.work godebug lines

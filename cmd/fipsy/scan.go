@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -37,6 +39,9 @@ type scanReport struct {
 	// Fipsy is the fipsy that wrote the report.
 	Fipsy  fipsyInfo  `json:"fipsy"`
 	Inputs scanInputs `json:"inputs"`
+	// Subject is what the scan read: the checkout's revision, the module
+	// files, and the dependency modules' hashes.
+	Subject scanSubject `json:"subject"`
 	// Target is the build the scan assumes. DefaultGODEBUG is per package.
 	Target policy.Settings `json:"target"`
 	// Module is the module version the target's GOFIPS140 names, or nil.
@@ -66,6 +71,147 @@ type scanReport struct {
 	// uses by their result in it. A scan has neither.
 	Run             *runResult      `json:"run,omitempty"`
 	ObservedSummary []observedCount `json:"observed_summary,omitempty"`
+}
+
+// scanSubject identifies the source a scan read, so a reader can check
+// that a rerun reads the same.
+type scanSubject struct {
+	// VCS is "git" when the scanned directory is in a git checkout, and
+	// otherwise empty, with no revision.
+	VCS      string `json:"vcs,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	// Time is the revision's commit time, in RFC 3339 and UTC.
+	Time string `json:"time,omitempty"`
+	// Modified says the checkout differs from the revision, untracked
+	// files included, as git status --porcelain shows, which is how the go
+	// command sets vcs.modified.
+	Modified bool `json:"modified"`
+	// Files are the main modules' go.mod and go.sum files and the
+	// workspace's go.work and go.work.sum, those that exist, with their
+	// SHA-256, named as the config's sources are.
+	Files []config.Source `json:"files"`
+	// Modules are the dependency modules, as the scope names them, with
+	// their go.sum hash, or none for a module a directory replaces or one
+	// go.sum doesn't list.
+	Modules []moduleSum `json:"modules"`
+}
+
+// String describes the source: "git <revision> at <time>", with whether
+// the checkout has changes the revision doesn't, or "not a git checkout".
+func (s scanSubject) String() string {
+	if s.VCS == "" {
+		return "not a git checkout"
+	}
+	out := fmt.Sprintf("%s %s at %s", s.VCS, s.Revision, s.Time)
+	if s.Modified {
+		out += ", with changes the revision doesn't have"
+	}
+	return out
+}
+
+// hashed counts the modules with a go.sum hash.
+func (s scanSubject) hashed() int {
+	n := 0
+	for _, m := range s.Modules {
+		if m.Sum != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// moduleSum is a module and its go.sum hash.
+type moduleSum struct {
+	Module string `json:"module"`
+	Sum    string `json:"sum,omitempty"`
+}
+
+// gitSubject returns s with the revision of the git checkout that holds
+// dir, if any. The note says why it has none when dir may be in one.
+func gitSubject(dir string, s scanSubject) (scanSubject, string) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return s, "git isn't on PATH, so the subject has no revision."
+	}
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", slices.Concat([]string{"-C", dir}, args)...) //nolint:gosec // G204: fixed git subcommands and flags.
+		// Don't take the index lock: a scan only reads the checkout.
+		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	if _, err := git("rev-parse", "--git-dir"); err != nil {
+		return s, ""
+	}
+	// The go command reads a revision the same way for vcs.revision.
+	out, err := git("-c", "log.showsignature=false", "log", "-1", "--format=%H:%ct")
+	if err != nil {
+		return s, fmt.Sprintf("The scanned directory is in a git checkout, but its revision couldn't be read, so the subject has none: %v.", err)
+	}
+	rev, ct, _ := strings.Cut(strings.TrimSpace(out), ":")
+	sec, err := strconv.ParseInt(ct, 10, 64)
+	if err != nil {
+		return s, fmt.Sprintf("The scanned directory is in a git checkout, but its commit time %q couldn't be read, so the subject has no revision.", ct)
+	}
+	status, err := git("status", "--porcelain")
+	if err != nil {
+		return s, fmt.Sprintf("The scanned directory is in a git checkout, but its status couldn't be read, so the subject has no revision: %v.", err)
+	}
+	s.VCS, s.Revision, s.Time, s.Modified = "git", rev, time.Unix(sec, 0).UTC().Format(time.RFC3339), strings.TrimSpace(status) != ""
+	return s, ""
+}
+
+// subjectFiles returns each of files that exists, with its SHA-256, named
+// relative to root as rootPath names it, sorted, and the hash of each
+// module in their go.sum files, by module path and version.
+func subjectFiles(root string, files []string) ([]config.Source, map[[2]string]string, error) {
+	out := []config.Source{}
+	sums := map[[2]string]string{}
+	for _, f := range files {
+		data, err := os.ReadFile(f) //nolint:gosec // G304: a go.mod, go.sum, go.work, or go.work.sum the go command reads.
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		sum := sha256.Sum256(data)
+		out = append(out, config.Source{Path: rootPath(root, f), SHA256: hex.EncodeToString(sum[:])})
+		if !strings.HasSuffix(f, ".sum") {
+			continue
+		}
+		for line := range strings.Lines(string(data)) {
+			if fields := strings.Fields(line); len(fields) == 3 && !strings.HasSuffix(fields[1], "/go.mod") {
+				sums[[2]string{fields[0], fields[1]}] = fields[2]
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b config.Source) int { return strings.Compare(a.Path, b.Path) })
+	return out, sums, nil
+}
+
+// moduleSums returns each of mods, dependency modules as moduleID names
+// them, with its hash in sums, which is the replacement's for a module
+// replaced by another version, and none for one a directory replaces.
+func moduleSums(mods []string, listing []listedPackage, sums map[[2]string]string) []moduleSum {
+	byID := map[string]string{}
+	for _, p := range listing {
+		m := p.Module
+		if m == nil || m.Main {
+			continue
+		}
+		pm := &packages.Module{Path: m.Path, Version: m.Version}
+		key := [2]string{m.Path, m.Version}
+		if r := m.Replace; r != nil {
+			pm.Replace = &packages.Module{Path: r.Path, Version: r.Version}
+			key = [2]string{r.Path, r.Version}
+		}
+		byID[moduleID(pm)] = sums[key]
+	}
+	out := []moduleSum{}
+	for _, id := range mods {
+		out = append(out, moduleSum{Module: id, Sum: byID[id]})
+	}
+	return out
 }
 
 // classCount is how many uses have a class, how many of those are waived,
@@ -567,13 +713,28 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 		})}
 	// A workspace module that links no package isn't in the listing, but
 	// a submodule of it can be.
-	var mains []string
+	// The subject's files are theirs too: each one's go.mod and go.sum.
+	var mains, modFiles []string
 	if workspace != "" || goDebugFile != "" {
-		out, err := goCommand(*fl.dir, env, "list", "-m", "-f", "{{.Path}}")
+		out, err := goCommand(*fl.dir, env, "list", "-m", "-f", "{{.Path}}\t{{.GoMod}}")
 		if err != nil {
 			return scanResult{}, err
 		}
-		mains = strings.Fields(string(out))
+		for line := range strings.Lines(string(out)) {
+			path, gomod, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+			mains = append(mains, path)
+			if gomod == "" {
+				continue
+			}
+			// It's relative to the directory with -modfile.
+			if !filepath.IsAbs(gomod) {
+				gomod = filepath.Join(*fl.dir, gomod)
+			}
+			modFiles = append(modFiles, gomod, strings.TrimSuffix(gomod, ".mod")+".sum")
+		}
+	}
+	if workspace != "" {
+		modFiles = append(modFiles, workspace, workspace+".sum")
 	}
 	owned := ownedPackages(listing, mains)
 	g.FileName = func(p *packages.Package, file string) string { return stepFile(root, p, owned[p.PkgPath], file) }
@@ -634,6 +795,14 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	}
 	for name := range implMatched {
 		src.matched[name] = true
+	}
+	files, sums, err := subjectFiles(root, modFiles)
+	if err != nil {
+		return scanResult{}, err
+	}
+	var note string
+	if r.Subject, note = gitSubject(root, scanSubject{Files: files, Modules: moduleSums(deps.modules, listing, sums)}); note != "" {
+		r.Notes = append(r.Notes, note)
 	}
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
@@ -796,6 +965,11 @@ func (r scanReport) text(w io.Writer) error {
 	}
 	fmt.Fprintf(&b, ", date %s", in.Date)
 	b.WriteString("\n")
+	fmt.Fprintf(&b, "Subject: %s", r.Subject)
+	for _, f := range r.Subject.Files {
+		fmt.Fprintf(&b, ", %s sha256:%s", f.Path, f.SHA256)
+	}
+	fmt.Fprintf(&b, ", go.sum hashes for %d of %s\n", r.Subject.hashed(), count(len(r.Subject.Modules), "dependency module"))
 	fmt.Fprintf(&b, "Target: %s %s/%s, CGO_ENABLED=%s, GOFIPS140=%s", t.GoVersion, t.GOOS, t.GOARCH, t.CGOEnabled, orUnset(t.GOFIPS140))
 	if t.GOEXPERIMENT != "" {
 		fmt.Fprintf(&b, ", GOEXPERIMENT=%s", t.GOEXPERIMENT)

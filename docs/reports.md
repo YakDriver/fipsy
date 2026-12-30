@@ -38,6 +38,7 @@ A field the tables below call optional is left out when it's empty. Other fields
 | `schema` | `2`. |
 | `fipsy` | fipsy that wrote the report ([fipsy](#fipsy)). |
 | `inputs` | What the scan was given, after `fipsy.hcl` and flags ([inputs](#inputs)). |
+| `subject` | The source the scan read: the checkout's revision, the module files' SHA-256, and the dependency modules' go.sum hashes ([subject](#subject)). |
 | `target` | Settings of the target build ([target](#target)). |
 | `module` | Module that `target.GOFIPS140` selects, or `null` when it selects none fipsy knows ([module](#module)). |
 | `scope` | What the checks covered and didn't ([scope](#scope)). |
@@ -63,6 +64,21 @@ A field the tables below call optional is left out when it's empty. Other fields
 | `GOFLAGS` | `go env GOFLAGS`, split into flags. A `-modfile` or `-overlay` path inside the scanned directory is relative to it. |
 | `GOWORK` | `go.work` file that chose the Go modules, relative to the scanned directory, or `off`. |
 | `date` | Day waiver expiry was checked against, `YYYY-MM-DD`. |
+
+#### subject
+
+`subject` identifies the source the scan read, so a reader can check that a rerun reads the same source. A report can't prove that a revision was what it scanned: the checkout's changes and untracked files are why `modified` exists.
+
+| Field | Meaning |
+|---|---|
+| `vcs` | Optional. `git` when the scanned directory is in a git checkout. fipsy runs `git` to read it, offline. |
+| `revision` | Optional. The checkout's `HEAD` commit. |
+| `time` | Optional. Its commit time, in RFC 3339 and UTC. |
+| `modified` | Whether the checkout differs from `revision`, untracked files included, as `git status --porcelain` shows, which is how the go command sets `vcs.modified`. `false` outside a checkout. |
+| `files` | The main modules' `go.mod` and `go.sum`, and the workspace's `go.work` and `go.work.sum`, those that exist, each with `path` and `sha256`. Paths are named as `inputs.sources` are. |
+| `modules` | Each dependency module, named as `scope.dependency_modules` names it, with `sum`, its `h1:` hash in those go.sum files. A module that another version replaces has the replacement's hash. A module that a directory replaces, and one go.sum doesn't list, have no `sum`. |
+
+When `git` isn't on PATH, or a checkout's revision or status can't be read, the report has no revision and a note says why.
 
 #### target
 
@@ -304,7 +320,7 @@ A use's `result` is one of:
 
 A scan's text report has, in order:
 
-1. the fipsy line, then the inputs, the target, the policy, and the module;
+1. the fipsy line, then the inputs, the subject, the target, the policy, and the module;
 2. the scope, one `In:` or `Out:` item a line;
 3. the criteria, by ID;
 4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`, or with no main package, the target's;
@@ -327,13 +343,13 @@ A scan's audit summary has these sections:
 
 | Section | Contents |
 |---|---|
-| Summary | Result, pass or fail, with each reason it fails, and a table of the classes with what each means, its counts, and whether it fails unwaived. |
+| Summary | The subject's revision, the result, pass or fail, with each reason it fails, and a table of the classes with what each means, its counts, and whether it fails unwaived. |
 | Scope | Target build, the module and its certificate, what was covered and not, and the scanned and dependency packages and Go modules. |
 | Criteria | Approved services for the target's module, then the build checks, the rules, and the exempt types. |
 | Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable dependency uses and guarded uses, waived ones included. Findings by feature: the failing uses counted by feature package and class, most first. Dependency paths. Unreachable dependency uses and guarded uses, counted by module. Argument traces, by class, of every use but those. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
 | Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against. |
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
-| Reproduce | fipsy and the Go toolchain, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
+| Reproduce | fipsy and the Go toolchain, the subject with its module files' SHA-256, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
 
 A run's audit summary is a scan's, titled `fipsy run report`. Its Summary adds the failures that fail a run check, and its Criteria the run checks. Its notes list the findings that ran without a matched failure, which don't fail anything. Its Reproduce command restores the run's `GODEBUG`, apart from the `fips140=only` that `fipsy run` adds. Its Results add a Run under fips140=only section, before Waiver problems: the run, the packages' results, the uses by class and result, and the failures. Its Limitations add `observed`. Its Reproduce gives the `fipsy run` command.
 

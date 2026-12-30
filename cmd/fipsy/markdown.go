@@ -383,6 +383,7 @@ func (r scanReport) markdown(w io.Writer) error {
 
 	// Summary.
 	b.WriteString("## Summary\n\n")
+	fmt.Fprintf(&b, "**Subject:** %s.\n\n", md(r.Subject.String()))
 	pkgs, uses := r.failingPackages(), r.failingUses()
 	failOn := cmp.Or(strings.Join(in.FailOn, ", "), "no class")
 	if r.failed() {
@@ -670,6 +671,11 @@ func (r scanReport) markdown(w io.Writer) error {
 	b.WriteString("## Reproduce\n\n")
 	fmt.Fprintf(&b, "- **fipsy:** %s\n", md(r.Fipsy.String()))
 	fmt.Fprintf(&b, "- **Go toolchain:** %s\n", mdCode(r.Target.GoVersion))
+	fmt.Fprintf(&b, "- **Subject:** %s", md(r.Subject.String()))
+	for _, f := range r.Subject.Files {
+		fmt.Fprintf(&b, ", %s sha256:%s", mdCode(f.Path), mdCode(f.SHA256))
+	}
+	fmt.Fprintf(&b, "; go.sum hashes for %d of %s, in the JSON report\n", r.Subject.hashed(), count(len(r.Subject.Modules), "dependency module"))
 	fmt.Fprintf(&b, "- **Workspace:** %s\n", mdCode(in.GOWORK))
 	fmt.Fprintf(&b, "- **Config:** %s", mdCode(cmp.Or(in.Config, "none")))
 	for _, s := range in.Sources {

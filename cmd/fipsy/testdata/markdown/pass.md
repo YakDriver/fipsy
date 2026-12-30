@@ -4,6 +4,8 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 ## Summary
 
+**Subject:** SUBJECT.
+
 **Result: pass.** No build check fails, no unwaived use has a class the policy fails on (not-allowed, outside-module, unknown), and every waiver is valid and matches a use.
 
 | Class | Meaning | Uses | Waived | Unreachable | Guarded | Fails unwaived |
@@ -317,6 +319,7 @@ Notes:
 
 - **fipsy:** FIPSY
 - **Go toolchain:** `go1.27.5`
+- **Subject:** SUBJECT, `go.mod` sha256:`499fd79385dc79c1e67cd0d037de70ad4bd455ded4966bf3c525a5f1b378e6c2`; go.sum hashes for 0 of 0 dependency modules, in the JSON report
 - **Workspace:** `off`
 - **Config:** `fipsy.hcl`, `fipsy.hcl` sha256:`690b742ffd87cbbef4c6e1dc230f5473fe05a231f88d158974695f3f307ae008`
 - **Policy:** fail on not-allowed, outside-module, unknown; test files excluded; required module `none`; entry points `auto` (main)
