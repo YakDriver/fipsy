@@ -1162,12 +1162,12 @@ A problem with a waiver always fails a scan, and can't be waived.
 
 ### waiver-invalid
 
-A //fipsy:waive comment fipsy can't read, such as one with an unknown category or no reason. It waives nothing.
+A //fipsy:waive comment fipsy can't read, such as one with an unknown category or no reason, which waives nothing; or a verified comment or block that matches a not-allowed or outside-module use, which it doesn't waive.
 
 - Evidence: referenced
 - Source: [Waivers](https://yakdriver.github.io/fipsy/waivers.html#waiver-problems)
-- Covers: Each //fipsy:waive comment in the owner's code: the main module, workspace modules, and submodules that a directory replaces.
-- Fix: Write the comment as //fipsy:waive &lt;category&gt; &lt;reason&gt;, with a category of non-security, protocol, legacy, accepted-risk, or verified.
+- Covers: Each //fipsy:waive comment in the owner's code: the main module, workspace modules, and submodules that a directory replaces. Each verified waiver block, at each not-allowed or outside-module use it matches.
+- Fix: Write the comment as //fipsy:waive &lt;category&gt; &lt;reason&gt;, with a category of non-security, protocol, legacy, accepted-risk, or verified. A not-allowed or outside-module use isn't an approved service, so waive it with a category other than verified, or narrow the block's package or uses.
 
 ### waiver-unused
 

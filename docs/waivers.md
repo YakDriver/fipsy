@@ -109,7 +109,7 @@ A problem with a waiver is one of three findings:
 
 | Rule | Problem | Where |
 |---|---|---|
-| [`waiver-invalid`](reference/rules.md#waiver-invalid) | `//fipsy:waive` comment with no category, no reason, or an unknown category. | At the comment. |
+| [`waiver-invalid`](reference/rules.md#waiver-invalid) | `//fipsy:waive` comment with no category, no reason, or an unknown category, which waives nothing. A `verified` comment or block that matches a `not-allowed` or `outside-module` use, which it doesn't waive ([Comments](#comments)). | At the comment. For a block, at the use, with the block's file and line. SARIF reports it once, at the block. |
 | [`waiver-unused`](reference/rules.md#waiver-unused) | Comment whose line has no use, or a block that matches no use in the scanned packages or their dependencies. For a block whose `package` isn't in the build, the message says so. | At the comment or block. |
 | [`waiver-expired`](reference/rules.md#waiver-expired) | Use that an expired block matches. | At the use. SARIF reports it once, at the block. |
 
