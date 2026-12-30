@@ -224,13 +224,13 @@ Every `fipsy` command exits 0 for `-h`. An error message goes to standard error,
 | Code | When |
 |---|---|
 | 0 | None of the conditions for 1. |
-| 1 | Any of these: a main package fails a [build check](reference/rules.md#build-checks) at level `fail`, including [`module-required`](reference/rules.md#module-required), or the target fails `module-required` in a scan with no main package, whatever `fail_on` says; an unwaived use has a class in `fail_on` and isn't a dependency's use that's [unreachable or guarded](evidence.md#reach-states); or there's any [waiver problem](reference/rules.md#waiver-problems), whatever `fail_on` says. |
+| 1 | Any of these: a main package fails a [build check](reference/rules.md#build-checks) at level `fail`, including [`module-required`](reference/rules.md#module-required), or the target fails `module-required` in a scan with no main package, whatever `fail_on` says; an unwaived use has a class in `fail_on` and isn't a dependency's use that's [unreachable or guarded](evidence.md#reach-states) or that fails [through an implementation](reachability.md#uses-through-an-implementation); or there's any [waiver problem](reference/rules.md#waiver-problems), whatever `fail_on` says. |
 | 2 | An error, reported on standard error. |
 
 - A build check at level `warn` never fails the scan.
 - With `fail_on = []`, build-check fails and waiver problems still fail the scan.
 - A scanned package's use fails whether or not anything reaches it.
-- A dependency's use fails when it's `reachable` or [`unproven`](reachability.md#unproven-uses). It doesn't fail when it's `unreachable` or `guarded`.
+- A dependency's use fails when it's `reachable` or [`unproven`](reachability.md#unproven-uses). It doesn't fail when it's `unreachable` or `guarded`, or when the entry points reach it only through an implementation whose use fails, which fails for it.
 - A use in the scanned packages doesn't fail when it's [`guarded`](reachability.md#fips-140-3-mode-guards).
 - A use that an expired waiver block matches isn't waived by that block. It can fail, and the block is a `waiver-expired` problem.
 - Errors include: a bad flag, `--date`, `--fail-on`, `--entry-points`, or format; a [config error](configuration.md#errors); a go command failure, such as a module that isn't local or an unsupported GOOS/GOARCH; a package that fails to load or type-check; an invalid `//go:debug`; a GOFIPS140 the toolchain doesn't have; an entry-point choice with no package to start from; and a SARIF report over 25,000 results or 10,000 code-flow steps.

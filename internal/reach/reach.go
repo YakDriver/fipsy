@@ -115,6 +115,8 @@ type Graph struct {
 	// shared marks the package-level variables whose storage code can
 	// get without reading them (sharedVars).
 	shared map[int]bool
+	// without marks the nodes a search leaves out (Without).
+	without []bool
 }
 
 // node returns the node for name. Functions and package-level variables
@@ -1438,13 +1440,17 @@ func (g *Graph) ReachOpen(roots []string) Result {
 func (g *Graph) reach(roots []string, fold bool) Result {
 	n := len(g.names)
 	r := Result{g: g, state: make([]uint8, n), parent: make([]int, n), via: make([]edgeKind, n), depth: make([]int, n)}
+	// open reports whether the search can still reach id.
+	open := func(id int) bool {
+		return r.state[id] == stateNone && (g.without == nil || !g.without[id])
+	}
 	var queue []int
 	visit := func(state uint8, follow func(edgeKind) bool) {
 		for len(queue) > 0 {
 			id := queue[0]
 			queue = queue[1:]
 			for _, e := range g.out[id] {
-				if follow(e.kind) && r.state[e.to] == stateNone {
+				if follow(e.kind) && open(e.to) {
 					r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = state, id, e.kind, r.depth[id]+1
 					queue = append(queue, e.to)
 				}
@@ -1454,7 +1460,7 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 	follow := func(k edgeKind) bool { return !fold || k != guarded }
 	start := func(ids []int, state uint8) {
 		for _, id := range ids {
-			if r.state[id] == stateNone {
+			if open(id) {
 				r.state[id], r.via[id] = state, root
 				queue = append(queue, id)
 			}
@@ -1489,7 +1495,7 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 			continue
 		}
 		for _, e := range g.out[id] {
-			if e.kind == guarded && r.state[e.to] == stateNone {
+			if e.kind == guarded && open(e.to) {
 				seeds = append(seeds, seed{e.to, id, r.depth[id] + 1})
 			}
 		}
@@ -1499,7 +1505,7 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 		if len(seeds) > 0 && (len(queue) == 0 || seeds[0].depth <= r.depth[queue[0]]+1) {
 			sd := seeds[0]
 			seeds = seeds[1:]
-			if r.state[sd.to] == stateNone {
+			if open(sd.to) {
 				r.state[sd.to], r.parent[sd.to], r.via[sd.to], r.depth[sd.to] = stateGuarded, sd.from, guarded, sd.depth
 				queue = append(queue, sd.to)
 			}
@@ -1508,13 +1514,45 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 		id := queue[0]
 		queue = queue[1:]
 		for _, e := range g.out[id] {
-			if r.state[e.to] == stateNone {
+			if open(e.to) {
 				r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = stateGuarded, id, e.kind, r.depth[id]+1
 				queue = append(queue, e.to)
 			}
 		}
 	}
 	return r
+}
+
+// Without returns a view of g whose searches leave out the code whose
+// names Under accepts for prefixes: functions, function literals, packages' initializations, and
+// guarded branches. Its types and variables stay, since other code can use
+// a value of a type, by reflection too, or read a variable, such as a
+// function value, without running that code. Add every package to g
+// first.
+func (g *Graph) Without(prefixes ...string) *Graph {
+	v := *g
+	v.without = make([]bool, len(g.names))
+	for id, name := range g.names {
+		if k := g.kinds[id]; k == KindType || k == KindVariable {
+			continue
+		}
+		v.without[id] = Under(name, prefixes)
+	}
+	return &v
+}
+
+// Under reports whether name, a node's or a path step's, without a
+// method's receiver parentheses, starts with one of prefixes. A prefix
+// ending in "." is a package's path and the dot, which matches only names
+// in that package, not in one whose path goes on past the dot, such as
+// example.com/p.v2/q's for "example.com/p.". One ending in "/" matches
+// every package below it.
+func Under(name string, prefixes []string) bool {
+	name = strings.TrimLeft(name, "(*")
+	return slices.ContainsFunc(prefixes, func(p string) bool {
+		rest, ok := strings.CutPrefix(name, p)
+		return ok && (!strings.HasSuffix(p, ".") || !strings.Contains(rest, "/"))
+	})
 }
 
 // State returns whether the entry points reach fn, a function's or

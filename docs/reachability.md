@@ -151,6 +151,23 @@ A package whose rule forwards some functions to the standard library, such as `g
 
 Types outside these packages that implement `hash.Hash` or the `crypto/cipher` interfaces are [`hash-implementation`](reference/rules.md#hash-implementation) and [`cipher-implementation`](reference/rules.md#cipher-implementation) uses at their methods. They're described in [Uses and classes](uses.md#what-counts-as-a-use).
 
+### Uses through an implementation
+
+A dependency's use that the entry points reach only through an implementation, such as terraform-provider-aws's `golang.org/x/crypto/argon2.IDKey`, which only `github.com/ProtonMail/go-crypto`'s key encryption calls, belongs to the same decision: replacing or guarding the implementation removes it. So it fails with the implementation's use, not on its own, and its `through` names that use.
+
+To find these uses, fipsy searches from the entry points again. The search leaves out the implementation's code: its functions, function literals, initializations, and guarded branches, and the initializations of the packages that only it links. It keeps the implementation's types and variables, since other code can use a value of its type or read its variable, such as a function value, without running its code. A use that this search doesn't reach, or reaches only as `guarded`, is through the implementation. A use with any other path, from an entry point or from code fipsy can't follow, fails on its own. fipsy searches only for an implementation that some failing use's shortest path goes through or starts at.
+
+A use is marked only when:
+
+- it's a dependency's, unwaived, `reachable` or `unproven`, and its class is in `fail_on`;
+- the implementation's use is unwaived, `reachable` or `unproven`, and its class is in `fail_on`. So that use fails for every use through it.
+
+A waived implementation's use marks nothing. A waiver block matches some of the implementation's code, which needn't be the code a use is reached through, so waiving it doesn't waive what it reaches: each of those uses fails on its own until a waiver covers it.
+
+An implementation's own use stands for all the code that fipsy could pick for it ([Implementations](#implementations)), so it's through another implementation only when none of that code is reachable without the other. A rule for a path prefix, such as `golang.org/x/crypto/openpgp/`, covers the package at its root as well. When every path to a use goes through two implementations, such as `circl` code that only `ProtonMail/go-crypto` calls, the use is through the outer one, whose own use isn't through another. An implementation whose use is through another marks nothing of its own, so no two uses fail only through each other. When the implementation has several uses, one for each set of waiver blocks, `through` names the first unwaived one that's reachable or unproven.
+
+On terraform-provider-aws, 8 of the 43 uses that failed before are through ProtonMail/go-crypto, so 35 fail. They're argon2, blake2b, cast5, circl's X25519, x/crypto/hkdf's three, and the BLAKE2s that `blake2s`'s initialization registers, which only circl imports. On Terraform core, the first 7 are, and Blowfish is through bcrypt.
+
 ## Paths
 
 A dependency's use records a shortest path to its owner when the use is guarded, or when it isn't unreachable and its class is a finding (not `approved` or `unassessed`) or is in `fail_on`. When several kinds of entry point reach a use, the path comes from the one whose state the use takes, and among those the shortest. Uses in the scanned packages have no path unless they're guarded.
@@ -197,6 +214,7 @@ A dependency's use fails `fipsy scan` when all of these hold:
 
 - no waiver applies to it;
 - its class is in [`fail_on`](uses.md#fail_on);
-- its reach state is `reachable` or `unproven`.
+- its reach state is `reachable` or `unproven`;
+- the entry points don't reach it only through an implementation whose use fails ([Uses through an implementation](#uses-through-an-implementation)).
 
 A `guarded` or `unreachable` use never fails, and reports count both by module. A use in the scanned packages fails on the first two conditions alone, unless it's guarded. [Commands: Exit codes](commands.md#exit-codes) lists everything else that fails a scan.

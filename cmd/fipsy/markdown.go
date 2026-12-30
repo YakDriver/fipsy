@@ -438,10 +438,10 @@ func (r scanReport) markdown(w io.Writer) error {
 		case slices.Contains(in.FailOn, c.Class):
 			fails = "yes"
 		}
-		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Verified), strconv.Itoa(c.Unreachable), strconv.Itoa(c.Guarded), fails})
+		rows = append(rows, []string{mdCode(c.Class), md(classMeanings[c.Class]), strconv.Itoa(c.Uses), strconv.Itoa(c.Waived), strconv.Itoa(c.Verified), strconv.Itoa(c.Unreachable), strconv.Itoa(c.Guarded), strconv.Itoa(c.Through), fails})
 	}
-	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Verified", "Unreachable", "Guarded", "Fails unwaived"}, rows)
-	b.WriteString("Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.\n\n")
+	mdTable(&b, []string{"Class", "Meaning", "Uses", "Waived", "Verified", "Unreachable", "Guarded", "Through an implementation", "Fails unwaived"}, rows)
+	b.WriteString("Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails. Uses through an implementation are a dependency's that the entry points reach only through a package that a rule classifies as outside the module in full, such as `github.com/ProtonMail/go-crypto`, and they fail with that package's use.\n\n")
 
 	// Scope.
 	b.WriteString("## Scope\n\n")
@@ -497,8 +497,12 @@ func (r scanReport) markdown(w io.Writer) error {
 	rows = nil
 	byFunc := map[string]map[[3]string]int{}
 	unreachable, guarded := map[[3]string]int{}, map[[4]string]int{}
+	through := throughUses(r.Uses)
 	var paths []policy.Use
 	for _, u := range r.Uses {
+		if u.Through != nil {
+			continue
+		}
 		// A waived one is under Exceptions too.
 		switch u.Reach {
 		case policy.ReachNo:
@@ -523,7 +527,11 @@ func (r scanReport) markdown(w io.Writer) error {
 		if len(r.Scope.EntryPoints) > 1 && len(u.EntryPoints) > 0 {
 			reached += " from " + md(strings.Join(u.EntryPoints, ", "))
 		}
-		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), md(u.Message) + " " + mdSource(u.Source), reached, waived})
+		finding := md(u.Message) + " " + mdSource(u.Source)
+		if n := len(through[throughOf(u)]); n > 0 {
+			finding += fmt.Sprintf(" Only through this implementation: %s, under [Uses through an implementation](#uses-through-an-implementation).", count(n, "more failing use"))
+		}
+		rows = append(rows, []string{useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u), finding, reached, waived})
 		if len(u.Path) > 0 || u.Reach == policy.ReachUnproven {
 			paths = append(paths, u)
 		}
@@ -584,6 +592,20 @@ func (r scanReport) markdown(w io.Writer) error {
 			rows = append(rows, []string{mdCode(k[0]), mdCode(k[1]), mdCode(k[2]), strconv.Itoa(unreachable[k])})
 		}
 		mdTable(&b, []string{"Module", "Class", "Function", "Uses"}, rows)
+	}
+
+	b.WriteString("### Uses through an implementation\n\n")
+	if len(through) == 0 {
+		b.WriteString("None.\n\n")
+	} else {
+		b.WriteString("A dependency's uses that the entry points reach only through an implementation, a package that a rule classifies as outside the module in full, by the implementation's use. Replacing or guarding it removes them, so they fail with its use and not on their own. The JSON report gives each use's `through`.\n\n")
+		rows = nil
+		for _, k := range slices.SortedFunc(maps.Keys(through), compareThrough) {
+			for _, u := range through[k] {
+				rows = append(rows, []string{mdCode(k.Module) + " " + mdCode(k.Rule) + " at " + mdCode(fmt.Sprintf("%s:%d", k.File, k.Line)), useLocation(u), mdCode(u.Class), mdCode(u.Rule), useFunction(u)})
+			}
+		}
+		mdTable(&b, []string{"Module", "Location", "Class", "Rule", "Use"}, rows)
 	}
 
 	b.WriteString("### Guarded uses\n\n")

@@ -1442,3 +1442,380 @@ func TestScan_entryCustomRand(t *testing.T) {
 		}
 	}
 }
+
+// throughModule is a module app whose main calls a fake
+// github.com/ProtonMail/go-crypto, which calls example.com/dep and a fake
+// github.com/cloudflare/circl, which calls dep too. main calls one of dep's
+// functions itself. hcl, if set, is fipsy.hcl.
+func throughModule(t *testing.T, hcl string) string {
+	t.Helper()
+
+	files := map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/ProtonMail/go-crypto v1.0.0\n\tgithub.com/cloudflare/circl v1.6.0\n\texample.com/dep v0.1.0\n)\n\n" +
+			"replace (\n\tgithub.com/ProtonMail/go-crypto => ./proton\n\tgithub.com/cloudflare/circl => ./circl\n\texample.com/dep => ./dep\n)\n",
+		"main.go":       "package main\n\nimport (\n\t\"example.com/dep\"\n\t\"github.com/ProtonMail/go-crypto/openpgp\"\n)\n\nfunc main() {\n\topenpgp.Encrypt(nil)\n\tdep.Direct()\n}\n",
+		"proton/go.mod": "module github.com/ProtonMail/go-crypto\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/cloudflare/circl v1.6.0\n\texample.com/dep v0.1.0\n)\n",
+		"proton/openpgp/openpgp.go": "package openpgp\n\nimport (\n\t\"example.com/dep\"\n\t\"github.com/cloudflare/circl/dh/x25519\"\n)\n\n" +
+			"func Encrypt(key []byte) {\n\tdep.OnlyThrough(key)\n\tdep.Both()\n\tdep.Linked()\n\tx25519.Clamp()\n}\n",
+		"circl/go.mod": "module github.com/cloudflare/circl\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n",
+		"circl/dh/x25519/key.go": "package x25519\n\nimport \"example.com/dep\"\n\nfunc Clamp() { dep.OnlyCircl() }\n\n" +
+			"// The package's initialization runs whenever the program links it,\n// which only ProtonMail does.\nfunc init() { setup() }\n\nfunc setup() {}\n",
+		"dep/go.mod": "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/dep.go": "package dep\n\nimport (\n\t\"crypto/des\"\n\t\"crypto/hmac\"\n\t\"crypto/md5\"\n\t\"crypto/rc4\"\n\t\"crypto/sha1\"\n\t\"crypto/sha256\"\n\t_ \"unsafe\" // for go:linkname\n)\n\n" +
+			"// OnlyThrough is reachable only through ProtonMail.\nfunc OnlyThrough(key []byte) {\n\tmd5.Sum(nil)\n\thmac.New(sha256.New, key)\n}\n\n" +
+			"// Both is reachable through ProtonMail and from Direct.\nfunc Both() { sha1.Sum(nil) }\n\n" +
+			"func Direct() { Both() }\n\n" +
+			"// OnlyCircl is reachable only through circl, which only ProtonMail reaches.\nfunc OnlyCircl() { _, _ = des.NewCipher(nil) }\n\n" +
+			"// Linked is reachable through ProtonMail and from code fipsy can't follow.\nfunc Linked() { _, _ = rc4.NewCipher(nil) }\n\n" +
+			"//go:linkname linkedEntry\nfunc linkedEntry() { Linked() }\n",
+	}
+	if hcl != "" {
+		files["fipsy.hcl"] = hcl
+	}
+	return writeTree(t, files)
+}
+
+// throughRules gives each use as its rule and the rule of the use it fails
+// with, if any.
+func throughRules(r scanReport) []string {
+	var out []string
+	for _, u := range r.Uses {
+		s := u.Rule
+		if u.Through != nil {
+			s += " through " + u.Through.Rule
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestScan_through checks that a dependency's uses that main reaches only
+// through a third-party cryptography module fail with that module's use:
+// one only ProtonMail reaches, one only circl reaches, where only
+// ProtonMail reaches circl, and circl's own use. A use main reaches
+// directly too, or that code fipsy can't follow reaches, fails on its own.
+func TestScan_through(t *testing.T) {
+	t.Parallel()
+
+	dir := throughModule(t, "")
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	// main's own call to ProtonMail is a use too, and fails as a scanned
+	// package's does.
+	want := []string{
+		"protonmail-go-crypto",
+		"md5 through protonmail-go-crypto",
+		"hmac-unknown through protonmail-go-crypto",
+		"sha256-5581",
+		"sha1",
+		"des through protonmail-go-crypto",
+		// Code fipsy can't follow reaches it too.
+		"rc4",
+		"protonmail-go-crypto",
+		"circl through protonmail-go-crypto",
+	}
+	if got := throughRules(r); !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q", got, want)
+	}
+	var failing []string
+	for _, u := range r.failingUses() {
+		failing = append(failing, u.Rule)
+	}
+	if want := []string{"protonmail-go-crypto", "sha1", "rc4", "protonmail-go-crypto"}; !slices.Equal(failing, want) {
+		t.Errorf("failing = %q, want %q", failing, want)
+	}
+	for _, u := range r.Uses {
+		if u.Through != nil && (u.Through.Function != "github.com/ProtonMail/go-crypto/openpgp.Encrypt" || u.Through.File != "github.com/ProtonMail/go-crypto@v1.0.0/openpgp/openpgp.go") {
+			t.Errorf("%s through = %+v", u.Rule, u.Through)
+		}
+	}
+	for _, c := range r.Summary {
+		if want := map[string]int{policy.ClassOutsideModule: 3, policy.ClassUnknown: 1}[c.Class]; c.Through != want {
+			t.Errorf("summary %s through = %d, want %d", c.Class, c.Through, want)
+		}
+	}
+
+	format := func(f string) string {
+		var stdout, stderr bytes.Buffer
+		_ = run(slices.Concat([]string{"scan", "-C", dir, "--gofips140", "v1.26.0", "--format", f}, validatedTarget), &stdout, &stderr)
+		return stdout.String()
+	}
+	text := format("text")
+	for _, want := range []string{
+		"Only through this implementation: 4 more failing uses, listed below, which fail with it.",
+		"  github.com/ProtonMail/go-crypto@v1.0.0 => ./proton, through protonmail-go-crypto at github.com/ProtonMail/go-crypto@v1.0.0/openpgp/openpgp.go:",
+		"OUTSIDE-MODULE md5: crypto/md5.Sum\n",
+		"7 outside-module (3 through an implementation), 1 unknown (1 through an implementation)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+	md := format("markdown")
+	for _, want := range []string{
+		"Only through this implementation: 4 more failing uses, under [Uses through an implementation](#uses-through-an-implementation).",
+		"### Uses through an implementation\n\nA dependency's uses",
+		"| `outside-module` | `md5` | `crypto/md5.Sum` |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	sarif := format("sarif")
+	if !strings.Contains(sarif, "The entry points reach 4 more failing uses only through this implementation") || strings.Contains(sarif, `"ruleId": "md5"`) {
+		t.Errorf("sarif: want the module's result to count the 4 and no md5 result:\n%s", sarif)
+	}
+}
+
+// TestScan_throughWaived checks that a waived implementation's use marks
+// nothing: a block matches some of its code, which needn't be the code a
+// use is reached through, so each use fails on its own unless another
+// implementation that fails covers it, as circl does des. A use waived on
+// its own keeps its waiver.
+func TestScan_throughWaived(t *testing.T) {
+	t.Parallel()
+
+	hcl := "waiver \"pgp\" {\n  uses     = [\"github.com/ProtonMail/go-crypto/openpgp.Encrypt\"]\n  category = \"legacy\"\n  reason   = \"Encrypts to old keys.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"md5\" {\n  uses     = [\"crypto/md5.Sum\"]\n  category = \"legacy\"\n  reason   = \"Checksums.\"\n  owner    = \"@team\"\n}\n"
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", throughModule(t, hcl), "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	want := []string{"protonmail-go-crypto", "md5", "hmac-unknown", "sha256-5581", "sha1", "des through circl", "rc4", "protonmail-go-crypto", "circl"}
+	if got := throughRules(r); !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
+	}
+	var failing []string
+	for _, u := range r.failingUses() {
+		failing = append(failing, u.Rule)
+	}
+	if want := []string{"hmac-unknown", "sha1", "rc4", "circl"}; !slices.Equal(failing, want) {
+		t.Errorf("failing = %q, want %q", failing, want)
+	}
+	for _, u := range r.Uses {
+		if u.Rule == "md5" && u.Waived == nil {
+			t.Errorf("md5 isn't waived")
+		}
+	}
+}
+
+// TestScan_throughNotFailOn checks that when the module's use isn't in
+// fail_on, the uses only it reaches fail on their own.
+func TestScan_throughNotFailOn(t *testing.T) {
+	t.Parallel()
+
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", throughModule(t, ""), "--gofips140", "v1.26.0", "--fail-on", "unknown"}, validatedTarget)...)
+	for _, u := range r.Uses {
+		if u.Through != nil {
+			t.Errorf("%s through = %+v, want none\n%s", u.Rule, u.Through, stderr)
+		}
+	}
+	var failing []string
+	for _, u := range r.failingUses() {
+		failing = append(failing, u.Rule)
+	}
+	if want := []string{"hmac-unknown"}; !slices.Equal(failing, want) {
+		t.Errorf("failing = %q, want %q", failing, want)
+	}
+}
+
+// TestScan_throughOuter checks that a use reachable only through two
+// modules, where one module's code is reachable only through the other,
+// fails with the outer one's use, even when the inner one comes first.
+func TestScan_throughOuter(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/ProtonMail/go-crypto v1.0.0\n\tgithub.com/cloudflare/circl v1.6.0\n\texample.com/dep v0.1.0\n)\n\n" +
+			"replace (\n\tgithub.com/ProtonMail/go-crypto => ./proton\n\tgithub.com/cloudflare/circl => ./circl\n\texample.com/dep => ./dep\n)\n",
+		"main.go":                   "package main\n\nimport \"github.com/cloudflare/circl/kem\"\n\nfunc main() { kem.Encapsulate() }\n",
+		"circl/go.mod":              "module github.com/cloudflare/circl\n\ngo 1.27.5\n\nrequire github.com/ProtonMail/go-crypto v1.0.0\n",
+		"circl/kem/kem.go":          "package kem\n\nimport \"github.com/ProtonMail/go-crypto/openpgp\"\n\nfunc Encapsulate() { openpgp.Encrypt() }\n",
+		"proton/go.mod":             "module github.com/ProtonMail/go-crypto\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n",
+		"proton/openpgp/openpgp.go": "package openpgp\n\nimport \"example.com/dep\"\n\nfunc Encrypt() { dep.Sum() }\n",
+		"dep/go.mod":                "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/dep.go":                "package dep\n\nimport \"crypto/md5\"\n\nfunc Sum() { md5.Sum(nil) }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	want := []string{"circl", "md5 through circl", "protonmail-go-crypto through circl", "circl"}
+	if got := throughRules(r); !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
+	}
+}
+
+// TestScan_throughOtherCode checks that an implementation's use, which
+// stands for all its code, isn't through another implementation when main
+// reaches some of that code another way, on a longer path, even when the
+// other implementation's use is waived.
+func TestScan_throughOtherCode(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/ProtonMail/go-crypto v1.0.0\n\tgithub.com/cloudflare/circl v1.6.0\n)\n\n" +
+			"replace (\n\tgithub.com/ProtonMail/go-crypto => ./proton\n\tgithub.com/cloudflare/circl => ./circl\n)\n",
+		"main.go": "package main\n\nimport (\n\t\"github.com/ProtonMail/go-crypto/openpgp\"\n\t\"github.com/cloudflare/circl/kem\"\n)\n\n" +
+			"func main() {\n\topenpgp.Encrypt()\n\ta()\n}\n\nfunc a() { b() }\n\nfunc b() { kem.Encapsulate() }\n",
+		"proton/go.mod":             "module github.com/ProtonMail/go-crypto\n\ngo 1.27.5\n\nrequire github.com/cloudflare/circl v1.6.0\n",
+		"proton/openpgp/openpgp.go": "package openpgp\n\nimport \"github.com/cloudflare/circl/dh/x25519\"\n\nfunc Encrypt() { x25519.Clamp() }\n",
+		"circl/go.mod":              "module github.com/cloudflare/circl\n\ngo 1.27.5\n",
+		"circl/dh/x25519/key.go":    "package x25519\n\nfunc Clamp() {}\n",
+		"circl/kem/kem.go":          "package kem\n\nfunc Encapsulate() {}\n",
+		"fipsy.hcl":                 "waiver \"pgp\" {\n  package  = \"github.com/ProtonMail/go-crypto/openpgp\"\n  category = \"legacy\"\n  reason   = \"Encrypts to old keys.\"\n  owner    = \"@team\"\n}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	// circl's use is at Clamp, nearest main through ProtonMail, but main
+	// reaches kem without it.
+	n := 0
+	for _, u := range r.Uses {
+		if u.Rule != "circl" || u.Reach == "" {
+			continue
+		}
+		n++
+		if u.Function != "github.com/cloudflare/circl/dh/x25519.Clamp" || u.Through != nil {
+			t.Errorf("circl use = %s through %+v, want Clamp and not through", u.Function, u.Through)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d circl dependency uses, want 1", n)
+	}
+}
+
+// TestScan_throughRoot checks that an implementation rule for a path
+// prefix covers the package at its root: golang.org/x/crypto/openpgp's own
+// code, not only the packages below it.
+func TestScan_throughRoot(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":                 "module app\n\ngo 1.27.5\n\nrequire (\n\tgolang.org/x/crypto v0.59.0\n\texample.com/dep v0.1.0\n)\n\nreplace (\n\tgolang.org/x/crypto => ./xcrypto\n\texample.com/dep => ./dep\n)\n",
+		"main.go":                "package main\n\nimport \"golang.org/x/crypto/openpgp\"\n\nfunc main() { openpgp.Encrypt() }\n",
+		"xcrypto/go.mod":         "module golang.org/x/crypto\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n",
+		"xcrypto/openpgp/pgp.go": "package openpgp\n\nimport \"example.com/dep\"\n\nfunc Encrypt() { dep.Sum() }\n",
+		"dep/go.mod":             "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/dep.go":             "package dep\n\nimport \"crypto/md5\"\n\nfunc Sum() { md5.Sum(nil) }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	want := []string{"x-openpgp", "md5 through x-openpgp", "x-openpgp"}
+	if got := throughRules(r); !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
+	}
+}
+
+// TestScan_throughInit checks that a use in the initialization of a
+// package that only an implementation imports, whose path starts there,
+// is through it, while the same use in a package main imports too isn't.
+func TestScan_throughInit(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/ProtonMail/go-crypto v1.0.0\n\texample.com/dep v0.1.0\n)\n\n" +
+			"replace (\n\tgithub.com/ProtonMail/go-crypto => ./proton\n\texample.com/dep => ./dep\n)\n",
+		"main.go":                   "package main\n\nimport (\n\t_ \"example.com/dep/both\"\n\t\"github.com/ProtonMail/go-crypto/openpgp\"\n)\n\nfunc main() { openpgp.Encrypt() }\n",
+		"proton/go.mod":             "module github.com/ProtonMail/go-crypto\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n",
+		"proton/openpgp/openpgp.go": "package openpgp\n\nimport (\n\t_ \"example.com/dep/both\"\n\t_ \"example.com/dep/only\"\n)\n\nfunc Encrypt() {}\n",
+		"dep/go.mod":                "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/only/only.go":          "package only\n\nimport \"crypto/md5\"\n\nfunc init() { md5.Sum(nil) }\n",
+		"dep/both/both.go":          "package both\n\nimport \"crypto/sha1\"\n\nfunc init() { sha1.Sum(nil) }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	want := []string{"protonmail-go-crypto", "sha1", "md5 through protonmail-go-crypto", "protonmail-go-crypto"}
+	if got := throughRules(r); !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
+	}
+}
+
+// TestScan_throughShapes checks programs where a use runs without an
+// implementation's code: through its variable, a narrow waiver of it, the
+// initialization of a package only it imports, and a guarded path
+// elsewhere. main calls example.com/wrap, which calls ProtonMail.
+func TestScan_throughShapes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		mod = "module app\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/ProtonMail/go-crypto v1.0.0\n\texample.com/dep v0.1.0\n\texample.com/wrap v0.1.0\n)\n\n" +
+			"replace (\n\tgithub.com/ProtonMail/go-crypto => ./proton\n\texample.com/dep => ./dep\n\texample.com/wrap => ./wrap\n)\n"
+		wrapMod  = "module example.com/wrap\n\ngo 1.27.5\n\nrequire github.com/ProtonMail/go-crypto v1.0.0\n"
+		protoMod = "module github.com/ProtonMail/go-crypto\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n"
+		sum      = "package dep\n\nimport \"crypto/md5\"\n\nfunc Sum() { md5.Sum(nil) }\n"
+		encrypt  = "waiver \"pgp\" {\n  uses     = [\"github.com/ProtonMail/go-crypto/openpgp.Encrypt\"]\n  category = \"legacy\"\n  reason   = \"Encrypt only.\"\n  owner    = \"@team\"\n}\n"
+	)
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{
+			// Calling the variable runs no ProtonMail code.
+			name: "variable",
+			files: map[string]string{
+				"wrap/wrap.go":              "package wrap\n\nimport \"github.com/ProtonMail/go-crypto/openpgp\"\n\nfunc Run() {\n\topenpgp.Encrypt()\n\topenpgp.Hasher()\n}\n",
+				"proton/openpgp/openpgp.go": "package openpgp\n\nimport \"example.com/dep\"\n\nfunc Encrypt() {}\n\nvar Hasher = dep.Sum\n",
+				"dep/dep.go":                sum,
+			},
+			// wrap's call to Encrypt is a use too.
+			want: []string{"md5", "protonmail-go-crypto", "protonmail-go-crypto"},
+		},
+		{
+			name: "variable of another package, waived package",
+			files: map[string]string{
+				"wrap/wrap.go":              "package wrap\n\nimport (\n\t\"github.com/ProtonMail/go-crypto/openpgp\"\n\t\"github.com/ProtonMail/go-crypto/openpgp/b\"\n)\n\nfunc Run() {\n\topenpgp.Encrypt()\n\tb.Hasher()\n}\n",
+				"proton/openpgp/openpgp.go": "package openpgp\n\nfunc Encrypt() {}\n",
+				"proton/openpgp/b/b.go":     "package b\n\nimport \"example.com/dep\"\n\nvar Hasher = dep.Sum\n",
+				"dep/dep.go":                sum,
+				"fipsy.hcl":                 "waiver \"pgp\" {\n  package  = \"github.com/ProtonMail/go-crypto/openpgp\"\n  category = \"legacy\"\n  reason   = \"openpgp only.\"\n  owner    = \"@team\"\n}\n",
+			},
+			want: []string{"md5", "protonmail-go-crypto"},
+		},
+		{
+			name: "initialization, waived function",
+			files: map[string]string{
+				"wrap/wrap.go":              "package wrap\n\nimport \"github.com/ProtonMail/go-crypto/openpgp\"\n\nfunc Run() { openpgp.Encrypt() }\n",
+				"proton/openpgp/openpgp.go": "package openpgp\n\nimport _ \"example.com/dep/reg\"\n\nfunc Encrypt() {}\n",
+				"dep/reg/reg.go":            "package reg\n\nimport \"crypto/md5\"\n\nfunc init() { md5.Sum(nil) }\n",
+				"fipsy.hcl":                 encrypt,
+			},
+			want: []string{"md5"},
+		},
+		{
+			// Outside ProtonMail, only code a guard skips calls Sum.
+			name: "guarded elsewhere",
+			files: map[string]string{
+				"main.go":                   "package main\n\nimport (\n\t\"crypto/fips140\"\n\n\t\"example.com/dep\"\n\t\"example.com/wrap\"\n)\n\nfunc main() {\n\twrap.Run()\n\tif !fips140.Enabled() {\n\t\tdep.Sum()\n\t}\n}\n",
+				"wrap/wrap.go":              "package wrap\n\nimport \"github.com/ProtonMail/go-crypto/openpgp\"\n\nfunc Run() { openpgp.Encrypt() }\n",
+				"proton/openpgp/openpgp.go": "package openpgp\n\nimport \"example.com/dep\"\n\nfunc Encrypt() { dep.Sum() }\n",
+				"dep/dep.go":                sum,
+			},
+			want: []string{"protonmail-go-crypto", "protonmail-go-crypto"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{
+				"go.mod":        mod,
+				"main.go":       "package main\n\nimport \"example.com/wrap\"\n\nfunc main() { wrap.Run() }\n",
+				"wrap/go.mod":   wrapMod,
+				"proton/go.mod": protoMod,
+				"dep/go.mod":    "module example.com/dep\n\ngo 1.27.5\n",
+			}
+			maps.Copy(files, tt.files)
+			r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", writeTree(t, files), "--gofips140", "v1.26.0"}, validatedTarget)...)
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+			}
+			var failing []string
+			for _, u := range r.failingUses() {
+				failing = append(failing, u.Rule)
+			}
+			if !slices.Equal(failing, tt.want) {
+				t.Errorf("failing = %q, want %q\nuses = %q\n%s", failing, tt.want, throughRules(r), stderr)
+			}
+		})
+	}
+}

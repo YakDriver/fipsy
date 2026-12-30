@@ -388,8 +388,13 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 		result(f.Rule, sarifLevel(f.Level), f.Message, t.fallbackLocation(""))
 	}
 
+	through := throughUses(r.Uses)
 	for _, u := range r.failingUses() {
-		useResult(result(u.Rule, "error", "", nil), t, u)
+		res := result(u.Rule, "error", "", nil)
+		useResult(res, t, u)
+		if n := len(through[throughOf(u)]); n > 0 {
+			res.Message.Text += fmt.Sprintf(" The entry points reach %s only through this implementation, which fail with it and have no result of their own.", count(n, "more failing use"))
+		}
 	}
 
 	// An expired block, and a verified block that matches a use it can't

@@ -35,4 +35,5 @@ func main() {
 	lib.Alias()
 	lib.CallNested()
 	lib.GetChecked()
+	_, _ = (&lib.Ptr{}).MarshalJSON()
 }

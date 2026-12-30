@@ -382,6 +382,9 @@ func vendoredModuleDir(modPath, pkgPath, pkgDir string) string {
 type entrySet struct {
 	kind  string
 	roots []string
+	// from are the packages whose links give the set its
+	// initializations.
+	from []string
 }
 
 // entrySets returns the entry points of each of kinds: main in each of
@@ -415,7 +418,7 @@ func entrySets(listing, mains []listedPackage, api map[string][]string, kinds []
 			}
 			roots = g.TestRoots()
 		}
-		out = append(out, entrySet{kind: kind, roots: slices.Concat(roots, linkedInits(byID, from))})
+		out = append(out, entrySet{kind: kind, roots: slices.Concat(roots, linkedInits(byID, from)), from: from})
 	}
 	return out
 }
@@ -423,15 +426,36 @@ func entrySets(listing, mains []listedPackage, api map[string][]string, kinds []
 // linkedInits returns the initialization of each package linked returns.
 func linkedInits(byID map[string]listedPackage, from []string) []string {
 	var out []string
-	for _, path := range linked(byID, from) {
+	for _, path := range linked(byID, from, nil) {
 		out = append(out, reach.InitID(path))
 	}
 	return out
 }
 
+// withoutLinks returns sets without the initialization of each package
+// that only packages that skip accepts link, as a program without those
+// packages wouldn't link it.
+func withoutLinks(sets []entrySet, byID map[string]listedPackage, skip func(path string) bool) []entrySet {
+	out := slices.Clone(sets)
+	for i, s := range sets {
+		kept := map[string]bool{}
+		for _, path := range linked(byID, s.from, skip) {
+			kept[path] = true
+		}
+		dropped := map[string]bool{}
+		for _, path := range linked(byID, s.from, nil) {
+			dropped[reach.InitID(path)] = !kept[path]
+		}
+		out[i].roots = slices.DeleteFunc(slices.Clone(s.roots), func(root string) bool { return dropped[root] })
+	}
+	return out
+}
+
 // linked returns the import paths of the packages at from, by ID in byID,
-// and of every package they import, directly or not, sorted.
-func linked(byID map[string]listedPackage, from []string) []string {
+// and of every package they import, directly or not, sorted. If skip is
+// set, it leaves out each package skip accepts, and what only those
+// import.
+func linked(byID map[string]listedPackage, from []string, skip func(path string) bool) []string {
 	paths := map[string]bool{}
 	queue := slices.Clone(from)
 	for seen := map[string]bool{}; len(queue) > 0; {
@@ -442,6 +466,9 @@ func linked(byID map[string]listedPackage, from []string) []string {
 		}
 		seen[id] = true
 		path, _, _ := strings.Cut(id, " ")
+		if skip != nil && skip(path) {
+			continue
+		}
 		paths[path] = true
 		queue = append(queue, byID[id].Imports...)
 	}
@@ -490,6 +517,129 @@ func reachDependencies(uses []policy.Use, res reach.Result, sets []entrySet, par
 		if u.Reach == policy.ReachGuarded || u.Reach != policy.ReachNo && (isFinding(u.Class) || slices.Contains(failOn, u.Class)) {
 			u.Path = res.Path(u.Caller)
 		}
+	}
+}
+
+// throughImplementations sets Through on each of uses, a dependency's, that
+// the entry points reach only through a package that an implementation
+// rule covers, such as github.com/ProtonMail/go-crypto: replacing or
+// guarding that package removes the use. Through names the
+// implementation's use for the rule that implementationUses kept first
+// among the unwaived ones that are reachable or unproven and in fail_on,
+// so it fails for every use marked through it. A use is marked when it's
+// unwaived, reachable or unproven, and in fail_on. A search from sets
+// without the implementation's code, and without the initialization of
+// the packages only it links, shows what only that code reaches.
+//
+// A use reachable only through two implementations is marked with an
+// outer one, whose own use isn't through another. An implementation whose
+// use is through another marks nothing, so no two uses fail only through
+// each other.
+func throughImplementations(uses, candidates []policy.Use, sets []entrySet, listing []listedPackage, g *reach.Graph, failOn []string) {
+	runs := func(u policy.Use) bool {
+		return (u.Reach == policy.ReachYes || u.Reach == policy.ReachUnproven) && slices.Contains(failOn, u.Class)
+	}
+	// An implementation's use stands for all of its code that
+	// implementationUses could pick, so it's through another only when
+	// all of that is.
+	code := map[[2]string][]policy.Use{}
+	for _, c := range candidates {
+		k := [2]string{c.Module, c.Rule}
+		code[k] = append(code[k], c)
+	}
+	type module struct {
+		prefixes []string
+		use      int
+	}
+	var mods []module
+	seen := map[string]bool{}
+	for i, u := range uses {
+		r, ok := policy.ImplementationRule(u.Package)
+		// A waiver of the implementation's use covers what its blocks
+		// match, which needn't be the code a marked use is reached
+		// through, so a waived use marks nothing.
+		if !ok || r.ID != u.Rule || !runs(u) || u.Waived != nil || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		// A rule for a path prefix covers the package at its root too.
+		prefixes := []string{r.Package + "."}
+		if root, ok := strings.CutSuffix(r.Package, "/"); ok {
+			prefixes = []string{root + ".", r.Package}
+		}
+		mods = append(mods, module{prefixes: prefixes, use: i})
+	}
+	byID := map[string]listedPackage{}
+	for _, p := range listing {
+		byID[p.ImportPath] = p
+	}
+	// only[i] are the modules, by index in mods, that every path to
+	// uses[i] goes through. A use whose shortest path, which a use that
+	// runs and is in fail_on has, neither goes through an implementation
+	// nor starts at an initialization only it links is reachable without
+	// it, so only the others need a search.
+	only := make([][]int, len(uses))
+	for m, mod := range mods {
+		without := withoutLinks(sets, byID, func(path string) bool { return reach.Under(path+".", mod.prefixes) })
+		// A path from an initialization that only the implementation
+		// links has no step in its code.
+		dropped := map[string]bool{}
+		for i, s := range sets {
+			kept := map[string]bool{}
+			for _, root := range without[i].roots {
+				kept[root] = true
+			}
+			for _, root := range s.roots {
+				if !kept[root] {
+					dropped[root] = true
+				}
+			}
+		}
+		var through []int
+		for i, u := range uses {
+			if !runs(u) || reach.Under(u.Caller, mod.prefixes) || len(u.Path) == 0 {
+				continue
+			}
+			if dropped[u.Path[0].Name] || slices.ContainsFunc(u.Path, func(st policy.Step) bool { return reach.Under(st.Name, mod.prefixes) }) {
+				through = append(through, i)
+			}
+		}
+		if len(through) == 0 {
+			continue
+		}
+		res, _ := reachEntries(without, g.Without(mod.prefixes...))
+		gone := func(caller string) bool {
+			s := res.State(caller)
+			return s != policy.ReachYes && s != policy.ReachUnproven
+		}
+		for _, i := range through {
+			u := uses[i]
+			if r, ok := policy.ImplementationRule(u.Package); ok && r.ID == u.Rule {
+				// An initialization that calls nothing isn't code
+				// implementationUses picks.
+				if !slices.ContainsFunc(code[[2]string{u.Module, u.Rule}], func(c policy.Use) bool {
+					return (c.Caller != reach.InitID(c.Package) || res.Runs(c.Caller)) && !gone(c.Caller)
+				}) {
+					only[i] = append(only[i], m)
+				}
+				continue
+			}
+			if gone(u.Caller) {
+				only[i] = append(only[i], m)
+			}
+		}
+	}
+	for i := range uses {
+		u := &uses[i]
+		if u.Waived != nil {
+			continue
+		}
+		m := slices.IndexFunc(only[i], func(m int) bool { return len(only[mods[m].use]) == 0 })
+		if m < 0 {
+			continue
+		}
+		p := uses[mods[only[i][m]].use]
+		u.Through = &policy.Through{Rule: p.Rule, Module: p.Module, Function: p.Function, File: p.File, Line: p.Line}
 	}
 }
 

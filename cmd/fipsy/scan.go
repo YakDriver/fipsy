@@ -297,6 +297,9 @@ type classCount struct {
 	// behind a crypto/fips140.Enabled() guard, in the scanned packages or a
 	// dependency.
 	Guarded int `json:"guarded"`
+	// Through counts a dependency's uses that the entry points reach only
+	// through an implementation, which fail with its use.
+	Through int `json:"through"`
 }
 
 // summarize counts uses by class. Every class is listed, so a zero is
@@ -319,6 +322,9 @@ func summarize(uses []policy.Use) []classCount {
 					out[i].Unreachable++
 				case policy.ReachGuarded:
 					out[i].Guarded++
+				}
+				if u.Through != nil {
+					out[i].Through++
 				}
 			}
 		}
@@ -834,7 +840,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 			byID[p.ImportPath] = p
 		}
 		cfg.Open = map[string]bool{}
-		for _, path := range linked(byID, slices.Collect(maps.Keys(api))) {
+		for _, path := range linked(byID, slices.Collect(maps.Keys(api)), nil) {
 			cfg.Open[path] = true
 		}
 	}
@@ -854,6 +860,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
 	reachDependencies(deps.uses, res, sets, parts, failOn)
+	throughImplementations(deps.uses, deps.impls, sets, listing, &g, failOn)
 	guardScanned(src.uses, res, sets, parts)
 	// A path step names a test variant's package by its import path alone,
 	// such as app_test for "app_test [app.test]".
@@ -956,11 +963,13 @@ func (r scanReport) failingPackages() []scanPackage {
 }
 
 // failingUses returns the unwaived uses whose class is in fail_on, except a
-// dependency's uses that don't run in the target: those no entry point
-// reaches, and those only code a fips140.Enabled() guard skips reaches.
+// dependency's uses that don't run in the target, those no entry point
+// reaches and those only code a fips140.Enabled() guard skips reaches, and
+// those that fail with the use of a module the entry points reach them
+// through.
 func (r scanReport) failingUses() []policy.Use {
 	return slices.DeleteFunc(slices.Clone(r.Uses), func(u policy.Use) bool {
-		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class) || notRun(u)
+		return u.Waived != nil || !slices.Contains(r.Inputs.FailOn, u.Class) || notRun(u) || u.Through != nil
 	})
 }
 
@@ -999,6 +1008,26 @@ func (r scanReport) featureCounts() []featureCount {
 		return cmp.Or(cmp.Compare(b.total, a.total), strings.Compare(a.pkg, b.pkg))
 	})
 	return out
+}
+
+// throughUses groups the uses that fail with a module's use by that use.
+func throughUses(uses []policy.Use) map[policy.Through][]policy.Use {
+	out := map[policy.Through][]policy.Use{}
+	for _, u := range uses {
+		if u.Through != nil {
+			out[*u.Through] = append(out[*u.Through], u)
+		}
+	}
+	return out
+}
+
+// throughOf names u as a use that others fail with names it.
+func throughOf(u policy.Use) policy.Through {
+	return policy.Through{Rule: u.Rule, Module: u.Module, Function: u.Function, File: u.File, Line: u.Line}
+}
+
+func compareThrough(a, b policy.Through) int {
+	return cmp.Or(strings.Compare(a.Module, b.Module), strings.Compare(a.Rule, b.Rule), strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 }
 
 // notRun reports whether u doesn't run in the target: it's a dependency's
@@ -1110,10 +1139,14 @@ func (r scanReport) text(w io.Writer) error {
 		fmt.Fprintf(&b, "Uses (evidence: %s, and %s for a dependency's use that an entry point reaches):\n", policy.EvidenceReferenced, policy.EvidenceReachable)
 	}
 	byFunc, unreachable, guarded := map[string]map[string]int{}, map[string]int{}, map[string]int{}
+	through := throughUses(r.Uses)
 	for _, u := range r.Uses {
 		fn := u.Function
 		if u.Argument != "" {
 			fn += " with " + u.Argument
+		}
+		if u.Through != nil {
+			continue
 		}
 		if u.Reach == policy.ReachNo && u.Waived == nil {
 			unreachable[u.Module+": "+u.Class+" "+fn]++
@@ -1155,6 +1188,9 @@ func (r scanReport) text(w io.Writer) error {
 		if len(r.Scope.EntryPoints) > 1 && len(u.EntryPoints) > 0 {
 			fmt.Fprintf(&b, "    From entry points: %s\n", strings.Join(u.EntryPoints, ", "))
 		}
+		if n := len(through[throughOf(u)]); n > 0 {
+			fmt.Fprintf(&b, "    Only through this implementation: %s, listed below, which %s with it.\n", count(n, "more failing use"), plural(n, "fails", "fail"))
+		}
 		if w := u.Waived; w != nil {
 			fmt.Fprintf(&b, "    WAIVED %s at %s:%d: %s\n", w.Category, w.File, w.Line, w.Reason)
 			if w.Name != "" {
@@ -1185,6 +1221,15 @@ func (r scanReport) text(w io.Writer) error {
 		b.WriteString("Unwaived uses that run only outside FIPS 140-3 mode, which don't fail, by module and guard:\n")
 		for _, k := range slices.Sorted(maps.Keys(guarded)) {
 			fmt.Fprintf(&b, "  %s: %s\n", k, count(guarded[k], "use"))
+		}
+	}
+	if len(through) > 0 {
+		b.WriteString("Dependency uses the entry points reach only through an implementation, a package that a rule classifies as outside the module in full, which fail with its use, not on their own:\n")
+		for _, k := range slices.SortedFunc(maps.Keys(through), compareThrough) {
+			fmt.Fprintf(&b, "  %s, through %s at %s:%d:\n", k.Module, k.Rule, k.File, k.Line)
+			for _, u := range through[k] {
+				fmt.Fprintf(&b, "    %s:%d:%d: %s %s: %s\n", u.File, u.Line, u.Column, strings.ToUpper(u.Class), u.Rule, u.Function)
+			}
 		}
 	}
 	if counts := r.featureCounts(); len(counts) > 0 {
@@ -1238,6 +1283,9 @@ func writeSummary(b *strings.Builder, summary []classCount) {
 		}
 		if c.Guarded > 0 {
 			notes = append(notes, fmt.Sprintf("%d guarded", c.Guarded))
+		}
+		if c.Through > 0 {
+			notes = append(notes, fmt.Sprintf("%d through an implementation", c.Through))
 		}
 		if len(notes) > 0 {
 			parts[i] += " (" + strings.Join(notes, ", ") + ")"
@@ -2176,7 +2224,7 @@ func testRandom(pkgs []listedPackage) map[string]bool {
 		}
 	}
 	m := map[string]bool{}
-	for _, path := range linked(byID, roots) {
+	for _, path := range linked(byID, roots, nil) {
 		m[path] = true
 	}
 	return m

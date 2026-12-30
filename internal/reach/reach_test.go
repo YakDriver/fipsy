@@ -510,6 +510,63 @@ func TestExported(t *testing.T) {
 	}
 }
 
+// TestWithout checks that a search without some code reaches only what
+// other code does, and leaves the graph's own searches as they were.
+func TestWithout(t *testing.T) {
+	t.Parallel()
+
+	g, _ := loadFold(t, true)
+	roots := []string{"r.main", reach.InitID("r"), reach.InitID("r/lib")}
+	without := g.Without("r/lib.Lookup", "r/lib.fips140.Enabled@guard.go:11:5").Reach(roots)
+	for fn, want := range map[string]string{
+		// Only Lookup reads table.
+		"r/lib.Lookup":  policy.ReachNo,
+		"r/lib.inTable": policy.ReachNo,
+		"r/lib.Called":  policy.ReachYes,
+		// Only the left-out guard's branch reaches it.
+		"r/lib.legacyMode": policy.ReachNo,
+		"r/lib.inNotFIPS":  policy.ReachGuarded,
+	} {
+		if got := without.State(fn); got != want {
+			t.Errorf("without: %s = %s, want %s", fn, got, want)
+		}
+	}
+	if got := without.Path("r/lib.inTable"); got != nil {
+		t.Errorf("without: Path(inTable) = %+v, want nil", got)
+	}
+	res := g.Reach(roots)
+	for fn, want := range map[string]string{"r/lib.inTable": policy.ReachYes, "r/lib.legacyMode": policy.ReachGuarded} {
+		if got := res.State(fn); got != want {
+			t.Errorf("graph: %s = %s, want %s", fn, got, want)
+		}
+	}
+	// A method's name starts with its receiver's parentheses, and main
+	// calls this one.
+	if got := g.Without("r/lib.").Reach([]string{"r.main"}).State("(*r/lib.Ptr).MarshalJSON"); got != policy.ReachNo {
+		t.Errorf("without r/lib: MarshalJSON = %s, want unreachable", got)
+	}
+}
+
+func TestUnder(t *testing.T) {
+	t.Parallel()
+
+	prefixes := []string{"example.com/p.", "example.com/tree/"}
+	for name, want := range map[string]bool{
+		"example.com/p.F":             true,
+		"(*example.com/p.T).M":        true,
+		"example.com/p.func@p.go:1:2": true,
+		"example.com/p.v2/q.F":        false,
+		"example.com/pp.F":            false,
+		"example.com/tree/a.F":        true,
+		"example.com/tree/a/b.F":      true,
+		"example.com/treehouse.F":     false,
+	} {
+		if got := reach.Under(name, prefixes); got != want {
+			t.Errorf("Under(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 // TestMerge checks that a merged result takes, for each function, the
 // best state, and the path of the result it came from.
 func TestMerge(t *testing.T) {
