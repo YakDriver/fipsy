@@ -569,7 +569,8 @@ func TestGitSubject_gitFails(t *testing.T) {
 // TestSubjectFiles checks that a go.sum entry that isn't an h1: hash
 // doesn't replace one that is, and that an overlay entry for a file's
 // path through a symlinked directory doesn't apply to it: the go command
-// matches overlay paths lexically.
+// matches overlay paths lexically, and that one the overlay deletes isn't
+// listed.
 func TestSubjectFiles(t *testing.T) {
 	t.Parallel()
 
@@ -606,6 +607,21 @@ func TestSubjectFiles(t *testing.T) {
 	}
 	if got := sums[key]; got != "h1:good=" {
 		t.Errorf("with an overlay entry through a symlink: hash = %q, want h1:good=", got)
+	}
+	// An overlay that deletes a file leaves it out.
+	o, err = json.Marshal(map[string]map[string]string{"Replace": {"plain.sum": ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "o.json"), o, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if overlay, err = readOverlay(dir, []string{"-overlay=o.json"}); err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := subjectFiles(dir, []string{filepath.Join(dir, "plain.sum")}, overlay)
+	if err != nil || len(files) != 0 {
+		t.Errorf("with plain.sum deleted: files = %+v, err = %v; want none", files, err)
 	}
 }
 

@@ -196,7 +196,10 @@ func readOverlay(dir string, flags []string) (map[string]string, error) {
 		return nil, nil
 	}
 	abs := func(p string) string {
-		if p == "" || filepath.IsAbs(p) {
+		switch {
+		case p == "":
+			return ""
+		case filepath.IsAbs(p):
 			return filepath.Clean(p)
 		}
 		return filepath.Join(dir, p)
