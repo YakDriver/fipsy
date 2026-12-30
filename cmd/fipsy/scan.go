@@ -840,7 +840,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 			byID[p.ImportPath] = p
 		}
 		cfg.Open = map[string]bool{}
-		for _, path := range linked(byID, slices.Collect(maps.Keys(api))) {
+		for _, path := range linked(byID, slices.Collect(maps.Keys(api)), nil) {
 			cfg.Open[path] = true
 		}
 	}
@@ -860,7 +860,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	implWaivers, implMatched := applyBlocks(impls, conf.Waivers, date)
 	deps.uses, deps.waivers = append(deps.uses, impls...), append(deps.waivers, implWaivers...)
 	reachDependencies(deps.uses, res, sets, parts, failOn)
-	throughImplementations(deps.uses, sets, &g, failOn)
+	throughImplementations(deps.uses, deps.impls, sets, listing, &g, failOn)
 	guardScanned(src.uses, res, sets, parts)
 	// A path step names a test variant's package by its import path alone,
 	// such as app_test for "app_test [app.test]".
@@ -2224,7 +2224,7 @@ func testRandom(pkgs []listedPackage) map[string]bool {
 		}
 	}
 	m := map[string]bool{}
-	for _, path := range linked(byID, roots) {
+	for _, path := range linked(byID, roots, nil) {
 		m[path] = true
 	}
 	return m
