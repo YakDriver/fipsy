@@ -218,3 +218,10 @@ var gotten = map[string]func(){}
 func init() { gotten["a"] = inGotten }
 
 func inGotten() {}
+
+// A call before a conversion or a pure builtin in an initializer still runs.
+var _ = []int{sideEffect(), len("x"), int(0)}
+
+func sideEffect() int { fromSideEffect(); return 0 }
+
+func fromSideEffect() {}

@@ -722,7 +722,8 @@ func (w summarizer) hasCall(n ast.Node) bool {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			found = w.isCall(n)
+			// Inspect goes on to siblings, which mustn't clear it.
+			found = found || w.isCall(n)
 		}
 		return !found
 	})

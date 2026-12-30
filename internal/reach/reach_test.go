@@ -98,6 +98,7 @@ func TestReach(t *testing.T) {
 		// A call in a stored value runs where the store is made, and
 		// the rest is the variable's.
 		{fn: "r/lib.fromCount", want: policy.ReachYes},
+		{fn: "r/lib.fromSideEffect", want: policy.ReachYes},
 		{fn: "r/lib.inSplitVar", want: policy.ReachNo},
 		{fn: "r/lib.inSplitElems", want: policy.ReachNo},
 		{fn: "r/lib.inSplitStored", want: policy.ReachNo},
