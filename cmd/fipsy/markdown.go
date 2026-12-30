@@ -533,6 +533,33 @@ func (r scanReport) markdown(w io.Writer) error {
 		mdTable(&b, []string{"Location", "Class", "Rule", "Use", "Finding", "Reach", "Waived"}, rows)
 	}
 
+	b.WriteString("### Findings by feature\n\n")
+	if counts := r.featureCounts(); len(counts) == 0 {
+		b.WriteString("No use fails.\n\n")
+	} else {
+		b.WriteString("The failing uses, by the package of the owner's code that brings each one in: a scanned package's own, or for a dependency's use, the last package of the owner's on its path, or the first package of a path that starts in a dependency. The JSON report gives each use's `feature`.\n\n")
+		header := []string{"Package", "Failing"}
+		for _, class := range in.FailOn {
+			header = append(header, mdCode(class))
+		}
+		rows = nil
+		for _, c := range counts {
+			pkg := "no path"
+			switch {
+			case c.dependency:
+				pkg = mdCode(c.pkg) + " (dependency)"
+			case c.pkg != "":
+				pkg = mdCode(c.pkg)
+			}
+			row := []string{pkg, strconv.Itoa(c.total)}
+			for _, class := range in.FailOn {
+				row = append(row, strconv.Itoa(c.byClass[class]))
+			}
+			rows = append(rows, row)
+		}
+		mdTable(&b, header, rows)
+	}
+
 	b.WriteString("### Dependency paths\n\n")
 	if len(paths) == 0 {
 		b.WriteString("No dependency finding.\n\n")

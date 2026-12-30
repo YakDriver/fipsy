@@ -102,6 +102,9 @@ type Use struct {
 	// dependency's use that's reachable and any use that's guarded: EntryMain,
 	// EntryExported, or EntryTests.
 	EntryPoints []string `json:"entry_points,omitempty"`
+	// Feature is the owner's code that brings in a use whose class is a
+	// finding or is in fail_on, or nil when nothing shows what does.
+	Feature *Feature `json:"feature,omitempty"`
 	// Waived is the waiver that matched the use, or nil.
 	Waived *Waived `json:"waived,omitempty"`
 	// Observed is what fipsy run saw of the use, or nil outside fipsy run.
@@ -169,6 +172,24 @@ const (
 // entry points reach, by calls, function references, and the methods of
 // the types they use.
 const EvidenceReachable = "reachable"
+
+// Feature is the owner's code that brings in a use: for a use in the
+// scanned packages, its caller; for a dependency's, the last step of its
+// path in the owner's code, where that code hands off to the dependency;
+// and for a path with no step there, such as one from a dependency's
+// initialization, the path's first step. Grouped by Package, features say
+// which of a program's parts each finding comes with.
+type Feature struct {
+	// Package is the import path of the package that holds Name.
+	Package string `json:"package"`
+	// Name is a caller or a path step's name: a function, a type, a
+	// package-level variable, a package's initialization, or a guarded
+	// branch.
+	Name string `json:"name"`
+	// Dependency says that the path has no step in the owner's code, so
+	// Package is a dependency's, where the path starts.
+	Dependency bool `json:"dependency,omitempty"`
+}
 
 // Step is one function, type, or variable on a path from an entry point.
 type Step struct {

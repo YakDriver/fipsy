@@ -240,6 +240,10 @@ Every use whose class is a finding, or that the policy fails on, by position, th
 | `panics/panics.go:11:12` | `unknown` | `key-constant` | `crypto/hmac.New` with `key: a constant` | This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module. [SP 800-133 Rev. 2 §4](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf) |  |  |
 | `panics/panics.go:11:21` | `outside-module` | `sha1` | `crypto/sha1.New` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 
+### Findings by feature
+
+No use fails.
+
 ### Dependency paths
 
 No dependency finding.

@@ -239,6 +239,10 @@ Every use whose class is a finding, or that the policy fails on, by position, th
 | `main.go:17:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | non-security |
 | `main.go:18:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | non-security |
 
+### Findings by feature
+
+No use fails.
+
 ### Dependency paths
 
 No dependency finding.

@@ -504,6 +504,50 @@ func guardScanned(uses []policy.Use, res reach.Result, sets []entrySet, parts []
 	}
 }
 
+// attribute sets the Feature of each of uses whose class is a finding or
+// is in failOn. scanned says the uses are the scanned packages', each of
+// which is its own feature. A dependency's comes from its path: its last
+// step in a package that owned names, the owner's, or with none there, its
+// first step. known holds every package's import path, to tell which
+// package a step's name is in.
+func attribute(uses []policy.Use, scanned bool, known, owned map[string]bool, failOn []string) {
+	for i := range uses {
+		u := &uses[i]
+		if !isFinding(u.Class) && !slices.Contains(failOn, u.Class) {
+			continue
+		}
+		if scanned {
+			u.Feature = &policy.Feature{Package: u.Package, Name: u.Caller}
+			continue
+		}
+		if len(u.Path) == 0 {
+			continue
+		}
+		u.Feature = &policy.Feature{Package: stepPackage(u.Path[0].Name, known), Name: u.Path[0].Name, Dependency: true}
+		for _, st := range slices.Backward(u.Path) {
+			if pkg := stepPackage(st.Name, known); owned[pkg] {
+				u.Feature = &policy.Feature{Package: pkg, Name: st.Name}
+				break
+			}
+		}
+	}
+}
+
+// stepPackage returns the import path in known of the package that holds
+// name, a path step's: the longest that name starts with, followed by a
+// dot, once any method receiver's parentheses and type arguments are
+// trimmed. It's "" when there's none, as for the standard library's.
+func stepPackage(name string, known map[string]bool) string {
+	name = strings.TrimLeft(name, "(*")
+	name, _, _ = strings.Cut(name, "[")
+	for i := len(name) - 1; i > 0; i-- {
+		if name[i] == '.' && known[name[:i]] {
+			return name[:i]
+		}
+	}
+	return ""
+}
+
 func isFinding(class string) bool {
 	return class != policy.ClassApproved && class != policy.ClassUnassessed
 }
