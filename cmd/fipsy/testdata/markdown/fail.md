@@ -9,15 +9,15 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 - 3 unwaived uses have a class the policy fails on (not-allowed, outside-module, unknown).
 - 4 waivers have a problem.
 
-| Class | Meaning | Uses | Waived | Unreachable | Guarded | Fails unwaived |
-|---|---|---|---|---|---|---|
-| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | yes |
-| `outside-module` | Cryptography the module doesn't provide. | 5 | 1 | 1 | 1 | yes |
-| `unknown` | A value that decides the class isn't known statically. | 1 | 0 | 0 | 0 | yes |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | no |
-| `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | never |
+| Class | Meaning | Uses | Waived | Verified | Unreachable | Guarded | Fails unwaived |
+|---|---|---|---|---|---|---|---|
+| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | 0 | yes |
+| `outside-module` | Cryptography the module doesn't provide. | 5 | 1 | 0 | 1 | 1 | yes |
+| `unknown` | A value that decides the class isn't known statically. | 1 | 0 | 0 | 0 | 0 | yes |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | 0 | no |
+| `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | 0 | never |
 
-Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
+Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
 
 ## Scope
 
@@ -337,6 +337,14 @@ By package and function. The JSON report gives each use's position.
 ## Exceptions
 
 A waived use keeps its class and is listed under Results too. A waiver is a `//fipsy:waive` comment, which gives a category and a reason, or a waiver block in the config, which gives an owner and may expire. Expiry was checked against `2026-12-14`.
+
+### Verified approved
+
+None.
+
+### Other waivers
+
+Uses that aren't approved services, or that fipsy couldn't decide, which the program's owner accepts for the reason given.
 
 | Waiver | Category | Reason | Owner | Expires | Use at | Use | Class |
 |---|---|---|---|---|---|---|---|

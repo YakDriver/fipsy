@@ -315,11 +315,21 @@ func applyBlocks(uses []policy.Use, blocks []policy.WaiverBlock, date string) ([
 				})
 				continue
 			}
-			if u.Waived == nil {
-				u.Waived = &policy.Waived{
-					Name: b.Name, Category: b.Category, Reason: b.Reason, Owner: b.Owner, Expires: b.Expires,
-					File: b.File, Line: b.Line,
-				}
+			if u.Waived != nil {
+				continue
+			}
+			if b.Category == policy.CategoryVerified && !policy.Verifiable(u.Class) {
+				out = append(out, policy.WaiverFinding{
+					Rule:    policy.RuleWaiverInvalid,
+					Message: fmt.Sprintf("Waiver %q is verified, so it doesn't waive %s. %s", b.Name, u.Function, policy.Unverifiable([]string{u.Class + " " + u.Function})),
+					Package: u.Package, File: u.File, Line: u.Line, Column: u.Column,
+					WaiverFile: b.File, WaiverLine: b.Line,
+				})
+				continue
+			}
+			u.Waived = &policy.Waived{
+				Name: b.Name, Category: b.Category, Reason: b.Reason, Owner: b.Owner, Expires: b.Expires,
+				File: b.File, Line: b.Line,
 			}
 		}
 	}

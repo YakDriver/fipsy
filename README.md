@@ -71,7 +71,7 @@ h := sha1.Sum(key)
 
 - A waiver after code applies to its line. A waiver on its own line applies to the next line. It waives every use on that line, whatever the rule.
 - A dependency's `//fipsy:waive` comments don't apply: a waiver records the program owner's decision. They do apply in the owner's code that the patterns don't match: the main module's other packages, workspace modules, and submodules that a directory replaces. Waiver blocks apply to dependencies.
-- The category is `non-security`, `protocol`, `legacy`, or `accepted-risk`, and a reason is required.
+- The category is `non-security`, `protocol`, `legacy`, `accepted-risk`, or `verified`, and a reason is required. `verified` records that the owner checked a use fipsy couldn't decide is an approved service, with the evidence in the reason, and can't waive a `not-allowed` or `outside-module` use.
 - A waiver with another category, with no reason, or that matches no use is a finding.
 
 A waiver block in `fipsy.hcl`, or in a file that `waiver_files` names, waives uses by package, by function, or both, and names an owner:

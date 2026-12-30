@@ -71,10 +71,13 @@ type scanReport struct {
 // classCount is how many uses have a class, how many of those are waived,
 // and how many are a dependency's uses that no entry point reaches.
 type classCount struct {
-	Class       string `json:"class"`
-	Uses        int    `json:"uses"`
-	Waived      int    `json:"waived"`
-	Unreachable int    `json:"unreachable"`
+	Class  string `json:"class"`
+	Uses   int    `json:"uses"`
+	Waived int    `json:"waived"`
+	// Verified counts the waived uses whose waiver is verified: the
+	// owner checked they're approved services.
+	Verified    int `json:"verified"`
+	Unreachable int `json:"unreachable"`
 	// Guarded counts the uses that run only outside FIPS 140-3 mode,
 	// behind a crypto/fips140.Enabled() guard, in the scanned packages or a
 	// dependency.
@@ -92,6 +95,9 @@ func summarize(uses []policy.Use) []classCount {
 				out[i].Uses++
 				if u.Waived != nil {
 					out[i].Waived++
+					if u.Waived.Category == policy.CategoryVerified {
+						out[i].Verified++
+					}
 				}
 				switch u.Reach {
 				case policy.ReachNo:
@@ -973,6 +979,9 @@ func writeSummary(b *strings.Builder, summary []classCount) {
 		var notes []string
 		if c.Waived > 0 {
 			notes = append(notes, fmt.Sprintf("%d waived", c.Waived))
+		}
+		if c.Verified > 0 {
+			notes = append(notes, fmt.Sprintf("%d verified", c.Verified))
 		}
 		if c.Unreachable > 0 {
 			notes = append(notes, fmt.Sprintf("%d unreachable", c.Unreachable))

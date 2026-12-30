@@ -877,7 +877,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go)
 - Covers: (crypto.Hash).New on a value that isn't a crypto.Hash constant fipsy can resolve.
-- Fix: Call New on a constant, such as crypto.SHA256.New(), or call the constructor, such as crypto/sha256.New(). If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason.
+- Fix: Call New on a constant, such as crypto.SHA256.New(), or call the constructor, such as crypto/sha256.New(). If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -890,7 +890,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/crypto.go)
 - Covers: crypto.RegisterHash in the scanned source.
-- Fix: Don't register a hash: call its constructor, such as crypto/sha256.New, where it's needed. If the registration is right, waive the use as accepted-risk.
+- Fix: Don't register a hash: call its constructor, such as crypto/sha256.New, where it's needed. If the registration is right, waive the use as verified, with the evidence in the reason.
 
 ### hash-registered
 
@@ -908,7 +908,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: An AEAD from crypto/cipher.NewGCM, NewGCMWithNonceSize, or NewGCMWithTagSize that may encrypt: it leaves the function, isn't held by a local variable assigned once, or is used other than by its methods.
-- Fix: Encrypt with cipher.NewGCMWithRandomNonce. For an AEAD that only decrypts, keep it in a local variable and call only Open on it. If it only decrypts in a way fipsy can't see, waive the use as accepted-risk.
+- Fix: Encrypt with cipher.NewGCMWithRandomNonce. For an AEAD that only decrypts, keep it in a local variable and call only Open on it. If it only decrypts in a way fipsy can't see, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -921,7 +921,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: A mode, or a block's Encrypt or Decrypt, over a cipher.Block that fipsy can't trace to crypto/aes.NewCipher or to another block.
-- Fix: Pass the block from crypto/aes.NewCipher directly, or through a local variable assigned once. Don't call Encrypt or Decrypt on an AES block: use a mode. If the block is AES under a mode, waive the use as accepted-risk.
+- Fix: Pass the block from crypto/aes.NewCipher directly, or through a local variable assigned once. Don't call Encrypt or Decrypt on an AES block: use a mode. If the block is AES under a mode, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -970,7 +970,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: Uses of crypto/hmac.New that a check below reports under this rule.
-- Fix: Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason.
+- Fix: Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -984,7 +984,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: Uses of crypto/hkdf.Key, crypto/hkdf.Extract, crypto/hkdf.Expand, or golang.org/x/crypto/hkdf.Extract that a check below reports under this rule.
-- Fix: Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason.
+- Fix: Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -1004,7 +1004,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: Uses of crypto/pbkdf2.Key or golang.org/x/crypto/pbkdf2.Key that a check below reports under this rule.
-- Fix: Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason.
+- Fix: Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -1024,7 +1024,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: Uses of crypto/rsa.GenerateKey, crypto/rsa.GenerateMultiPrimeKey, crypto/rsa.SignPKCS1v15, crypto/rsa.VerifyPKCS1v15, crypto/rsa.SignPSS, crypto/rsa.VerifyPSS, (\*crypto/rsa.PrivateKey).Sign, crypto/rsa.EncryptOAEP, crypto/rsa.EncryptOAEPWithOptions, crypto/rsa.DecryptOAEP, or (\*crypto/rsa.PrivateKey).Decrypt that a check below reports under this rule.
-- Fix: Generate the key in the same function with crypto/rsa.GenerateKey, and pass constant hashes and \*rsa.PSSOptions literals. fipsy can't see the size of a key parsed or loaded at run time, so such a key stays rsa-unknown: waive the use as accepted-risk with how the key's size is assured.
+- Fix: Generate the key in the same function with crypto/rsa.GenerateKey, and pass constant hashes and \*rsa.PSSOptions literals. fipsy can't see the size of a key parsed or loaded at run time, so such a key stays rsa-unknown: waive the use as verified, with how the key's size is assured.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -1044,7 +1044,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: Uses of (\*crypto/ecdsa.PrivateKey).Sign that a check below reports under this rule.
-- Fix: Pass a constant crypto.Hash, such as crypto.SHA256, or nil. If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason.
+- Fix: Pass a constant crypto.Hash, such as crypto.SHA256, or nil. If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -1057,7 +1057,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Evidence: referenced
 - Source: [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: Uses of (crypto/ed25519.PrivateKey).Sign or crypto/ed25519.VerifyWithOptions that a check below reports under this rule.
-- Fix: Pass an \*ed25519.Options literal, or a constant crypto.Hash. If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason.
+- Fix: Pass an \*ed25519.Options literal, or a constant crypto.Hash. If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason.
 
 | Argument | Functions | Requires | Fails | Unresolved |
 |---|---|---|---|---|
@@ -1119,7 +1119,7 @@ A use whose deciding value fipsy can't resolve, or whose implementation it can't
 - Source: [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581)
 - Covers: A method of a type outside the standard library that implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, unless the rule exempts the type.
 - Exempt: `golang.org/x/crypto/ssh.noneCipher`, SSH's "none" cipher, which copies its input unchanged. ([source](https://github.com/golang/crypto/blob/v0.59.0/ssh/cipher.go))
-- Fix: Use AES from crypto/aes with a mode from crypto/cipher. If the type only wraps the module's cipher, waive the use as accepted-risk with the reason.
+- Fix: Use AES from crypto/aes with a mode from crypto/cipher. If the type only wraps the module's cipher, waive the use as verified, with the evidence in the reason.
 
 ## unassessed
 
@@ -1167,7 +1167,7 @@ A //fipsy:waive comment fipsy can't read, such as one with an unknown category o
 - Evidence: referenced
 - Source: [Waivers](https://yakdriver.github.io/fipsy/waivers.html#waiver-problems)
 - Covers: Each //fipsy:waive comment in the owner's code: the main module, workspace modules, and submodules that a directory replaces.
-- Fix: Write the comment as //fipsy:waive &lt;category&gt; &lt;reason&gt;, with a category of non-security, protocol, legacy, or accepted-risk.
+- Fix: Write the comment as //fipsy:waive &lt;category&gt; &lt;reason&gt;, with a category of non-security, protocol, legacy, accepted-risk, or verified.
 
 ### waiver-unused
 

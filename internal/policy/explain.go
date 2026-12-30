@@ -538,7 +538,7 @@ const (
 	fixX25519  = "Use ECDH on crypto/ecdh.P256, P384, or P521, or ML-KEM (crypto/mlkem). If a protocol requires X25519, waive the use as protocol."
 	fixLibrary = "Use the standard library's cryptography, which is the module's, or waive the use with the reason the library is needed. A waiver records the decision. It doesn't make the library's cryptography approved."
 	fixTLS     = "Nothing in a program's own code can import a vendor/ package. crypto/tls links these for cipher suites it doesn't negotiate in FIPS 140-3 mode, which fips-mode-off checks. fipsy binary lists linked functions without failing."
-	waiveSeen  = "If the value is right but fipsy can't see it, waive the use as accepted-risk with the reason."
+	waiveSeen  = "If the value is right but fipsy can't see it, waive the use as verified, with the evidence in the reason."
 	fixUnknown = "Make the deciding value one fipsy can resolve: a constant, or a local variable assigned once, passed directly. " + waiveSeen
 )
 
@@ -622,7 +622,7 @@ var explanations = func() map[string]Explanation {
 		},
 		"register-hash": {
 			Covers: "crypto.RegisterHash in the scanned source.",
-			Fix:    "Don't register a hash: call its constructor, such as crypto/sha256.New, where it's needed. If the registration is right, waive the use as accepted-risk.",
+			Fix:    "Don't register a hash: call its constructor, such as crypto/sha256.New, where it's needed. If the registration is right, waive the use as verified, with the evidence in the reason.",
 		},
 		"hash-registered": {
 			Covers: "(crypto.Hash).New on a SHA-3 constant, and a SHA-3 crypto.Hash that RSA-PSS, RSA-OAEP, or a deterministic ECDSA signature runs through it, when golang.org/x/crypto/sha3 before v0.44.0, whose init registers its own SHA-3, may be in the build.",
@@ -634,7 +634,7 @@ var explanations = func() map[string]Explanation {
 		},
 		"gcm-unknown": {
 			Covers: "An AEAD from crypto/cipher.NewGCM, NewGCMWithNonceSize, or NewGCMWithTagSize that may encrypt: it leaves the function, isn't held by a local variable assigned once, or is used other than by its methods.",
-			Fix:    "Encrypt with cipher.NewGCMWithRandomNonce. For an AEAD that only decrypts, keep it in a local variable and call only Open on it. If it only decrypts in a way fipsy can't see, waive the use as accepted-risk.",
+			Fix:    "Encrypt with cipher.NewGCMWithRandomNonce. For an AEAD that only decrypts, keep it in a local variable and call only Open on it. If it only decrypts in a way fipsy can't see, waive the use as verified, with the evidence in the reason.",
 		},
 		"cfb": {
 			Covers: "crypto/cipher.NewCFBEncrypter and NewCFBDecrypter.",
@@ -650,7 +650,7 @@ var explanations = func() map[string]Explanation {
 		},
 		"block-unknown": {
 			Covers: "A mode, or a block's Encrypt or Decrypt, over a cipher.Block that fipsy can't trace to crypto/aes.NewCipher or to another block.",
-			Fix:    "Pass the block from crypto/aes.NewCipher directly, or through a local variable assigned once. Don't call Encrypt or Decrypt on an AES block: use a mode. If the block is AES under a mode, waive the use as accepted-risk.",
+			Fix:    "Pass the block from crypto/aes.NewCipher directly, or through a local variable assigned once. Don't call Encrypt or Decrypt on an AES block: use a mode. If the block is AES under a mode, waive the use as verified, with the evidence in the reason.",
 		},
 		"ecb": {
 			Covers: "Encrypt or Decrypt called on a block from crypto/aes.NewCipher.",
@@ -688,7 +688,7 @@ var explanations = func() map[string]Explanation {
 			Covers: "crypto/rsa.EncryptPKCS1v15, DecryptPKCS1v15, and DecryptPKCS1v15SessionKey, and (*rsa.PrivateKey).Decrypt with nil or *rsa.PKCS1v15DecryptOptions.",
 			Fix:    "Use RSA-OAEP (crypto/rsa.EncryptOAEP) with SHA-2 or SHA-3, ML-KEM, or ECDH. If a protocol or stored data requires PKCS #1 v1.5 encryption, waive the use as protocol or legacy.",
 		},
-		"rsa-unknown":     {Fix: "Generate the key in the same function with crypto/rsa.GenerateKey, and pass constant hashes and *rsa.PSSOptions literals. fipsy can't see the size of a key parsed or loaded at run time, so such a key stays rsa-unknown: waive the use as accepted-risk with how the key's size is assured."},
+		"rsa-unknown":     {Fix: "Generate the key in the same function with crypto/rsa.GenerateKey, and pass constant hashes and *rsa.PSSOptions literals. fipsy can't see the size of a key parsed or loaded at run time, so such a key stays rsa-unknown: waive the use as verified, with how the key's size is assured."},
 		"ecdsa-hash":      {Fix: "Use a SHA-2 or SHA-3 crypto.Hash, such as crypto.SHA256."},
 		"ecdsa-unknown":   {Fix: "Pass a constant crypto.Hash, such as crypto.SHA256, or nil. " + waiveSeen},
 		"ed25519ctx":      {Fix: "Sign with pure Ed25519 (no options context) or Ed25519ph (Hash: crypto.SHA512)."},
@@ -703,7 +703,7 @@ var explanations = func() map[string]Explanation {
 		},
 		"cipher-implementation": {
 			Covers: "A method of a type outside the standard library that implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, unless the rule exempts the type.",
-			Fix:    "Use AES from crypto/aes with a mode from crypto/cipher. If the type only wraps the module's cipher, waive the use as accepted-risk with the reason.",
+			Fix:    "Use AES from crypto/aes with a mode from crypto/cipher. If the type only wraps the module's cipher, waive the use as verified, with the evidence in the reason.",
 		},
 		"c-crypto": {
 			Covers: "C symbols whose names start with " + list(cPrefixes, "or") + ", in a binary.",

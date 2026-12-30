@@ -130,6 +130,7 @@ One entry for each class, in the order `not-allowed`, `outside-module`, `unknown
 | `class` | Class the entry counts. |
 | `uses` | Every entry in `uses` with the class, in the scanned packages and dependencies, waived or not, whatever its reach state. |
 | `waived` | How many of those a waiver applies to. |
+| `verified` | How many of the waived ones have a `verified` waiver: the owner checked they're approved services ([Waivers: Comments](waivers.md#comments)). |
 | `unreachable`, `guarded` | How many of those are in that [reach state](evidence.md#reach-states): for `unreachable`, a dependency's uses, and for `guarded`, uses in the scanned packages or a dependency. |
 
 A reference that two rules flag, such as a PBKDF2 call with too few iterations and too short a key, is two uses.
@@ -331,7 +332,7 @@ A scan's audit summary has these sections:
 | Scope | Target build, the module and its certificate, what was covered and not, and the scanned and dependency packages and Go modules. |
 | Criteria | Approved services for the target's module, then the build checks, the rules, and the exempt types. |
 | Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable dependency uses and guarded uses, waived ones included. Findings by feature: the failing uses counted by feature package and class, most first. Dependency paths. Unreachable dependency uses and guarded uses, counted by module. Argument traces, by class, of every use but those. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
-| Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against. |
+| Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against: Verified approved, the `verified` ones, and Other waivers. |
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
 | Reproduce | fipsy and the Go toolchain, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
 

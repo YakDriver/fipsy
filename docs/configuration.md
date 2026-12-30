@@ -112,7 +112,7 @@ waiver "<name>" {
 | name (label) | string | yes | Name that reports use to identify the block. It can't be empty or blank, and is unique across files. |
 | `package` | string | no | Import path whose uses the block matches. Unset, any package. |
 | `uses` | list of strings | no | Full function names whose uses the block matches, as a use's `function` field in the JSON report gives them, such as `crypto/sha1.Sum` or `(*crypto/sha3.SHA3).Write`. No entry can be empty. Unset, any function. |
-| `category` | string | yes | `non-security`, `protocol`, `legacy`, or `accepted-risk`. |
+| `category` | string | yes | `non-security`, `protocol`, `legacy`, `accepted-risk`, or `verified` ([Waivers: Comments](waivers.md#comments)). |
 | `reason` | string | yes | Why the uses are acceptable. It can't be empty or blank. |
 | `owner` | string | yes | Who answers for the decision. It can't be empty or blank. |
 | `expires` | string | no | Last day the block applies, `YYYY-MM-DD`. Unset, it doesn't expire. See [Expiry](waivers.md#expiry). |
@@ -167,7 +167,7 @@ Validation errors:
 - **`Invalid waiver_files`**: a waiver file that can't be read, because it doesn't exist, can't be opened, or is outside `fipsy.hcl`'s directory.
 - **`Invalid waiver name`**: an empty or blank waiver name.
 - **`Invalid uses`**: an empty entry in `uses`.
-- **`Invalid category`**: a category other than `non-security`, `protocol`, `legacy`, or `accepted-risk`.
+- **`Invalid category`**: a category other than `non-security`, `protocol`, `legacy`, `accepted-risk`, or `verified`.
 - **`Invalid reason`** and **`Invalid owner`**: an empty or blank reason or owner.
 - **`Invalid expires`**: an `expires` that isn't a `YYYY-MM-DD` date.
 - **`Waiver matches nothing`**: a waiver block with neither `package` nor `uses`. It's reported only when the block has no other error.
