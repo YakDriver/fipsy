@@ -160,7 +160,7 @@ A use is marked only when:
 
 An implementation's own use stands for all its code that fipsy could pick, so it's through another implementation only when none of that code is reachable without the other. A rule for a path prefix, such as `golang.org/x/crypto/openpgp/`, covers the package at its root as well. When every path to a use goes through two implementations, such as `circl` code that only `ProtonMail/go-crypto` calls, the use is through the outer one, whose own use isn't through another. An implementation whose use is through another marks nothing of its own, so no two uses fail only through each other. The implementation's use is the one for its rule with no waiver blocks, if there's one ([Implementations](#implementations)).
 
-On terraform-provider-aws, 7 of the 43 uses that failed before are through ProtonMail/go-crypto, which leaves 36: argon2, blake2b, cast5, circl's X25519, and x/crypto/hkdf's three. On Terraform core, the same 7 are, and Blowfish is through bcrypt.
+On terraform-provider-aws, 8 of the 43 uses that failed before are through ProtonMail/go-crypto, which leaves 35: argon2, blake2b, cast5, circl's X25519, x/crypto/hkdf's three, and the BLAKE2s that `blake2s`'s initialization registers, which only circl imports. On Terraform core, the first 7 are, and Blowfish is through bcrypt.
 
 Types outside these packages that implement `hash.Hash` or the `crypto/cipher` interfaces are [`hash-implementation`](reference/rules.md#hash-implementation) and [`cipher-implementation`](reference/rules.md#cipher-implementation) uses at their methods. They're described in [Uses and classes](uses.md#what-counts-as-a-use).
 

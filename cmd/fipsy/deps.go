@@ -577,20 +577,38 @@ func throughImplementations(uses, candidates []policy.Use, sets []entrySet, list
 	}
 	// only[i] are the modules, by index in mods, that every path to
 	// uses[i] goes through. A use whose shortest path, which a use that
-	// runs and is in fail_on has, doesn't go through an implementation is
-	// reachable without it, so only the others need a search.
+	// runs and is in fail_on has, neither goes through an implementation
+	// nor starts at an initialization only it links is reachable without
+	// it, so only the others need a search.
 	only := make([][]int, len(uses))
 	for m, mod := range mods {
+		without := withoutLinks(sets, byID, func(path string) bool { return in(path+".", mod.prefixes) })
+		// A path from an initialization that only the implementation
+		// links has no step in its code.
+		dropped := map[string]bool{}
+		for i, s := range sets {
+			kept := map[string]bool{}
+			for _, root := range without[i].roots {
+				kept[root] = true
+			}
+			for _, root := range s.roots {
+				if !kept[root] {
+					dropped[root] = true
+				}
+			}
+		}
 		var through []int
 		for i, u := range uses {
-			if runs(u) && !in(u.Caller, mod.prefixes) && slices.ContainsFunc(u.Path, func(st policy.Step) bool { return in(st.Name, mod.prefixes) }) {
+			if !runs(u) || in(u.Caller, mod.prefixes) || len(u.Path) == 0 {
+				continue
+			}
+			if dropped[u.Path[0].Name] || slices.ContainsFunc(u.Path, func(st policy.Step) bool { return in(st.Name, mod.prefixes) }) {
 				through = append(through, i)
 			}
 		}
 		if len(through) == 0 {
 			continue
 		}
-		without := withoutLinks(sets, byID, func(path string) bool { return in(path+".", mod.prefixes) })
 		res, _ := reachEntries(without, g.Without(mod.prefixes...))
 		gone := func(caller string) bool {
 			s := res.State(caller)

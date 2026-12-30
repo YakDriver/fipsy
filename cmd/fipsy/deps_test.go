@@ -1698,3 +1698,26 @@ func TestScan_throughRoot(t *testing.T) {
 		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
 	}
 }
+
+// TestScan_throughInit checks that a use in the initialization of a
+// package that only an implementation imports, whose path starts there,
+// is through it, while the same use in a package main imports too isn't.
+func TestScan_throughInit(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod": "module app\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/ProtonMail/go-crypto v1.0.0\n\texample.com/dep v0.1.0\n)\n\n" +
+			"replace (\n\tgithub.com/ProtonMail/go-crypto => ./proton\n\texample.com/dep => ./dep\n)\n",
+		"main.go":                   "package main\n\nimport (\n\t_ \"example.com/dep/both\"\n\t\"github.com/ProtonMail/go-crypto/openpgp\"\n)\n\nfunc main() { openpgp.Encrypt() }\n",
+		"proton/go.mod":             "module github.com/ProtonMail/go-crypto\n\ngo 1.27.5\n\nrequire example.com/dep v0.1.0\n",
+		"proton/openpgp/openpgp.go": "package openpgp\n\nimport (\n\t_ \"example.com/dep/both\"\n\t_ \"example.com/dep/only\"\n)\n\nfunc Encrypt() {}\n",
+		"dep/go.mod":                "module example.com/dep\n\ngo 1.27.5\n",
+		"dep/only/only.go":          "package only\n\nimport \"crypto/md5\"\n\nfunc init() { md5.Sum(nil) }\n",
+		"dep/both/both.go":          "package both\n\nimport \"crypto/sha1\"\n\nfunc init() { sha1.Sum(nil) }\n",
+	})
+	r, _, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	want := []string{"protonmail-go-crypto", "sha1", "md5 through protonmail-go-crypto", "protonmail-go-crypto"}
+	if got := throughRules(r); !slices.Equal(got, want) {
+		t.Errorf("uses = %q, want %q\n%s", got, want, stderr)
+	}
+}
