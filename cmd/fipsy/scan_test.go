@@ -726,25 +726,37 @@ func TestScan_archFeature(t *testing.T) {
 // verified. Neither can waive an outside-module use: the
 // comment's and the block's uses stay unwaived, with a waiver-invalid
 // finding at the comment and at each of the block's uses, one that a
-// comment waives too.
+// comment waives too. Nor can either waive a not-allowed use.
 func TestScan_verifiedWaiver(t *testing.T) {
 	t.Parallel()
 
-	dir := writeTree(t, map[string]string{
-		"go.mod": "module app\n\ngo 1.27.5\n",
-		"main.go": "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/md5\"\n\t\"crypto/sha1\"\n\t\"crypto/sha256\"\n\t\"os\"\n)\n\n" +
-			"func main() {\n" +
-			"\tkey := []byte(os.Getenv(\"K\"))\n" +
-			"\t_ = hmac.New(sha256.New, key) //fipsy:waive verified The key is AWS4 and a 40-byte secret.\n" +
-			"\tmd5.Sum(nil)                  //fipsy:waive verified It's fine.\n" +
-			"\tsha1.Sum(nil)\n" +
-			"\tsha1.Sum([]byte(\"x\")) //fipsy:waive legacy Old IDs.\n" +
-			"\tsign(key)\n" +
-			"}\n\n" +
-			"func sign(key []byte) { _ = hmac.New(sha256.New, key) }\n",
-		"fipsy.hcl": "waiver \"sigv4\" {\n  package  = \"app\"\n  uses     = [\"crypto/hmac.New\"]\n  category = \"verified\"\n  reason   = \"Each SigV4 key is 32 bytes.\"\n  owner    = \"@team\"\n}\n\n" +
-			"waiver \"ids\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"verified\"\n  reason   = \"IDs.\"\n  owner    = \"@team\"\n}\n",
-	})
+	const mainGo = "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/md5\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha1\"\n\t\"crypto/sha256\"\n\t\"os\"\n)\n\n" +
+		"func main() {\n" +
+		"\tkey := []byte(os.Getenv(\"K\"))\n" +
+		"\t_ = hmac.New(sha256.New, key) //fipsy:waive verified The key is AWS4 and a 40-byte secret.\n" +
+		"\tmd5.Sum(nil)                  //fipsy:waive verified It's fine.\n" +
+		"\tsha1.Sum(nil)\n" +
+		"\tsha1.Sum([]byte(\"x\")) //fipsy:waive legacy Old IDs.\n" +
+		"\tvar priv *rsa.PrivateKey\n" +
+		"\t_, _ = rsa.DecryptPKCS1v15(nil, priv, nil) //fipsy:waive verified Checked.\n" +
+		"\t_, _ = rsa.EncryptPKCS1v15(rand.Reader, &priv.PublicKey, nil)\n" +
+		"\tsign(key)\n" +
+		"}\n\n" +
+		"func sign(key []byte) { _ = hmac.New(sha256.New, key) }\n"
+	const hcl = "waiver \"sigv4\" {\n  package  = \"app\"\n  uses     = [\"crypto/hmac.New\"]\n  category = \"verified\"\n  reason   = \"Each SigV4 key is 32 bytes.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"ids\" {\n  uses     = [\"crypto/sha1.Sum\"]\n  category = \"verified\"\n  reason   = \"IDs.\"\n  owner    = \"@team\"\n}\n\n" +
+		"waiver \"pkcs1\" {\n  uses     = [\"crypto/rsa.EncryptPKCS1v15\"]\n  category = \"verified\"\n  reason   = \"Checked.\"\n  owner    = \"@team\"\n}\n"
+	// at is the line of the first line of text that has s.
+	at := func(text, s string) int {
+		t.Helper()
+
+		i := strings.Index(text, s)
+		if i < 0 {
+			t.Fatalf("no %q", s)
+		}
+		return strings.Count(text[:i], "\n") + 1
+	}
+	dir := writeTree(t, map[string]string{"go.mod": "module app\n\ngo 1.27.5\n", "main.go": mainGo, "fipsy.hcl": hcl})
 	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
 	waived := map[string]string{}
 	for _, u := range r.Uses {
@@ -752,18 +764,33 @@ func TestScan_verifiedWaiver(t *testing.T) {
 			waived[fmt.Sprintf("%s:%d", u.Function, u.Line)] = u.Waived.Category
 		}
 	}
-	if want := map[string]string{"crypto/hmac.New:13": policy.CategoryVerified, "crypto/sha256.New:13": policy.CategoryVerified, "crypto/sha1.Sum:16": "legacy", "crypto/hmac.New:20": policy.CategoryVerified}; !maps.Equal(waived, want) {
+	hmacLine := at(mainGo, "hmac.New(sha256.New, key) //")
+	want := map[string]string{
+		fmt.Sprintf("crypto/hmac.New:%d", hmacLine):                policy.CategoryVerified,
+		fmt.Sprintf("crypto/sha256.New:%d", hmacLine):              policy.CategoryVerified,
+		fmt.Sprintf("crypto/sha1.Sum:%d", at(mainGo, "legacy")):    "legacy",
+		fmt.Sprintf("crypto/hmac.New:%d", at(mainGo, "func sign")): policy.CategoryVerified,
+	}
+	if !maps.Equal(waived, want) {
 		t.Errorf("waived = %v, want %v\n%s", waived, want, stderr)
 	}
 	var invalid []string
 	for _, w := range r.Waivers {
 		if w.Rule == policy.RuleWaiverInvalid {
-			invalid = append(invalid, fmt.Sprintf("%s:%d %s:%d", w.File, w.Line, w.WaiverFile, w.WaiverLine))
+			invalid = append(invalid, fmt.Sprintf("main.go:%d %s:%d", w.Line, w.WaiverFile, w.WaiverLine))
 		}
 	}
 	slices.Sort(invalid)
-	if want := []string{"main.go:14 :0", "main.go:15 fipsy.hcl:9", "main.go:16 fipsy.hcl:9"}; code != 1 || !slices.Equal(invalid, want) {
-		t.Errorf("exit code = %d, waiver-invalid at %q; want 1 and %q\n%+v", code, invalid, want, r.Waivers)
+	wantInvalid := []string{
+		fmt.Sprintf("main.go:%d :0", at(mainGo, "md5.Sum")),
+		fmt.Sprintf("main.go:%d fipsy.hcl:%d", at(mainGo, "sha1.Sum(nil)"), at(hcl, `"ids"`)),
+		fmt.Sprintf("main.go:%d fipsy.hcl:%d", at(mainGo, "legacy"), at(hcl, `"ids"`)),
+		fmt.Sprintf("main.go:%d :0", at(mainGo, "DecryptPKCS1v15")),
+		fmt.Sprintf("main.go:%d fipsy.hcl:%d", at(mainGo, "EncryptPKCS1v15"), at(hcl, `"pkcs1"`)),
+	}
+	slices.Sort(wantInvalid)
+	if code != 1 || !slices.Equal(invalid, wantInvalid) {
+		t.Errorf("exit code = %d, waiver-invalid at %q; want 1 and %q\n%+v", code, invalid, wantInvalid, r.Waivers)
 	}
 	c := r.Summary[slices.IndexFunc(r.Summary, func(c classCount) bool { return c.Class == policy.ClassUnknown })]
 	if c.Waived != 2 || c.Verified != 2 {

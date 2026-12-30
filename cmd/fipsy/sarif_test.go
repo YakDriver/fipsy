@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -220,6 +221,32 @@ func TestScan_sarifResults(t *testing.T) {
 				t.Errorf("waived use %s at %s:%d is a result", u.Function, u.File, u.Line)
 			}
 		}
+	}
+}
+
+// TestScan_sarifVerifiedBlock checks that a verified block that matches
+// uses it can't waive, one in a dependency outside the repository, is one
+// result, at the block, which lists the uses.
+func TestScan_sarifVerifiedBlock(t *testing.T) {
+	t.Parallel()
+
+	dir := depModule(t, map[string]string{
+		"fipsy.hcl": "waiver \"checked\" {\n  package  = \"example.com/dep\"\n  category = \"verified\"\n  reason   = \"Checked.\"\n  owner    = \"@team\"\n}\n",
+	})
+	log, _, _ := scanSARIF(t, dir)
+	var at []string
+	for _, res := range log.Runs[0].Results {
+		if res.RuleID != policy.RuleWaiverInvalid {
+			continue
+		}
+		p := res.Locations[0].PhysicalLocation
+		at = append(at, fmt.Sprintf("%s:%d", path.Base(p.ArtifactLocation.URI), p.Region.StartLine))
+		if !strings.Contains(res.Message.Text, "example.com/dep@v0.1.0/dep.go:") {
+			t.Errorf("message %q doesn't list the dependency's use", res.Message.Text)
+		}
+	}
+	if want := []string{"fipsy.hcl:1"}; !slices.Equal(at, want) {
+		t.Errorf("waiver-invalid results at %q, want %q", at, want)
 	}
 }
 

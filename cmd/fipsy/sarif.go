@@ -392,19 +392,20 @@ func (r scanReport) sarif(w io.Writer, t sarifTree) error {
 		useResult(result(u.Rule, "error", "", nil), t, u)
 	}
 
-	// An expired block is a finding at each use it matches. The block is
-	// what to renew or remove, so the result is at the block, once.
-	expired := map[string]int{}
+	// An expired block, and a verified block that matches a use it can't
+	// waive, is a finding at each use it matches. The block is what to
+	// fix, so the result is at the block, once for each rule.
+	byBlock := map[string]int{}
 	for _, wf := range r.Waivers {
 		file, line, column := wf.File, wf.Line, wf.Column
-		if wf.Rule == policy.RuleWaiverExpired && wf.WaiverFile != "" {
-			key := fmt.Sprintf("%s:%d", wf.WaiverFile, wf.WaiverLine)
+		if (wf.Rule == policy.RuleWaiverExpired || wf.Rule == policy.RuleWaiverInvalid) && wf.WaiverFile != "" {
+			key := fmt.Sprintf("%s %s:%d", wf.Rule, wf.WaiverFile, wf.WaiverLine)
 			at := fmt.Sprintf("%s:%d:%d", wf.File, wf.Line, wf.Column)
-			if i, ok := expired[key]; ok {
+			if i, ok := byBlock[key]; ok {
 				results[i].Message.Text = strings.TrimSuffix(results[i].Message.Text, ".") + ", " + at + "."
 				continue
 			}
-			expired[key] = len(results)
+			byBlock[key] = len(results)
 			wf.Message += " It matches the uses at " + at + "."
 			file, line, column = wf.WaiverFile, wf.WaiverLine, 1
 		}
