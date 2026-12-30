@@ -2678,7 +2678,9 @@ func TestScan_exclude(t *testing.T) {
 		"lib/helper.go":        "package lib\n\nimport \"crypto/sha1\"\n\nfunc ForTests() { sha1.Sum(nil) }\n",
 		"lib/lib_test.go":      "package lib\n\nimport \"testing\"\n\nfunc TestForTests(t *testing.T) { ForTests() }\n",
 		"testutil/testutil.go": "package testutil\n\nimport \"crypto/des\"\n\nfunc Key() { _, _ = des.NewCipher(nil) }\n",
-		"tools/gen/main.go":    "package main\n\nimport (\n\t\"crypto/rc4\"\n\n\t\"app/lib\"\n)\n\nfunc main() {\n\t_, _ = rc4.NewCipher(nil)\n\tlib.ForTests()\n}\n",
+		// A main package whose path is what lib's test main's would be.
+		"lib.test/main.go":  "package main\n\nimport \"crypto/dsa\"\n\nfunc main() { _ = dsa.GenerateKey(nil, nil) }\n",
+		"tools/gen/main.go": "package main\n\nimport (\n\t\"crypto/rc4\"\n\n\t\"app/lib\"\n)\n\nfunc main() {\n\t_, _ = rc4.NewCipher(nil)\n\tlib.ForTests()\n}\n",
 	}
 	failing := func(r scanReport) []string {
 		var out []string
@@ -2697,13 +2699,15 @@ func TestScan_exclude(t *testing.T) {
 		return r
 	}
 
-	if got, want := failing(scan(t, files)), []string{"des", "md5", "rc4", "sha1"}; !slices.Equal(got, want) {
+	if got, want := failing(scan(t, files)), []string{"des", "dsa", "md5", "rc4", "sha1"}; !slices.Equal(got, want) {
 		t.Errorf("without exclude: failing = %q, want %q", got, want)
 	}
 
-	files["fipsy.hcl"] = "target {\n  exclude = [\"./lib\", \"./testutil\", \"./tools/...\"]\n}\n"
+	// Each pattern as go list would spell it, or not: a missing package
+	// excludes nothing.
+	files["fipsy.hcl"] = "target {\n  exclude = [\"./lib/\", \"app/testutil\", \"./tools/...\", \"./missing\"]\n}\n"
 	r := scan(t, files)
-	if got, want := failing(r), []string{"md5"}; !slices.Equal(got, want) {
+	if got, want := failing(r), []string{"dsa", "md5"}; !slices.Equal(got, want) {
 		t.Errorf("failing = %q, want %q", got, want)
 	}
 	reach := map[string]string{}
@@ -2714,17 +2718,18 @@ func TestScan_exclude(t *testing.T) {
 		"md5 lib/lib.go":           string(policy.ReachYes),
 		"sha1 lib/helper.go":       string(policy.ReachNo),
 		"des testutil/testutil.go": string(policy.ReachNo),
+		"dsa lib.test/main.go":     "",
 	}
 	if !maps.Equal(reach, want) {
 		t.Errorf("uses = %v, want %v", reach, want)
 	}
-	if want := []string{"./lib", "./testutil", "./tools/..."}; !slices.Equal(r.Inputs.Exclude, want) {
+	if want := []string{"./lib", "app/testutil", "./tools/...", "./missing"}; !slices.Equal(r.Inputs.Exclude, want) {
 		t.Errorf("inputs exclude = %q, want %q", r.Inputs.Exclude, want)
 	}
 	if want := []string{"app/lib", "app/testutil", "app/tools/gen"}; !slices.Equal(r.Scope.Excluded, want) {
 		t.Errorf("scope excluded = %q, want %q", r.Scope.Excluded, want)
 	}
-	if want := []string{"app/cmd/app"}; !slices.Equal(r.Scope.Packages, want) {
+	if want := []string{"app/cmd/app", "app/lib.test"}; !slices.Equal(r.Scope.Packages, want) {
 		t.Errorf("scope packages = %q, want %q", r.Scope.Packages, want)
 	}
 	// An excluded main package gets no build checks either.
@@ -2732,7 +2737,7 @@ func TestScan_exclude(t *testing.T) {
 	for _, p := range r.Packages {
 		mains = append(mains, p.Package)
 	}
-	if want := []string{"app/cmd/app"}; !slices.Equal(mains, want) {
+	if want := []string{"app/cmd/app", "app/lib.test"}; !slices.Equal(mains, want) {
 		t.Errorf("main packages = %q, want %q", mains, want)
 	}
 	if want := []string{"app/lib", "app/testutil"}; !slices.Equal(r.Scope.Dependencies, want) {
@@ -2742,8 +2747,15 @@ func TestScan_exclude(t *testing.T) {
 		t.Errorf("scope out = %+v, want the excluded packages", r.Scope.Out)
 	}
 
+	// The go command lists each pattern as it spells it.
+	if got, want := failing(scan(t, files, "./cmd/app/", "./lib//", "./lib.test")), []string{"dsa", "md5"}; !slices.Equal(got, want) {
+		t.Errorf("patterns as written: failing = %q, want %q", got, want)
+	}
+
 	// cmd/app's test reaches testutil. lib's test, which reaches ForTests,
-	// is excluded with lib.
+	// is excluded with lib. go/packages can't load a test main and a
+	// package with the same path.
+	delete(files, "lib.test/main.go")
 	if got, want := failing(scan(t, files, "--include-tests")), []string{"des", "md5"}; !slices.Equal(got, want) {
 		t.Errorf("with tests: failing = %q, want %q", got, want)
 	}

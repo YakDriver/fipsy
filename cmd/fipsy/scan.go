@@ -1630,35 +1630,36 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 }
 
 // excludedPackages returns the packages that both patterns and exclude
-// match, as go list matches them. It's an error for exclude to leave no
-// package.
+// match. Each list is matched on its own, as go list matches it, so a
+// pattern needn't be spelled as go list spells it. A pattern that matches
+// nothing, or a missing package, excludes nothing: the scan's own listing
+// reports what the patterns can't load. It's an error for exclude to leave
+// no package.
 func excludedPackages(dir string, env goEnvOverrides, patterns, exclude, buildFlags []string) (map[string]bool, error) {
 	if len(exclude) == 0 {
 		return nil, nil
 	}
-	out, err := goCommand(dir, env, slices.Concat([]string{"list", "-json=ImportPath,Match"}, buildFlags, []string{"--"}, patterns, exclude)...)
+	list := func(patterns []string) (map[string]bool, error) {
+		out, err := goCommand(dir, env, slices.Concat([]string{"list", "-e", "-f", "{{.ImportPath}}"}, buildFlags, []string{"--"}, patterns)...)
+		if err != nil {
+			return nil, err
+		}
+		paths := map[string]bool{}
+		for line := range strings.Lines(string(out)) {
+			paths[strings.TrimRight(line, "\r\n")] = true
+		}
+		return paths, nil
+	}
+	matched, err := list(patterns)
 	if err != nil {
 		return nil, err
 	}
-	excluded, kept := map[string]bool{}, false
-	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
-		var p struct {
-			ImportPath string
-			Match      []string
-		}
-		if err := dec.Decode(&p); err != nil {
-			return nil, fmt.Errorf("reading go list: %w", err)
-		}
-		if !slices.ContainsFunc(p.Match, func(m string) bool { return slices.Contains(patterns, m) }) {
-			continue
-		}
-		if slices.ContainsFunc(p.Match, func(m string) bool { return slices.Contains(exclude, m) }) {
-			excluded[p.ImportPath] = true
-		} else {
-			kept = true
-		}
+	excluded, err := list(exclude)
+	if err != nil {
+		return nil, err
 	}
-	if !kept {
+	maps.DeleteFunc(excluded, func(path string, _ bool) bool { return !matched[path] })
+	if len(excluded) == len(matched) {
 		return nil, fmt.Errorf("target.exclude %s leaves none of the packages %s matches", strings.Join(exclude, " "), strings.Join(patterns, " "))
 	}
 	return excluded, nil
@@ -1666,14 +1667,13 @@ func excludedPackages(dir string, env goEnvOverrides, patterns, exclude, buildFl
 
 // inExcludedTest reports whether id, a package's go list ImportPath or
 // go/packages ID, is in the test binary of a package in excluded: "p
-// [p.test]", "q [p.test]", "p_test [p.test]", or, when name is main, the
-// test main "p.test".
-func inExcludedTest(excluded map[string]bool, id, name string) bool {
+// [p.test]", "q [p.test]", "p_test [p.test]", or, when testMain says id
+// is the test main the go command generates, "p.test".
+func inExcludedTest(excluded map[string]bool, id string, testMain bool) bool {
 	if _, variant, ok := strings.Cut(id, " ["); ok {
 		return excluded[strings.TrimSuffix(variant, ".test]")]
 	}
-	path, ok := strings.CutSuffix(id, ".test")
-	return ok && name == "main" && excluded[path]
+	return testMain && excluded[strings.TrimSuffix(id, ".test")]
 }
 
 // buildPackages lists what scan needs from go list: the main packages
@@ -1700,7 +1700,13 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 			libs = append(libs, p)
 		}
 	}
+	// A generated test main is in the -test listing only. A package of
+	// the build can have the path p.test too.
+	built := map[string]bool{}
 	if includeTests {
+		for _, p := range pkgs {
+			built[p.ImportPath] = true
+		}
 		if pkgs, err = goList(dir, env, patterns, buildFlags, true); err != nil {
 			return nil, nil, nil, cfg, err
 		}
@@ -1708,7 +1714,8 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 	// No program is an excluded main package or an excluded package's test
 	// binary. An excluded package that isn't main stays, as a dependency.
 	pkgs = slices.DeleteFunc(pkgs, func(p listedPackage) bool {
-		return p.Name == "main" && excluded[p.ImportPath] || inExcludedTest(excluded, p.ImportPath, p.Name)
+		testMain := includeTests && p.Name == "main" && !built[p.ImportPath] && strings.HasSuffix(p.ImportPath, ".test")
+		return p.Name == "main" && excluded[p.ImportPath] || inExcludedTest(excluded, p.ImportPath, testMain)
 	})
 	deps, paths, std := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for _, p := range pkgs {
@@ -2497,7 +2504,9 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	if err != nil {
 		return sourceResult{}, err
 	}
-	drop := func(p *packages.Package) bool { return excluded[p.ID] || inExcludedTest(excluded, p.ID, p.Name) }
+	drop := func(p *packages.Package) bool {
+		return excluded[p.ID] || inExcludedTest(excluded, p.ID, generatedTestMain(p))
+	}
 	roots, _, owners, err := analyze(cfg, patterns, acfg, g, drop, nil)
 	if err != nil {
 		return sourceResult{}, err
