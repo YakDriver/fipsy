@@ -25,7 +25,7 @@ func markdownFixture(name string) string {
 // subjectRE matches a report's subject, which for a fixture depends on
 // the checkout of fipsy that holds it, and on whether git is on PATH.
 var subjectRE = regexp.MustCompile(`git [0-9a-f]{40,64} at [0-9TZ:-]+(, with changes the revision doesn't have)?|not a git checkout|` +
-	`revision unknown: (git isn't on PATH, so fipsy can't tell whether the directory is in a checkout|the directory is in a git checkout, but git (log fails there|log gives no commit time|status fails there))`)
+	`revision unknown: (git isn't on PATH, so fipsy can't tell whether the directory is in a checkout|git can't tell whether the directory is in a checkout|the directory is in a git checkout, but git (log fails there|log gives no commit time|status fails there))`)
 
 // scanMarkdown runs fipsy scan with --format markdown on a fixture, and
 // returns the report, with the fipsy line, which depends on how the test was

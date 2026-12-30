@@ -548,6 +548,67 @@ func TestGitSubject_noGit(t *testing.T) {
 	}
 }
 
+// TestGitSubject_gitFails checks that when git fails in a way that doesn't
+// say the directory isn't a checkout, here on a broken global config, the
+// subject says its revision is unknown.
+func TestGitSubject_gitFails(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git:", err)
+	}
+	bad := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(bad, []byte("[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", bad)
+
+	if s := gitSubject(t.TempDir(), scanSubject{}); s.VCSError == "" || s.VCS != "" {
+		t.Errorf("subject = %+v, want a VCS error and no VCS", s)
+	}
+}
+
+// TestSubjectFiles checks that a go.sum entry that isn't an h1: hash
+// doesn't replace one that is, and that an overlay entry for a file's
+// path through a symlinked directory doesn't apply to it: the go command
+// matches overlay paths lexically.
+func TestSubjectFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.sum":      "example.com/m v1.0.0 h1:good=\nexample.com/m v1.0.0 h2:other=\n",
+		"plain.sum":   "example.com/m v1.0.0 h1:good=\n",
+		"overlay.sum": "example.com/m v1.0.0 h1:overlay=\n",
+	})
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	key := [2]string{"example.com/m", "v1.0.0"}
+	_, sums, err := subjectFiles(dir, []string{filepath.Join(dir, "go.sum")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sums[key]; got != "h1:good=" {
+		t.Errorf("hash = %q, want h1:good=", got)
+	}
+	o, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(alias, "plain.sum"): "overlay.sum"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "o.json"), o, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := readOverlay(dir, []string{"-overlay=o.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sums, err = subjectFiles(dir, []string{filepath.Join(dir, "plain.sum")}, overlay); err != nil {
+		t.Fatal(err)
+	}
+	if got := sums[key]; got != "h1:good=" {
+		t.Errorf("with an overlay entry through a symlink: hash = %q, want h1:good=", got)
+	}
+}
+
 // TestModuleSums checks which hash each dependency module gets: its own,
 // a version replacement's, and none for a directory replacement or a
 // module go.sum doesn't list.

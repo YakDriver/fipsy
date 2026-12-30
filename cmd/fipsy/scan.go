@@ -142,12 +142,20 @@ func gitSubject(dir string, s scanSubject) scanSubject {
 	}
 	git := func(args ...string) (string, error) {
 		cmd := exec.Command("git", slices.Concat([]string{"-C", dir}, args)...) //nolint:gosec // G204: fixed git subcommands and flags.
-		// Don't take the index lock: a scan only reads the checkout.
-		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+		// Don't take the index lock: a scan only reads the checkout. Its
+		// messages are in English, so one can be told apart.
+		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 		out, err := cmd.Output()
 		return string(out), err
 	}
 	if _, err := git("rev-parse", "--git-dir"); err != nil {
+		// git can fail in a checkout too, such as one whose owner
+		// safe.directory doesn't allow, so only this means there's none.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "not a git repository") {
+			return s
+		}
+		s.VCSError = "git can't tell whether the directory is in a checkout"
 		return s
 	}
 	// The go command reads a revision the same way for vcs.revision.
@@ -173,7 +181,8 @@ func gitSubject(dir string, s scanSubject) scanSubject {
 
 // readOverlay returns the replacements of the last -overlay flag in flags,
 // as absolute paths, the go command's paths relative to dir, where it
-// runs. A deleted file's replacement is "".
+// runs. Like the go command, it matches paths lexically, without resolving
+// symlinks. A deleted file's replacement is "".
 func readOverlay(dir string, flags []string) (map[string]string, error) {
 	file := ""
 	for _, f := range flags {
@@ -188,7 +197,7 @@ func readOverlay(dir string, flags []string) (map[string]string, error) {
 	}
 	abs := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
-			return p
+			return filepath.Clean(p)
 		}
 		return filepath.Join(dir, p)
 	}
@@ -202,20 +211,9 @@ func readOverlay(dir string, flags []string) (map[string]string, error) {
 	}
 	out := map[string]string{}
 	for from, to := range o.Replace {
-		out[resolvedDir(abs(from))] = abs(to)
+		out[abs(from)] = abs(to)
 	}
 	return out, nil
-}
-
-// resolvedDir returns path with its directory's symlinks resolved, so two
-// spellings of a file match, such as /tmp/x and /private/tmp/x on macOS,
-// even when the file doesn't exist.
-func resolvedDir(path string) string {
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return path
-	}
-	return filepath.Join(dir, filepath.Base(path))
 }
 
 // subjectFiles returns each of files that exists, with its SHA-256, named
@@ -227,7 +225,7 @@ func subjectFiles(root string, files []string, overlay map[string]string) ([]con
 	out := []config.Source{}
 	sums := map[[2]string]string{}
 	for _, f := range files {
-		read, replaced := overlay[resolvedDir(f)]
+		read, replaced := overlay[filepath.Clean(f)]
 		if replaced && read == "" {
 			continue
 		}
@@ -247,7 +245,8 @@ func subjectFiles(root string, files []string, overlay map[string]string) ([]con
 			continue
 		}
 		for line := range strings.Lines(string(data)) {
-			if fields := strings.Fields(line); len(fields) == 3 && !strings.HasSuffix(fields[1], "/go.mod") {
+			// The go command reads only h1: hashes.
+			if fields := strings.Fields(line); len(fields) == 3 && !strings.HasSuffix(fields[1], "/go.mod") && strings.HasPrefix(fields[2], "h1:") {
 				sums[[2]string{fields[0], fields[1]}] = fields[2]
 			}
 		}
@@ -781,6 +780,12 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	// A workspace module that links no package isn't in the listing, but
 	// a submodule of it can be.
 	// The subject's files are theirs too: each one's go.mod and go.sum.
+	// goDir is where the go command runs, spelled as it spells its paths,
+	// symlinks and all.
+	goDir, err := filepath.Abs(*fl.dir)
+	if err != nil {
+		return scanResult{}, err
+	}
 	var mains, modFiles []string
 	if workspace != "" || goDebugFile != "" {
 		out, err := goCommand(*fl.dir, env, "list", "-m", "-f", "{{.Path}}\t{{.GoMod}}")
@@ -795,7 +800,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 			}
 			// It's relative to the directory with -modfile.
 			if !filepath.IsAbs(gomod) {
-				gomod = filepath.Join(root, gomod)
+				gomod = filepath.Join(goDir, gomod)
 			}
 			modFiles = append(modFiles, gomod, strings.TrimSuffix(gomod, ".mod")+".sum")
 		}
@@ -863,7 +868,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	for name := range implMatched {
 		src.matched[name] = true
 	}
-	overlay, err := readOverlay(root, src.goflags)
+	overlay, err := readOverlay(goDir, src.goflags)
 	if err != nil {
 		return scanResult{}, err
 	}
