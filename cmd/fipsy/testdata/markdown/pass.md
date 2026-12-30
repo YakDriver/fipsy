@@ -8,15 +8,15 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 
 **Result: pass.** No build check fails, no unwaived use has a class the policy fails on (not-allowed, outside-module, unknown), and every waiver is valid and matches a use.
 
-| Class | Meaning | Uses | Waived | Verified | Unreachable | Guarded | Fails unwaived |
-|---|---|---|---|---|---|---|---|
-| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | 0 | yes |
-| `outside-module` | Cryptography the module doesn't provide. | 2 | 2 | 0 | 0 | 0 | yes |
-| `unknown` | A value that decides the class isn't known statically. | 0 | 0 | 0 | 0 | 0 | yes |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 0 | 0 | 0 | 0 | 0 | no |
-| `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | 0 | never |
+| Class | Meaning | Uses | Waived | Verified | Unreachable | Guarded | Through an implementation | Fails unwaived |
+|---|---|---|---|---|---|---|---|---|
+| `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | 0 | 0 | yes |
+| `outside-module` | Cryptography the module doesn't provide. | 2 | 2 | 0 | 0 | 0 | 0 | yes |
+| `unknown` | A value that decides the class isn't known statically. | 0 | 0 | 0 | 0 | 0 | 0 | yes |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 0 | 0 | 0 | 0 | 0 | 0 | no |
+| `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | 0 | 0 | never |
 
-Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails.
+Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails. Uses through an implementation are a dependency's that the entry points reach only through a package that a rule classifies as outside the module in full, such as `github.com/ProtonMail/go-crypto`, and they fail with that package's use.
 
 ## Scope
 
@@ -250,6 +250,10 @@ No use fails.
 No dependency finding.
 
 ### Unreachable dependency uses
+
+None.
+
+### Uses through an implementation
 
 None.
 

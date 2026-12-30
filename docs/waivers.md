@@ -142,5 +142,6 @@ Waiver blocks apply to a dependency's uses as to the scanned packages':
 - A block applies to a dependency's use whatever its reach state. An unreachable or guarded use that a block matches counts as a match, so the block isn't unused.
 - An [implementation](reachability.md#implementations)'s use is named by the code that holds it, and which code fipsy picks can change when the dependency or the program changes. A block with only `package` covers it whichever code fipsy picks.
 - fipsy picks one implementation use for each set of matching blocks. So a block that covers one package of an implementation module doesn't waive another package's code. That package gets a use of its own.
+- A block that waives an implementation's use covers the uses that fail only [through it](reachability.md#uses-through-an-implementation), since they fail with it. A use that a waiver matches itself keeps that waiver and isn't through anything.
 
 A waived dependency use is listed with its waiver, like any other waived use.

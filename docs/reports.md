@@ -148,6 +148,7 @@ One entry for each class, in the order `not-allowed`, `outside-module`, `unknown
 | `waived` | How many of those a waiver applies to. |
 | `verified` | How many of the waived ones have a `verified` waiver: the owner checked they're approved services ([Waivers: Comments](waivers.md#comments)). |
 | `unreachable`, `guarded` | How many of those are in that [reach state](evidence.md#reach-states): for `unreachable`, a dependency's uses, and for `guarded`, uses in the scanned packages or a dependency. |
+| `through` | How many of those have a `through`: a dependency's uses that fail with an implementation's use ([Uses through an implementation](reachability.md#uses-through-an-implementation)). |
 
 A reference that two rules flag, such as a PBKDF2 call with too few iterations and too short a key, is two uses.
 
@@ -172,6 +173,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `entry_points` | Optional. For a reachable dependency use, or any guarded use, the kinds of entry point that reach it in that state. |
 | `feature` | Optional. For a use whose class is a finding or that `fail_on` names, the owner's code that brings it in, with `package`, `name`, and `dependency` when the path has no step in the owner's code ([Features](reachability.md#features)). |
 | `waived` | Optional. The waiver that applies ([waived](#waived)). |
+| `through` | Optional. For a dependency's use that the entry points reach only through an [implementation](reachability.md#uses-through-an-implementation) whose use fails, that use's `rule`, `module`, `function`, `file`, and `line`. The use fails with it, not on its own. |
 | `traces` | Optional. For a call whose arguments a check read, where each argument came from, each with `argument`, its check's name for it, as in the use's `argument`, the parameter's name, or `receiver`; `steps`, each with `expr`, `file`, `line`, and `column`, from the call to the origin; and optionally `stopped`, why fipsy didn't follow the last step ([Argument traces](uses.md#argument-traces)). The file is named as the use's is. |
 | `observed` | Optional. In a run report, what the run showed of the use ([Run report](#run-report)). |
 
@@ -326,13 +328,14 @@ A scan's text report has, in order:
 3. the criteria, by ID;
 4. each main package's `DefaultGODEBUG`, the lines behind it, and its build check findings as `FAIL` or `WARN`, or with no main package, the target's;
 5. `Uses by class`, the summary;
-6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run, with its source, every argument trace when the use has an `argument`, and otherwise each trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, and its waiver;
+6. each use that is a finding, that `fail_on` names, or that is waived, unless it's an unwaived dependency use that doesn't run or has a `through`, with its source, every argument trace when the use has an `argument`, and otherwise each trace that goes past the call or stops, its reach or path, the kinds of entry point when there's more than one, how many uses fail only through it, and its waiver;
 7. `approved` and `unassessed` uses that `fail_on` doesn't name, counted by function;
 8. unwaived dependency uses that are unreachable, counted by module, and unwaived uses that are guarded, counted by module and guard;
-9. the failing uses counted by feature package, most first ([Features](reachability.md#features));
-10. waiver findings;
-11. for `fipsy run`, the run: its command or stream, the packages' results, the uses by class and result, each failure with its use or candidates and any run check it fails, and the tests that failed without a marker;
-12. the notes.
+9. the uses with a `through`, by the implementation's use, each at its position;
+10. the failing uses counted by feature package, most first ([Features](reachability.md#features));
+11. waiver findings;
+12. for `fipsy run`, the run: its command or stream, the packages' results, the uses by class and result, each failure with its use or candidates and any run check it fails, and the tests that failed without a marker;
+13. the notes.
 
 A binary's text report has the fipsy line, the file, its SHA-256 and build settings, the module, the scope, the criteria by ID, the build check findings, and the packages linked outside the module, with one line for consecutive packages of one Go module with the same reason. `fipsy rules` lists each build check and rule with its source. `fipsy explain` prints the rule, its evidence and source, what it covers, its checks, what keeps a use from being approved, the fix, and the waiver forms.
 
@@ -347,7 +350,7 @@ A scan's audit summary has these sections:
 | Summary | The subject's revision, the result, pass or fail, with each reason it fails, and a table of the classes with what each means, its counts, and whether it fails unwaived. |
 | Scope | Target build, the module and its certificate, what was covered and not, and the scanned and dependency packages and Go modules. |
 | Criteria | Approved services for the target's module, then the build checks, the rules, and the exempt types. |
-| Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable dependency uses and guarded uses, waived ones included. Findings by feature: the failing uses counted by feature package and class, most first. Dependency paths. Unreachable dependency uses and guarded uses, counted by module. Argument traces, by class, of every use but those. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
+| Results | Build settings for each main package, or with no main package, the target's build check findings. Findings: each use that is a finding or that `fail_on` names, other than unreachable dependency uses, guarded uses, and uses through an implementation, waived ones included. An implementation's use says how many uses fail only through it. Findings by feature: the failing uses counted by feature package and class, most first. Dependency paths. Unreachable dependency uses, counted by module. Uses through an implementation: each use with a `through`, with the implementation's use. Guarded uses, counted by module and guard. Argument traces, by class, of every use but those. Waiver problems. Approved uses and unassessed uses, counted by package and function unless `fail_on` names the class. |
 | Exceptions | Each waived use, with its waiver, category, reason, owner, and expiry, and the day expiry was checked against: Verified approved, the `verified` ones, and Other waivers. |
 | Limitations | What each kind of evidence shows and doesn't, what `approved` rests on, and the notes. |
 | Reproduce | fipsy and the Go toolchain, the subject with its module files' SHA-256, the workspace, the config files with their SHA-256, the policy, and the command that repeats the scan ([Reproducing a scan](#reproducing-a-scan)). |
@@ -364,7 +367,7 @@ A binary's audit summary has the same sections. Its Summary says that linked pac
 - an unwaived use whose class is in `fail_on` and that fails the scan: a use in the scanned packages, or a dependency's use that is `reachable` or `unproven`. A result doesn't show that the use runs. A use is at its own position when that's in the repository. Otherwise, as for a dependency's use in the module cache, which code scanning can't show, it's at the last step of its call path in the repository, or else at a fallback file, and the path's steps in the repository are a code flow. A vendored dependency's use is placed the same way, not in `vendor/`: the report names its file within its module, and a change to `vendor/` is lost at the next `go mod vendor`;
 - a waiver problem, at the waiver. An expired waiver block, and a verified block that matches uses it can't waive, is one result for each, at the block, with the uses.
 
-A waived use isn't a result: code scanning doesn't read SARIF suppressions, so it would show the use as an open alert. The JSON and Markdown reports record waivers. Unreachable dependency uses and guarded uses aren't results either, and neither are uses whose class `fail_on` doesn't name, such as `approved` uses and, by default, `unassessed` ones.
+A waived use isn't a result: code scanning doesn't read SARIF suppressions, so it would show the use as an open alert. The JSON and Markdown reports record waivers. Unreachable dependency uses, guarded uses, and uses through an implementation aren't results either: an implementation's result says how many uses fail only through it, and neither are uses whose class `fail_on` doesn't name, such as `approved` uses and, by default, `unassessed` ones.
 
 **Locations.** Paths are relative to the root of the repository that holds the scanned directory, the nearest directory with a `.git` entry, as code scanning resolves them, so a scan can start in a subdirectory. Every location is relative to `%SRCROOT%`. Columns count Unicode code points (`columnKind` is `unicodeCodePoints`). A use's region spans the function's name, such as `Sum` in `crypto/md5.Sum`. Only `fips-mode-off`, `fips-mode-only`, and `custom-rand` are decided by a `godebug` line. When a result has no place of its own in the repository, it's at the start of `go.work` or `go.mod`, or else `fipsy.hcl`, with a message that says where the use or waiver is.
 

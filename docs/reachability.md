@@ -149,6 +149,19 @@ The use's `function` and `caller` are the candidate's name: a function's full na
 
 A package whose rule forwards some functions to the standard library, such as `golang.org/x/crypto/hkdf`, isn't an implementation ([Forwarding in golang.org/x/crypto](#forwarding-in-golangorgxcrypto)).
 
+### Uses through an implementation
+
+A dependency's use that the entry points reach only through an implementation, such as terraform-provider-aws's `golang.org/x/crypto/argon2.IDKey`, which only `github.com/ProtonMail/go-crypto`'s key encryption calls, belongs to the same decision: replacing or guarding the implementation removes it. So it fails with the implementation's use, not on its own, and its `through` names that use. fipsy searches from the entry points again without an implementation's code, once for each implementation whose use fails and that some failing use's shortest path goes through, and a use that the search doesn't reach, or reaches only as `guarded`, is through it. A use with any other path, from an entry point or from code fipsy can't follow, fails on its own.
+
+A use is marked only when:
+
+- it's a dependency's, unwaived, `reachable` or `unproven`, and its class is in `fail_on`;
+- the implementation's use is `reachable` or `unproven` and its class is in `fail_on`, waived or not. So the implementation's use fails for both, unless a waiver covers it, and then that waiver covers both.
+
+When every path to a use goes through two implementations, such as `circl` code that only `ProtonMail/go-crypto` calls, the use is through the outer one, whose own use isn't through another. An implementation whose use is through another marks nothing of its own, so no two uses fail only through each other. The implementation's use is the one for its rule with no waiver blocks, if there's one ([Implementations](#implementations)).
+
+On terraform-provider-aws, 7 of the 43 uses that failed before are through ProtonMail/go-crypto, which leaves 36: argon2, blake2b, cast5, circl's X25519, and x/crypto/hkdf's three. On Terraform core, the same 7 are, and Blowfish is through bcrypt.
+
 Types outside these packages that implement `hash.Hash` or the `crypto/cipher` interfaces are [`hash-implementation`](reference/rules.md#hash-implementation) and [`cipher-implementation`](reference/rules.md#cipher-implementation) uses at their methods. They're described in [Uses and classes](uses.md#what-counts-as-a-use).
 
 ## Paths
@@ -197,6 +210,7 @@ A dependency's use fails `fipsy scan` when all of these hold:
 
 - no waiver applies to it;
 - its class is in [`fail_on`](uses.md#fail_on);
-- its reach state is `reachable` or `unproven`.
+- its reach state is `reachable` or `unproven`;
+- the entry points don't reach it only through an implementation whose use fails ([Uses through an implementation](#uses-through-an-implementation)).
 
 A `guarded` or `unreachable` use never fails, and reports count both by module. A use in the scanned packages fails on the first two conditions alone, unless it's guarded. [Commands: Exit codes](commands.md#exit-codes) lists everything else that fails a scan.

@@ -493,6 +493,80 @@ func reachDependencies(uses []policy.Use, res reach.Result, sets []entrySet, par
 	}
 }
 
+// throughImplementations sets Through on each of uses, a dependency's, that
+// the entry points reach only through a package that an implementation
+// rule covers, such as github.com/ProtonMail/go-crypto: replacing or
+// guarding that package removes the use. Through names the
+// implementation's use for the rule that implementationUses kept first,
+// by its blocks, so an unwaived one when there's one. A use is marked when
+// it's unwaived, reachable or unproven, and in fail_on, and the
+// implementation's use is reachable or unproven and in fail_on too, so it
+// fails for both, or its waiver covers both. A search from sets without
+// the implementation's code shows what only that code reaches.
+//
+// A use reachable only through two implementations is marked with an
+// outer one, whose own use isn't through another. An implementation whose
+// use is through another marks nothing, so no two uses fail only through
+// each other.
+func throughImplementations(uses []policy.Use, sets []entrySet, g *reach.Graph, failOn []string) {
+	runs := func(u policy.Use) bool {
+		return (u.Reach == policy.ReachYes || u.Reach == policy.ReachUnproven) && slices.Contains(failOn, u.Class)
+	}
+	type module struct {
+		prefix string
+		use    int
+	}
+	var mods []module
+	seen := map[string]bool{}
+	for i, u := range uses {
+		r, ok := policy.ImplementationRule(u.Package)
+		if !ok || r.ID != u.Rule || !runs(u) || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		prefix := r.Package
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "."
+		}
+		mods = append(mods, module{prefix: prefix, use: i})
+	}
+	in := func(name, prefix string) bool { return strings.HasPrefix(strings.TrimLeft(name, "(*"), prefix) }
+	// only[i] are the modules, by index in mods, that every path to
+	// uses[i] goes through. A use whose shortest path, which a use that
+	// runs and is in fail_on has, doesn't go through an implementation is
+	// reachable without it, so only the others need a search.
+	only := make([][]int, len(uses))
+	for m, mod := range mods {
+		var through []int
+		for i, u := range uses {
+			if runs(u) && !in(u.Caller, mod.prefix) && slices.ContainsFunc(u.Path, func(st policy.Step) bool { return in(st.Name, mod.prefix) }) {
+				through = append(through, i)
+			}
+		}
+		if len(through) == 0 {
+			continue
+		}
+		res, _ := reachEntries(sets, g.Without(mod.prefix))
+		for _, i := range through {
+			if s := res.State(uses[i].Caller); s != policy.ReachYes && s != policy.ReachUnproven {
+				only[i] = append(only[i], m)
+			}
+		}
+	}
+	for i := range uses {
+		u := &uses[i]
+		if u.Waived != nil {
+			continue
+		}
+		m := slices.IndexFunc(only[i], func(m int) bool { return len(only[mods[m].use]) == 0 })
+		if m < 0 {
+			continue
+		}
+		p := uses[mods[only[i][m]].use]
+		u.Through = &policy.Through{Rule: p.Rule, Module: p.Module, Function: p.Function, File: p.File, Line: p.Line}
+	}
+}
+
 // isFinding reports whether class is one of a finding: not approved or
 // unassessed, which reports count rather than list unless the policy fails
 // on them.

@@ -108,6 +108,12 @@ type Use struct {
 	Feature *Feature `json:"feature,omitempty"`
 	// Waived is the waiver that matched the use, or nil.
 	Waived *Waived `json:"waived,omitempty"`
+	// Through is, for a dependency's unwaived use in fail_on that the
+	// entry points reach, the failing use of a third-party cryptography
+	// module that every path to it goes through, or nil. Replacing or
+	// guarding that module removes the use, so it fails with that use and
+	// not on its own.
+	Through *Through `json:"through,omitempty"`
 	// Observed is what fipsy run saw of the use, or nil outside fipsy run.
 	Observed *Observed `json:"observed,omitempty"`
 	// Traces show, for a call that argument checks read, where each of its
@@ -190,6 +196,16 @@ type Feature struct {
 	// Dependency says that the path has no step in the owner's code, so
 	// Package is a dependency's, where the path starts.
 	Dependency bool `json:"dependency,omitempty"`
+}
+
+// Through names the use, of a module that an implementation rule covers,
+// through which the entry points reach another use.
+type Through struct {
+	Rule     string `json:"rule"`
+	Module   string `json:"module"`
+	Function string `json:"function"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 }
 
 // Step is one function, type, or variable on a path from an entry point.
