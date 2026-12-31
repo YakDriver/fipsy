@@ -692,6 +692,11 @@ func TestReach_returned(t *testing.T) {
 		{roots: []string{init}, fn: "r/lib.leafLinked", want: []string{
 			reach.EdgeRoot + " r/lib.returnsLinked", reach.EdgeReturns + " r/lib.returnsLinked@result",
 		}},
+		// A result node is a step past its function, so the shorter path
+		// wins.
+		{roots: []string{"r/lib.ReturnsShared", "r/lib.CallsShared"}, fn: "r/lib.leafShared", want: []string{
+			reach.EdgeRoot + " r/lib.CallsShared", reach.EdgeCalls + " r/lib.sharedHelper", reach.EdgeCalls + " r/lib.leafShared",
+		}},
 	} {
 		var got []string
 		for _, st := range g.Reach(tt.roots).Path(tt.fn) {

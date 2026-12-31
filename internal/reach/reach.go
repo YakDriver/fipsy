@@ -1531,18 +1531,24 @@ func (g *Graph) ReachOpen(roots []string) Result {
 	return g.reach(roots, false)
 }
 
-// reached returns the nodes that e reaches: its target, unless e is a holds
-// edge, and the target's result node, unless e is a call whose result is
-// stored. Code that gets a function any other way, such as a root, a
-// function value, an interface method, or code fipsy can't follow, can
-// call what it returns.
-func (g *Graph) reached(e edge) iter.Seq[int] {
-	return func(yield func(int) bool) {
-		if e.kind != holds && !yield(e.to) {
-			return
-		}
-		if id, ok := g.results[e.to]; ok && e.kind != storedCall {
-			yield(id)
+// reached returns the nodes that e reaches, each with the steps past e's
+// target it takes: its target, unless e is a holds edge, and the target's
+// result node, unless e is a call whose result is stored. Code that gets a
+// function any other way, such as a root, a function value, an interface
+// method, or code fipsy can't follow, can call what it returns. The result
+// node is a step past the function, as Path shows it, except from a
+// variable that holds it.
+func (g *Graph) reached(e edge) iter.Seq2[int, int] {
+	return func(yield func(int, int) bool) {
+		id, ok := g.results[e.to]
+		switch {
+		case e.kind == holds:
+			if ok {
+				yield(id, 0)
+			}
+		case !yield(e.to, 0):
+		case ok && e.kind != storedCall:
+			yield(id, 1)
 		}
 	}
 }
@@ -1554,32 +1560,51 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 	open := func(id int) bool {
 		return r.state[id] == stateNone && (g.without == nil || !g.without[id])
 	}
-	var queue []int
-	visit := func(state uint8, follow func(edgeKind) bool) {
-		for len(queue) > 0 {
-			id := queue[0]
-			queue = queue[1:]
-			for _, e := range g.out[id] {
-				for to := range g.reached(e) {
-					if follow(e.kind) && open(to) {
-						r.state[to], r.parent[to], r.via[to], r.depth[to] = state, id, e.kind, r.depth[id]+1
-						queue = append(queue, to)
+	// The search goes in depth order, and a node takes the first path
+	// that reaches it at its least depth. A result node is two steps
+	// from the edge into its function, so the next steps wait by depth.
+	type step struct {
+		to, from, depth int
+		kind            edgeKind
+	}
+	var byDepth [][]step
+	push := func(s step) {
+		if !open(s.to) {
+			return
+		}
+		for len(byDepth) <= s.depth {
+			byDepth = append(byDepth, nil)
+		}
+		byDepth[s.depth] = append(byDepth[s.depth], s)
+	}
+	search := func(state uint8, follow func(edgeKind) bool) {
+		// A level grows only past the one being searched.
+		for d := 0; d < len(byDepth); d++ {
+			for _, s := range byDepth[d] {
+				if !open(s.to) {
+					continue
+				}
+				r.state[s.to], r.parent[s.to], r.via[s.to], r.depth[s.to] = state, s.from, s.kind, d
+				for _, e := range g.out[s.to] {
+					if !follow(e.kind) {
+						continue
+					}
+					for to, past := range g.reached(e) {
+						push(step{to, s.to, d + 1 + past, e.kind})
 					}
 				}
 			}
 		}
+		byDepth = nil
 	}
 	follow := func(k edgeKind) bool { return !fold || k != guarded }
 	start := func(ids []int, state uint8) {
 		for _, id := range ids {
-			for to := range g.reached(edge{id, root}) {
-				if open(to) {
-					r.state[to], r.via[to] = state, root
-					queue = append(queue, to)
-				}
+			for to, past := range g.reached(edge{id, root}) {
+				push(step{to, id, past, root})
 			}
 		}
-		visit(state, follow)
+		search(state, follow)
 	}
 	var ids []int
 	for _, name := range roots {
@@ -1602,40 +1627,17 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 	// the program reaches, and everything past them that nothing else
 	// reaches. The seeds start at different depths, so they join the
 	// search in depth order, and each node keeps a shortest path.
-	type seed struct{ to, from, depth int }
-	var seeds []seed
 	for id := range n {
 		if r.state[id] == stateNone {
 			continue
 		}
 		for _, e := range g.out[id] {
-			if e.kind == guarded && open(e.to) {
-				seeds = append(seeds, seed{e.to, id, r.depth[id] + 1})
+			if e.kind == guarded {
+				push(step{e.to, id, r.depth[id] + 1, guarded})
 			}
 		}
 	}
-	slices.SortStableFunc(seeds, func(a, b seed) int { return cmp.Compare(a.depth, b.depth) })
-	for len(seeds) > 0 || len(queue) > 0 {
-		if len(seeds) > 0 && (len(queue) == 0 || seeds[0].depth <= r.depth[queue[0]]+1) {
-			sd := seeds[0]
-			seeds = seeds[1:]
-			if open(sd.to) {
-				r.state[sd.to], r.parent[sd.to], r.via[sd.to], r.depth[sd.to] = stateGuarded, sd.from, guarded, sd.depth
-				queue = append(queue, sd.to)
-			}
-			continue
-		}
-		id := queue[0]
-		queue = queue[1:]
-		for _, e := range g.out[id] {
-			for to := range g.reached(e) {
-				if open(to) {
-					r.state[to], r.parent[to], r.via[to], r.depth[to] = stateGuarded, id, e.kind, r.depth[id]+1
-					queue = append(queue, to)
-				}
-			}
-		}
-	}
+	search(stateGuarded, func(edgeKind) bool { return true })
 	return r
 }
 

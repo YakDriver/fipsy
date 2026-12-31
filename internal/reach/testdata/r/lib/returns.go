@@ -139,3 +139,14 @@ func returnsLinked() func() { return func() { leafLinked() } }
 // ReturnsExported is an exported API's root, whose importer gets what it
 // returns.
 func ReturnsExported() func() { return func() { leafExported() } }
+
+func leafShared() {}
+
+// ReturnsShared's literal and sharedHelper both call leafShared, which
+// sharedHelper is fewer steps from.
+func ReturnsShared() func() { return func() { leafShared() } }
+
+// CallsShared calls sharedHelper.
+func CallsShared() { sharedHelper() }
+
+func sharedHelper() { leafShared() }
