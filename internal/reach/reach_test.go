@@ -625,6 +625,14 @@ func TestReach_returned(t *testing.T) {
 		{roots: []string{init}, fn: "r/lib.leafGeneric", want: policy.ReachNo},
 		{roots: []string{init}, fn: "r/lib.leafGeneric2", want: policy.ReachNo},
 		{roots: []string{init}, fn: "r/lib.leafNamed", want: policy.ReachYes},
+		// Another package's function, added after the code that calls it.
+		{roots: []string{init}, fn: "r/ret2.Leaf", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/ret2.Leaf", want: policy.ReachNo},
+		{roots: []string{"r/lib.CallRet2"}, fn: "r/ret2.CalledLeaf", want: policy.ReachYes},
+		// var a, b = F() holds both results in a.
+		{roots: []string{init}, fn: "r/lib.leafPairB", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadPairB"}, fn: "r/lib.leafPairA", want: policy.ReachYes},
+		{roots: []string{init, "r/lib.ReadPairB"}, fn: "r/lib.leafPairB", want: policy.ReachYes},
 		{roots: []string{init}, fn: "r/lib.leafCaller", want: policy.ReachNo},
 		{roots: []string{"r/lib.ReturnCaller"}, fn: "r/lib.leafCaller", want: policy.ReachYes},
 		{roots: []string{"r/lib.ReturnValue"}, fn: "r/lib.leafValue", want: policy.ReachYes},
@@ -639,20 +647,58 @@ func TestReach_returned(t *testing.T) {
 	}
 
 	want := []policy.Step{
-		{Name: "r/lib.ReadReturned", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "lib/returns.go", Line: 81, Column: 6},
-		{Name: "r/lib.retRead", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 25, Column: 2},
-		{Name: "r/lib.returnsRead@result", Kind: reach.KindFunction, Edge: reach.EdgeHolds, File: "lib/returns.go", Line: 31, Column: 6},
-		{Name: "r/lib.func@returns.go:31:36", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 31, Column: 36},
-		{Name: "r/lib.leafRead", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/returns.go", Line: 10, Column: 6},
+		{Name: "r/lib.ReadReturned", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "lib/returns.go", Line: 111, Column: 6},
+		{Name: "r/lib.retRead", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 31, Column: 2},
+		{Name: "r/lib.returnsRead@result", Kind: reach.KindFunction, Edge: reach.EdgeHolds, File: "lib/returns.go", Line: 37, Column: 6},
+		{Name: "r/lib.func@returns.go:37:36", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 37, Column: 36},
+		{Name: "r/lib.leafRead", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/returns.go", Line: 12, Column: 6},
 	}
 	if got := g.Reach([]string{init, "r/lib.ReadReturned"}).Path("r/lib.leafRead"); !slices.Equal(got, want) {
 		t.Errorf("Path(leafRead) = %+v\nwant %+v", got, want)
 	}
 
 	// A literal returned in code a guard skips stays the branch's, though
-	// code reads the variable that holds the result.
+	// code reads the variable that holds the result. A store in the taken
+	// branch is the variable's, and one in the skipped branch counts where
+	// it's made.
 	folded, _ := loadFold(t, true)
-	if got := folded.Reach([]string{init, "r/lib.ReadReturned"}).State("r/lib.leafGuarded"); got != policy.ReachGuarded {
-		t.Errorf("folded: State(leafGuarded) = %q, want guarded", got)
+	for _, tt := range []struct {
+		roots    []string
+		fn, want string
+	}{
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/lib.leafGuarded", want: policy.ReachGuarded},
+		{roots: []string{init}, fn: "r/lib.leafTaken", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/lib.leafTaken", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafSkipped", want: policy.ReachGuarded},
+	} {
+		if got := folded.Reach(tt.roots).State(tt.fn); got != tt.want {
+			t.Errorf("folded: Reach(%q).State(%q) = %q, want %q", tt.roots, tt.fn, got, tt.want)
+		}
+	}
+
+	// A path from a root, or through a call, names the function before
+	// its result.
+	for _, tt := range []struct {
+		roots []string
+		fn    string
+		want  []string
+	}{
+		{roots: []string{"r/lib.ReturnsExported"}, fn: "r/lib.leafExported", want: []string{
+			reach.EdgeRoot + " r/lib.ReturnsExported", reach.EdgeReturns + " r/lib.ReturnsExported@result",
+		}},
+		{roots: []string{"r/lib.CallRet2"}, fn: "r/ret2.CalledLeaf", want: []string{
+			reach.EdgeRoot + " r/lib.CallRet2", reach.EdgeCalls + " r/ret2.ReturnsCalled", reach.EdgeReturns + " r/ret2.ReturnsCalled@result",
+		}},
+		{roots: []string{init}, fn: "r/lib.leafLinked", want: []string{
+			reach.EdgeRoot + " r/lib.returnsLinked", reach.EdgeReturns + " r/lib.returnsLinked@result",
+		}},
+	} {
+		var got []string
+		for _, st := range g.Reach(tt.roots).Path(tt.fn) {
+			got = append(got, st.Edge+" "+st.Name)
+		}
+		if len(got) < len(tt.want) || !slices.Equal(got[:len(tt.want)], tt.want) {
+			t.Errorf("Path(%s) = %q, want it to start %q", tt.fn, got, tt.want)
+		}
 	}
 }

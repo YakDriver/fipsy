@@ -55,6 +55,9 @@ const (
 	// EdgeHolds is from a variable to what a call stored in it returns,
 	// when that's a function literal (Graph.Add).
 	EdgeHolds = "holds what it returns"
+	// EdgeReturns is from a function to its result node, which refers to
+	// the function literals it returns.
+	EdgeReturns = "returns"
 	// EdgeRoot starts a path: at an entry point, or at code that only code
 	// fipsy can't follow calls. An unproven path starts at the second, and
 	// a guarded one at either. Report schema 1 gives both this edge.
@@ -129,8 +132,9 @@ type Graph struct {
 	// without marks the nodes a search leaves out (Without).
 	without []bool
 	// results maps a function that returns a function literal to its
-	// result node, which refers to the literals (Graph.Add).
-	results map[int]int
+	// result node, which refers to the literals (Graph.Add), and resultOf
+	// maps the result node back.
+	results, resultOf map[int]int
 }
 
 // node returns the node for name. Functions and package-level variables
@@ -139,7 +143,8 @@ type Graph struct {
 // can have the name of a package-level function.
 func (g *Graph) node(name, kind string) int {
 	if g.ids == nil {
-		g.ids, g.typed, g.runs, g.shared, g.results = map[string]int{}, map[int]bool{}, map[int]bool{}, map[int]bool{}, map[int]int{}
+		g.ids, g.typed, g.runs, g.shared = map[string]int{}, map[int]bool{}, map[int]bool{}, map[int]bool{}
+		g.results, g.resultOf = map[int]int{}, map[int]int{}
 	}
 	key := name
 	if kind == KindType {
@@ -735,7 +740,7 @@ func (w summarizer) result(fn int) int {
 	id := w.g.node(w.g.names[fn]+"@result", KindFunction)
 	w.g.decl[id] = w.g.decl[fn]
 	w.g.body[id] = true
-	w.g.results[fn] = id
+	w.g.results[fn], w.g.resultOf[id] = id, fn
 	return id
 }
 
@@ -1716,13 +1721,22 @@ func (r Result) Path(fn string) []policy.Step {
 	if r.parts != nil {
 		return r.parts[r.pick[id]].Path(fn)
 	}
-	var steps []policy.Step
-	for {
-		st := policy.Step{Name: r.g.names[id], Kind: r.g.kinds[id], Edge: edgeKinds[r.via[id]]}
+	step := func(id int, edge string) policy.Step {
+		st := policy.Step{Name: r.g.names[id], Kind: r.g.kinds[id], Edge: edge}
 		if d := r.g.decl[id]; d.file != 0 {
 			st.File, st.Line, st.Column = r.g.files[d.file-1], int(d.line), int(d.column)
 		}
-		steps = append(steps, st)
+		return st
+	}
+	var steps []policy.Step
+	for {
+		// An edge into a function reaches its result node too (reached),
+		// so the path names the function before its result.
+		if fn, ok := r.g.resultOf[id]; ok && r.via[id] != holds {
+			steps = append(steps, step(id, EdgeReturns), step(fn, edgeKinds[r.via[id]]))
+		} else {
+			steps = append(steps, step(id, edgeKinds[r.via[id]]))
+		}
 		if r.via[id] == root {
 			break
 		}

@@ -99,9 +99,9 @@ A function's result node is reachable from what gets the result:
 
 - the code that calls the function, which can call the literal;
 - the variable a store puts the result in, `v = F()`, `v = F[T]()`, or `v[k] = &T{f: F()}`, as for the rest of a stored value. The call runs where the store is made, but only code that reads the variable can call the literal. A call whose result goes anywhere else, such as `v = G(F())`, counts in the code that makes it;
-- anything that gets the function other than by a call it can see: a function or method value, an interface method of a type the code uses, an entry point, assembly, or code fipsy can't follow, such as a `//go:linkname`.
+- anything that gets the function other than by a call fipsy can see: a function or method value, an interface method of a type the code uses, an entry point, assembly, or code fipsy can't follow, such as a `//go:linkname`.
 
-A literal that the function also uses otherwise, such as one it assigns to a local variable before returning it, stays the function's, and so do the literals of a function with named results, since a deferred call can read a result before the caller gets it. So does one returned in code that a folded guard skips, which stays the branch's, and one that another literal returns. `golang.org/x/crypto/ssh`'s `init` stores `streamCipherMode(...)` in `cipherModes`, and the literal it returns reads `macModes`, so the MACs are reachable only in a program that reads `cipherModes`, such as one that opens a connection. In a program that only parses keys, they're `guarded`: `init` also stores `streamCipherMode(...)` for the RC4 ciphers, but only in code that a guard skips, where a store counts where it's made.
+A literal that a `return` statement doesn't give directly, such as one assigned to a local variable first, stays the function's, and so do the literals of a function with named results, since a deferred call can read a result before the caller gets it. So does one returned in code that a folded guard skips, which stays the branch's, and one that another literal returns. `golang.org/x/crypto/ssh`'s `init` stores `streamCipherMode(...)` in `cipherModes`, and the literal it returns reads `macModes`, so the MACs are reachable only in a program that reads `cipherModes`, such as one that opens a connection. In a program that only parses keys, they're `guarded`: `init` also stores `streamCipherMode(...)` for the RC4 ciphers, but only in code that a guard skips, where a store counts where it's made.
 
 ## FIPS 140-3 mode guards
 
@@ -194,12 +194,13 @@ Each step names a node and the edge from the step before it:
 | `may call from assembly` | The function before has no body, and the package's assembly names this symbol. |
 | `runs only outside FIPS 140-3 mode` | Code that a folded guard in the step before skips. |
 | `holds what it returns` | The variable before holds a result of this function, whose result node it is. |
+| `returns` | This is the result node of the function before. Every way of reaching the function, other than a call whose result a store holds, reaches its result too. |
 
 A step's `kind` is `function`, `type`, `variable`, or `branch`, for the code a guard skips. Names are:
 
 - a function's full name, such as `crypto/md5.Sum` or `(*example.com/p.T).M`;
 - a function literal's `example.com/p.func@f.go:12:9`;
-- a function's result node, its name and `@result`, such as `example.com/p.F@result`, which has the function's position;
+- a function's result node, its name and `@result`, such as `example.com/p.F@result`, which has the function's position. The step before is the function, with the edge `returns`, unless the result node comes from a variable that `holds what it returns`;
 - a package's initialization, `example.com/p.init`;
 - a type's or package-level variable's `example.com/p.Name`, and for a type declared in a function, its position after `@`;
 - a guarded branch's `example.com/p.fips140.Enabled@f.go:11:5`.

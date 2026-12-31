@@ -3,6 +3,8 @@ package lib
 import (
 	"crypto/fips140"
 	_ "unsafe" // for go:linkname
+
+	"r/ret2"
 )
 
 func leafCaller()   {}
@@ -19,6 +21,10 @@ func leafGuarded()  {}
 func leafGeneric()  {}
 func leafGeneric2() {}
 func leafNamed()    {}
+func leafPairA()    {}
+func leafPairB()    {}
+func leafTaken()    {}
+func leafSkipped()  {}
 
 var (
 	retTable  = map[string]func(){}
@@ -56,7 +62,31 @@ func init() {
 	retTable["generic"] = returnsGeneric[int]()
 	retTable["generic2"] = returnsGeneric2[int, string]()
 	retTable["named"] = returnsNamed()
+	retTable["ret2"] = ret2.Returns()
+	if fips140.Enabled() {
+		retRead["taken"] = returnsTaken()
+	} else {
+		retRead["skipped"] = returnsSkipped()
+	}
 }
+
+// retPairA holds both results' storage: retPairB's initializer refers to
+// it.
+var retPairA, retPairB = returnsPair()
+
+func returnsPair() (func(), func()) {
+	return func() { leafPairA() }, func() { leafPairB() }
+}
+
+// ReadPairB calls what retPairB holds.
+func ReadPairB() { retPairB() }
+
+func returnsTaken() func() { return func() { leafTaken() } }
+
+func returnsSkipped() func() { return func() { leafSkipped() } }
+
+// CallRet2 calls what ret2.ReturnsCalled returns.
+func CallRet2() { ret2.ReturnsCalled()() }
 
 func returnsGeneric[T any]() func() { return func() { leafGeneric() } }
 
