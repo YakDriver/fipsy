@@ -77,7 +77,7 @@ fipsy builds a graph from the package summaries and searches it from the entry p
 - the package-level variables it refers to;
 - the named types its expressions have, and the type arguments of the generic functions and types it uses.
 
-A function literal has a node of its own, which the enclosing code calls or refers to. A package's initialization is one node: its `init` functions and its package-level variable initializers that make a call, which run together.
+A function literal has a node of its own, which the enclosing code calls or refers to. A literal that a declared function's own `return` statement gives as a result, `return func() {...}`, belongs to the function's result node instead, `example.com/p.F@result`. Only what gets the result can call the literal ([Returned function literals](#returned-function-literals)). A package's initialization is one node: its `init` functions and its package-level variable initializers that make a call, which run together.
 
 **A type counts when any expression has it.** A type's node holds its methods, for both `T` and `*T`, including promoted ones. It also holds the named types it contains: struct fields, elements, map keys and values, pointer targets, type arguments, the types in its methods' signatures, and the types in an anonymous interface's method signatures. Once code has an expression of a type, everything in that type's node is reachable. A value gets into an interface only through an expression of its type, or of a type that contains it, so reflection and type switches outside the scanned source are covered. For example, `json.Marshal(struct{ X T }{...})` reaches `T.MarshalJSON`, and `json.Marshal([]T{T{}})` reaches `(*T).MarshalJSON`, because the encoder checks `PointerTo(T)`. A named interface's node holds nothing: a call through an interface is an expression of the result's type, which counts on its own. A type declared in a function has its own node, apart from a package-level type of the same name.
 
@@ -88,11 +88,20 @@ A function literal has a node of its own, which the enclosing code calls or refe
 - A store into an element, `v[k] = x`, is the variable's too, as `v = x` is, when `v` is an unexported map, slice, or array of the package and no other variable's storage can be `v`'s. That holds when every initializer and assignment gives `v` a composite literal, `make`, or `nil`, and no code in the package or its test files takes `v`'s address, names `v` in a selector, as a method with a pointer receiver does, or names `v` in a `//go:linkname` directive. Code that does those can give `v` another variable's storage, and code that reads the other variable then reads the store without referring to `v`, so the store counts where it's made, as it does for an exported variable. Other ways to share `v`'s storage, such as `&v[0]`, `v[:]`, or `w := v`, are in code that refers to `v`, so what's stored in `v` is reachable once that code is. `golang.org/x/crypto/ssh`'s `init` stores its key exchanges and ciphers this way, so a program that only parses keys doesn't reach them.
 - A store into an element of any variable doesn't refer to the variable, since it gets none of the variable's elements. Neither does a read that only tests whether an element is there, `_, ok := v[k]`, `v[k] == nil`, or `v[k] != nil`.
 - A store into another package's variable, such as `http.DefaultTransport = t`, counts where it's made, because code that fipsy has no summary of may read it.
-- A function literal is reachable once the function it's in is, even when that function only returns it. `x/crypto/ssh`'s `init` calls `streamCipherMode`, which returns a literal that reads `macModes`, so the MACs stay reachable in any program that links `ssh`.
 
 **Assembly can call what it names.** A function declared without a body is implemented in assembly. Its node refers to every Go symbol that the package's `.s` files name, such as `·checksum(SB)` or `example.com∕p·F(SB)`. Files that an assembly file includes aren't read for this.
 
 **Only proven-unreachable uses are dropped.** A dependency's use that no entry point reaches is `unreachable` and doesn't fail. A use that fipsy can't rule out keeps its class and stays subject to `fail_on`, as `unproven` ([Unproven uses](#unproven-uses)). Uncertain reachability never changes a use's class.
+
+### Returned function literals
+
+A function's result node is reachable from what gets the result:
+
+- the code that calls the function, which can call the literal;
+- the variable a store puts the result in, `v = F()`, `v = F[T]()`, or `v[k] = &T{f: F()}`, as for the rest of a stored value. The call runs where the store is made, but only code that reads the variable can call the literal. A call whose result goes anywhere else, such as `v = G(F())`, counts in the code that makes it;
+- anything that gets the function other than by a call fipsy can see: a function or method value, an interface method of a type the code uses, an entry point, assembly, or code fipsy can't follow, such as a `//go:linkname`.
+
+A literal that a `return` statement doesn't give directly, such as one assigned to a local variable first, stays the function's, and so do the literals of a function with named results, since a deferred call can read a result before the caller gets it. So does one returned in code that a folded guard skips, which stays the branch's, and one that another literal returns. `golang.org/x/crypto/ssh`'s `init` stores `streamCipherMode(...)` in `cipherModes`, and the literal it returns reads `macModes`, so the MACs are reachable only in a program that reads `cipherModes`, such as one that opens a connection. In a program that only parses keys, they're `guarded`: `init` also stores `streamCipherMode(...)` for the RC4 ciphers, but only in code that a guard skips, where a store counts where it's made.
 
 ## FIPS 140-3 mode guards
 
@@ -184,11 +193,14 @@ Each step names a node and the edge from the step before it:
 | `contains` | The type before contains this type. |
 | `may call from assembly` | The function before has no body, and the package's assembly names this symbol. |
 | `runs only outside FIPS 140-3 mode` | Code that a folded guard in the step before skips. |
+| `holds what it returns` | The variable before holds a result of this function, whose result node it is. |
+| `returns` | This is the result node of the function before. Every way of reaching the function, other than a call whose result a store holds, reaches its result too. |
 
 A step's `kind` is `function`, `type`, `variable`, or `branch`, for the code a guard skips. Names are:
 
 - a function's full name, such as `crypto/md5.Sum` or `(*example.com/p.T).M`;
 - a function literal's `example.com/p.func@f.go:12:9`;
+- a function's result node, its name and `@result`, such as `example.com/p.F@result`, which has the function's position. The step before is the function, with the edge `returns`, unless the result node comes from a variable that `holds what it returns`;
 - a package's initialization, `example.com/p.init`;
 - a type's or package-level variable's `example.com/p.Name`, and for a type declared in a function, its position after `@`;
 - a guarded branch's `example.com/p.fips140.Enabled@f.go:11:5`.

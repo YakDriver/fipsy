@@ -328,6 +328,8 @@ func TestReach_tables(t *testing.T) {
 		{fn: "r/ssh.dhSHA1", parse: policy.ReachGuarded, dial: policy.ReachGuarded, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
 		{fn: "r/ssh.hmacSHA256", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
 		{fn: "r/ssh.newGCMCipher", parse: policy.ReachNo, dial: policy.ReachYes, parseKeep: policy.ReachNo, dialK: policy.ReachYes},
+		// init calls it, but only a connection calls what it returns.
+		{fn: "r/ssh.streamCipherMode", parse: policy.ReachYes, dial: policy.ReachYes, parseKeep: policy.ReachYes, dialK: policy.ReachYes},
 		{fn: "(r/ssh.rsaPublicKey).Type", parse: policy.ReachYes, dial: policy.ReachNo, parseKeep: policy.ReachYes, dialK: policy.ReachNo},
 	}
 	folded, _ := loadFold(t, true)
@@ -352,8 +354,8 @@ func TestReach_tables(t *testing.T) {
 		}
 	}
 	want := []policy.Step{
-		{Name: "r/ssh.Dial", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "ssh/ssh.go", Line: 101, Column: 6},
-		{Name: "r/ssh.kexAlgoMap", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "ssh/ssh.go", Line: 47, Column: 2},
+		{Name: "r/ssh.Dial", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "ssh/ssh.go", Line: 108, Column: 6},
+		{Name: "r/ssh.kexAlgoMap", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "ssh/ssh.go", Line: 53, Column: 2},
 		{Name: "r/ssh.mlkem", Kind: reach.KindType, Edge: reach.EdgeUsesType},
 		{Name: "(*r/ssh.mlkem).Client", Kind: reach.KindFunction, Edge: reach.EdgeMethod, File: "ssh/ssh.go", Line: 15, Column: 15},
 	}
@@ -595,5 +597,113 @@ func TestMerge(t *testing.T) {
 	// Guarded only where the folded result reaches it.
 	if got := reach.Merge(folded).State("r/lib.apiSkipped"); got != policy.ReachGuarded {
 		t.Errorf("merged folded = %s, want guarded", got)
+	}
+}
+
+// TestReach_returned checks that a function literal a function returns is
+// reachable from what gets the result: its caller, the variable a store puts
+// it in, and whatever gets the function some other way, such as a function
+// or method value, a root, or code fipsy can't follow.
+func TestReach_returned(t *testing.T) {
+	t.Parallel()
+
+	g, _ := load(t)
+	init := reach.InitID("r/lib")
+	tests := []struct {
+		roots []string
+		fn    string
+		want  string
+	}{
+		{roots: []string{init}, fn: "r/lib.returnsStored", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafStored", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafRead", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/lib.leafRead", want: policy.ReachYes},
+		// Code that gets the result some other way than a store keeps it.
+		{roots: []string{init}, fn: "r/lib.leafArg", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafKept", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafNested", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafGeneric", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafGeneric2", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafNamed", want: policy.ReachYes},
+		// Another package's function, added after the code that calls it.
+		{roots: []string{init}, fn: "r/ret2.Leaf", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/ret2.Leaf", want: policy.ReachNo},
+		{roots: []string{"r/lib.CallRet2"}, fn: "r/ret2.CalledLeaf", want: policy.ReachYes},
+		// var a, b = F() holds both results in a.
+		{roots: []string{init}, fn: "r/lib.leafPairB", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadPairB"}, fn: "r/lib.leafPairA", want: policy.ReachYes},
+		{roots: []string{init, "r/lib.ReadPairB"}, fn: "r/lib.leafPairB", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafCaller", want: policy.ReachNo},
+		{roots: []string{"r/lib.ReturnCaller"}, fn: "r/lib.leafCaller", want: policy.ReachYes},
+		{roots: []string{"r/lib.ReturnValue"}, fn: "r/lib.leafValue", want: policy.ReachYes},
+		{roots: []string{"r/lib.ReturnMethod"}, fn: "r/lib.leafMethod", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafLinked", want: policy.ReachUnproven},
+		{roots: []string{"r/lib.ReturnsExported"}, fn: "r/lib.leafExported", want: policy.ReachYes},
+	}
+	for _, tt := range tests {
+		if got := g.Reach(tt.roots).State(tt.fn); got != tt.want {
+			t.Errorf("Reach(%q).State(%q) = %q, want %q", tt.roots, tt.fn, got, tt.want)
+		}
+	}
+
+	want := []policy.Step{
+		{Name: "r/lib.ReadReturned", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "lib/returns.go", Line: 111, Column: 6},
+		{Name: "r/lib.retRead", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 31, Column: 2},
+		{Name: "r/lib.returnsRead@result", Kind: reach.KindFunction, Edge: reach.EdgeHolds, File: "lib/returns.go", Line: 37, Column: 6},
+		{Name: "r/lib.func@returns.go:37:36", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 37, Column: 36},
+		{Name: "r/lib.leafRead", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/returns.go", Line: 12, Column: 6},
+	}
+	if got := g.Reach([]string{init, "r/lib.ReadReturned"}).Path("r/lib.leafRead"); !slices.Equal(got, want) {
+		t.Errorf("Path(leafRead) = %+v\nwant %+v", got, want)
+	}
+
+	// A literal returned in code a guard skips stays the branch's, though
+	// code reads the variable that holds the result. A store in the taken
+	// branch is the variable's, and one in the skipped branch counts where
+	// it's made.
+	folded, _ := loadFold(t, true)
+	for _, tt := range []struct {
+		roots    []string
+		fn, want string
+	}{
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/lib.leafGuarded", want: policy.ReachGuarded},
+		{roots: []string{init}, fn: "r/lib.leafTaken", want: policy.ReachNo},
+		{roots: []string{init, "r/lib.ReadReturned"}, fn: "r/lib.leafTaken", want: policy.ReachYes},
+		{roots: []string{init}, fn: "r/lib.leafSkipped", want: policy.ReachGuarded},
+	} {
+		if got := folded.Reach(tt.roots).State(tt.fn); got != tt.want {
+			t.Errorf("folded: Reach(%q).State(%q) = %q, want %q", tt.roots, tt.fn, got, tt.want)
+		}
+	}
+
+	// A path from a root, or through a call, names the function before
+	// its result.
+	for _, tt := range []struct {
+		roots []string
+		fn    string
+		want  []string
+	}{
+		{roots: []string{"r/lib.ReturnsExported"}, fn: "r/lib.leafExported", want: []string{
+			reach.EdgeRoot + " r/lib.ReturnsExported", reach.EdgeReturns + " r/lib.ReturnsExported@result",
+		}},
+		{roots: []string{"r/lib.CallRet2"}, fn: "r/ret2.CalledLeaf", want: []string{
+			reach.EdgeRoot + " r/lib.CallRet2", reach.EdgeCalls + " r/ret2.ReturnsCalled", reach.EdgeReturns + " r/ret2.ReturnsCalled@result",
+		}},
+		{roots: []string{init}, fn: "r/lib.leafLinked", want: []string{
+			reach.EdgeRoot + " r/lib.returnsLinked", reach.EdgeReturns + " r/lib.returnsLinked@result",
+		}},
+		// A result node is a step past its function, so the shorter path
+		// wins.
+		{roots: []string{"r/lib.ReturnsShared", "r/lib.CallsShared"}, fn: "r/lib.leafShared", want: []string{
+			reach.EdgeRoot + " r/lib.CallsShared", reach.EdgeCalls + " r/lib.sharedHelper", reach.EdgeCalls + " r/lib.leafShared",
+		}},
+	} {
+		var got []string
+		for _, st := range g.Reach(tt.roots).Path(tt.fn) {
+			got = append(got, st.Edge+" "+st.Name)
+		}
+		if len(got) < len(tt.want) || !slices.Equal(got[:len(tt.want)], tt.want) {
+			t.Errorf("Path(%s) = %q, want it to start %q", tt.fn, got, tt.want)
+		}
 	}
 }
