@@ -16,6 +16,9 @@ func leafMethod()   {}
 func leafLinked()   {}
 func leafExported() {}
 func leafGuarded()  {}
+func leafGeneric()  {}
+func leafGeneric2() {}
+func leafNamed()    {}
 
 var (
 	retTable  = map[string]func(){}
@@ -50,6 +53,20 @@ func init() {
 	retTable["kept"] = returnsKept()
 	retNested["nested"] = returnsNested()
 	retRead["guarded"] = returnsGuarded()
+	retTable["generic"] = returnsGeneric[int]()
+	retTable["generic2"] = returnsGeneric2[int, string]()
+	retTable["named"] = returnsNamed()
+}
+
+func returnsGeneric[T any]() func() { return func() { leafGeneric() } }
+
+func returnsGeneric2[A, B any]() func() { return func() { leafGeneric2() } }
+
+// returnsNamed's deferred call runs what it returns before the caller gets
+// it.
+func returnsNamed() (f func()) {
+	defer func() { f() }()
+	return func() { leafNamed() }
 }
 
 // returnsGuarded returns its literal only outside FIPS 140-3 mode.

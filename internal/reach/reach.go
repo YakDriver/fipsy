@@ -243,7 +243,7 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 					continue
 				}
 				w.guards, w.gotos = w.findGuards(d.Body), findGotos(d.Body)
-				w.decl, w.returned = from, returnedLits(d.Body)
+				w.decl, w.returned = from, returnedLits(d)
 				w.walk(from, d.Body)
 				w.guards, w.gotos, w.returned = nil, nil, nil
 			case *ast.GenDecl:
@@ -739,12 +739,16 @@ func (w summarizer) result(fn int) int {
 	return id
 }
 
-// returnedLits returns the function literals that body's return
-// statements give as results, outside any other literal, whose own return
-// statements are its.
-func returnedLits(body *ast.BlockStmt) map[*ast.FuncLit]bool {
+// returnedLits returns the function literals that d's return statements
+// give as results, outside any other literal, whose own return statements
+// are its. A function with named results has none: a deferred call can
+// read a result, and call a literal in it, before the caller gets it.
+func returnedLits(d *ast.FuncDecl) map[*ast.FuncLit]bool {
 	out := map[*ast.FuncLit]bool{}
-	ast.Inspect(body, func(n ast.Node) bool {
+	if r := d.Type.Results; r != nil && slices.ContainsFunc(r.List, func(f *ast.Field) bool { return len(f.Names) > 0 }) {
+		return out
+	}
+	ast.Inspect(d.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
@@ -1115,7 +1119,7 @@ func (w summarizer) walk(from int, n ast.Node) {
 			if w.callsFrom >= 0 && w.isCall(n) {
 				cw := w
 				cw.callsFrom = -1
-				cw.stored, cw.storeNode = calledIdent(n.Fun), from
+				cw.stored, cw.storeNode = calledIdent(uninstantiated(n.Fun)), from
 				cw.walk(w.callsFrom, n)
 				return false
 			}
@@ -1255,6 +1259,18 @@ func (w summarizer) walk(from int, n ast.Node) {
 		}
 		return true
 	})
+}
+
+// uninstantiated returns e without an explicit instantiation, F for F[T]
+// or F[A, B].
+func uninstantiated(e ast.Expr) ast.Expr {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.IndexExpr:
+		return x.X
+	case *ast.IndexListExpr:
+		return x.X
+	}
+	return e
 }
 
 func calledIdent(e ast.Expr) *ast.Ident {

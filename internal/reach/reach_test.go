@@ -622,6 +622,9 @@ func TestReach_returned(t *testing.T) {
 		{roots: []string{init}, fn: "r/lib.leafArg", want: policy.ReachYes},
 		{roots: []string{init}, fn: "r/lib.leafKept", want: policy.ReachYes},
 		{roots: []string{init}, fn: "r/lib.leafNested", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafGeneric", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafGeneric2", want: policy.ReachNo},
+		{roots: []string{init}, fn: "r/lib.leafNamed", want: policy.ReachYes},
 		{roots: []string{init}, fn: "r/lib.leafCaller", want: policy.ReachNo},
 		{roots: []string{"r/lib.ReturnCaller"}, fn: "r/lib.leafCaller", want: policy.ReachYes},
 		{roots: []string{"r/lib.ReturnValue"}, fn: "r/lib.leafValue", want: policy.ReachYes},
@@ -636,10 +639,10 @@ func TestReach_returned(t *testing.T) {
 	}
 
 	want := []policy.Step{
-		{Name: "r/lib.ReadReturned", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "lib/returns.go", Line: 64, Column: 6},
-		{Name: "r/lib.retRead", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 22, Column: 2},
-		{Name: "r/lib.returnsRead@result", Kind: reach.KindFunction, Edge: reach.EdgeHolds, File: "lib/returns.go", Line: 28, Column: 6},
-		{Name: "r/lib.func@returns.go:28:36", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 28, Column: 36},
+		{Name: "r/lib.ReadReturned", Kind: reach.KindFunction, Edge: reach.EdgeRoot, File: "lib/returns.go", Line: 81, Column: 6},
+		{Name: "r/lib.retRead", Kind: reach.KindVariable, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 25, Column: 2},
+		{Name: "r/lib.returnsRead@result", Kind: reach.KindFunction, Edge: reach.EdgeHolds, File: "lib/returns.go", Line: 31, Column: 6},
+		{Name: "r/lib.func@returns.go:31:36", Kind: reach.KindFunction, Edge: reach.EdgeRefers, File: "lib/returns.go", Line: 31, Column: 36},
 		{Name: "r/lib.leafRead", Kind: reach.KindFunction, Edge: reach.EdgeCalls, File: "lib/returns.go", Line: 10, Column: 6},
 	}
 	if got := g.Reach([]string{init, "r/lib.ReadReturned"}).Path("r/lib.leafRead"); !slices.Equal(got, want) {
