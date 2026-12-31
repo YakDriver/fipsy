@@ -69,8 +69,10 @@ type Use struct {
 	Argument string `json:"argument,omitempty"`
 	// Unresolved names the deciding values that fipsy couldn't resolve,
 	// for a use of hmac-unknown, hkdf-unknown, pbkdf2-unknown, or
-	// rsa-unknown, as Argument names them, such as ["key"]. It's
-	// ["arguments"] for a function value, whose arguments fipsy can't see.
+	// rsa-unknown, as Argument names them, such as ["key"], except RSA
+	// options that aren't a literal, which are named by what they decide,
+	// such as "PSS options". It's ["arguments"] for a function value,
+	// whose arguments fipsy can't see.
 	Unresolved []string `json:"unresolved,omitempty"`
 	// Direction is "encrypt" or "decrypt" when the use's direction decides
 	// or limits the rule, and empty otherwise.
@@ -1408,7 +1410,7 @@ var (
 
 // unresolvedRules describe, for each rule for deciding values fipsy can't
 // resolve, the operation it decides and each value by its name in
-// Use.Argument. The rules' own reasons list every value.
+// Use.Unresolved. The rules' own reasons list every value.
 var unresolvedRules = map[string]struct {
 	operation string
 	values    map[string]decidingValue
@@ -1436,7 +1438,12 @@ var unresolvedRules = map[string]struct {
 		"opts.Hash":   {what: "the options' hash", requires: hashValue.requires},
 		"MGF hash":    {what: "the mask (MGF1) hash", requires: hashValue.requires},
 		"salt length": {what: "the PSS salt length", requires: "at most the hash size"},
-		"opts":        {what: "the options", requires: "which choose the padding, the hash, and the PSS salt length"},
+		// Options that aren't a literal, by what they decide for the function.
+		"PSS options":         {what: "the PSS options' salt length", requires: "at most the hash size"},
+		"PSS signing options": {what: "the PSS options' salt length and hash", requires: "a salt length of at most the hash size, and SHA-2 or SHA-3"},
+		"OAEP options":        {what: "the OAEP options' hashes", requires: "SHA-2 or SHA-3"},
+		"signer options":      {what: "the signer options", requires: "PSS or PKCS #1 v1.5 with SHA-2 or SHA-3, and a PSS salt length of at most the hash size"},
+		"decrypter options":   {what: "the decrypter options", requires: "OAEP with SHA-2 or SHA-3, since PKCS #1 v1.5 encryption isn't allowed"},
 	}},
 }
 

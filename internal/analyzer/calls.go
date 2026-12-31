@@ -1768,15 +1768,24 @@ type argFindings struct {
 }
 
 // argFinding is a value under a rule. arg is the value's name and what
-// fipsy found, as "name: value", as Use.Argument gives it.
-type argFinding struct{ rule, arg string }
+// fipsy found, as "name: value", as Use.Argument gives it. name is the
+// value's name for policy.UnresolvedReason.
+type argFinding struct{ rule, name, arg string }
 
 func (a *argFindings) notAllowed(rule, arg string) {
-	a.bad = append(a.bad, argFinding{rule, arg})
+	a.bad = append(a.bad, argFinding{rule: rule, arg: arg})
 }
 
+// notKnown adds a value fipsy can't resolve, named as in arg.
 func (a *argFindings) notKnown(rule, arg string) {
-	a.unknown = append(a.unknown, argFinding{rule, arg})
+	name, _, _ := strings.Cut(arg, ": ")
+	a.notKnownAs(rule, name, arg)
+}
+
+// notKnownAs adds a value fipsy can't resolve under a name other than
+// arg's, for options whose checks depend on the function.
+func (a *argFindings) notKnownAs(rule, name, arg string) {
+	a.unknown = append(a.unknown, argFinding{rule, name, arg})
 }
 
 func (a *argFindings) allowed(name, value string) {
@@ -1801,8 +1810,7 @@ func (k *checker) report(pos token.Pos, fn *types.Func, a argFindings) {
 		if !slices.Contains(args[f.rule], f.arg) {
 			args[f.rule] = append(args[f.rule], f.arg)
 		}
-		name, _, _ := strings.Cut(f.arg, ": ")
-		names[f.rule] = append(names[f.rule], name)
+		names[f.rule] = append(names[f.rule], f.name)
 	}
 	for _, r := range rules {
 		k.addUnresolved(pos, fn, strings.Join(args[r], ", "), "", k.rule(r), names[r], a.known)
@@ -2695,7 +2703,13 @@ func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) bool {
 	}
 	fields, ok := k.literal(opts, "crypto/rsa.PSSOptions", 0)
 	if !ok {
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		// Verification takes the hash from its argument. Signing can take
+		// it from the options.
+		name := "PSS signing options"
+		if mode == pssVerify {
+			name = "PSS options"
+		}
+		a.notKnownAs("rsa-unknown", name, "opts: "+types.ExprString(opts))
 		if mode == pssVerify {
 			k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
 		}
@@ -2767,7 +2781,7 @@ func (k *checker) oaep(a *argFindings, opts ast.Expr) {
 	}
 	fields, ok := k.literal(opts, "crypto/rsa.OAEPOptions", 0)
 	if !ok {
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		a.notKnownAs("rsa-unknown", "OAEP options", "opts: "+types.ExprString(opts))
 		return
 	}
 	if h := fields["Hash"]; h != nil {
@@ -2798,7 +2812,7 @@ func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 		k.reader(a, random, true, false)
 		return k.pss(a, nil, opts, pssSigner) && k.pssRandom(random)
 	default:
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		a.notKnownAs("rsa-unknown", "signer options", "opts: "+types.ExprString(opts))
 	}
 	return false
 }
@@ -2979,7 +2993,7 @@ func (k *checker) rsaDecrypterOpts(a *argFindings, opts ast.Expr) {
 	case isNamed(t, "crypto/rsa.OAEPOptions"):
 		k.oaep(a, opts)
 	default:
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		a.notKnownAs("rsa-unknown", "decrypter options", "opts: "+types.ExprString(opts))
 	}
 }
 

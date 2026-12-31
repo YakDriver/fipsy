@@ -50,8 +50,16 @@ func TestUnresolved(t *testing.T) {
 		// The hash runs through (crypto.Hash).New, and with no programs,
 		// no program is known to keep its registration, so it isn't
 		// known to be allowed.
-		"rsaOpts": {"rsa-unknown", []string{"opts"},
-			"A value that decides whether this RSA operation is allowed isn't known statically: the options (which choose the padding, the hash, and the PSS salt length)."},
+		"rsaPSSVerify": {"rsa-unknown", []string{"PSS options"},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the PSS options' salt length (at most the hash size)."},
+		"rsaPSSSign": {"rsa-unknown", []string{"PSS signing options"},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the PSS options' salt length and hash (a salt length of at most the hash size, and SHA-2 or SHA-3)."},
+		"rsaOAEP": {"rsa-unknown", []string{"OAEP options"},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the OAEP options' hashes (SHA-2 or SHA-3)."},
+		"rsaSigner": {"rsa-unknown", []string{"signer options"},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the signer options (PSS or PKCS #1 v1.5 with SHA-2 or SHA-3, and a PSS salt length of at most the hash size)."},
+		"rsaDecrypter": {"rsa-unknown", []string{"decrypter options"},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the decrypter options (OAEP with SHA-2 or SHA-3, since PKCS #1 v1.5 encryption isn't allowed)."},
 		"ecdsaOther": {"ecdsa-unknown", nil, reason("ecdsa-unknown")},
 		"notAllowed": {"hmac-key", nil, reason("hmac-key")},
 	}

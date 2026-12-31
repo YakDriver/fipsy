@@ -16,7 +16,7 @@ import (
 	"io"
 )
 
-func cases(key, secret, prk, salt []byte, h func() hash.Hash, iter, bits int, pub *rsa.PublicKey, opts *rsa.PSSOptions, signer crypto.SignerOpts, ec *ecdsa.PrivateKey) {
+func cases(key, secret, prk, salt []byte, h func() hash.Hash, iter, bits int, pub *rsa.PublicKey, opts *rsa.PSSOptions, oaep *rsa.OAEPOptions, signer crypto.SignerOpts, decrypter crypto.DecrypterOpts, ec *ecdsa.PrivateKey) {
 	hmac.New(sha256.New, key)                               // hmacKey
 	hmac.New(h, make([]byte, 32))                           // hmacHash
 	hmac.New(h, key)                                        // hmacNone
@@ -30,7 +30,11 @@ func cases(key, secret, prk, salt []byte, h func() hash.Hash, iter, bits int, pu
 	rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, nil) // rsaKey
 	rsa.GenerateKey(rand.Reader, bits)                  // rsaBits
 	priv, _ := rsa.GenerateKey(rand.Reader, 3072)
-	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, nil, opts) // rsaOpts
+	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, nil, opts)       // rsaPSSVerify
+	rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest, opts)            // rsaPSSSign
+	rsa.EncryptOAEPWithOptions(rand.Reader, &priv.PublicKey, digest, oaep) // rsaOAEP
+	priv.Sign(rand.Reader, digest, signer)                                 // rsaSigner
+	priv.Decrypt(rand.Reader, digest, decrypter)                           // rsaDecrypter
 
 	ec.Sign(rand.Reader, digest, signer)  // ecdsaOther
 	hmac.New(sha256.New, make([]byte, 8)) // notAllowed
