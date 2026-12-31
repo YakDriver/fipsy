@@ -34,6 +34,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -59,6 +60,7 @@ var cases = []struct {
 	{"ofb", ofb},
 	{"cbcNotAES", cbcNotAES},
 	{"md5Sum", md5Sum},
+	{"pemEncryption", pemEncryption},
 	{"sha1Sum", sha1Sum},
 	{"desCipher", desCipher},
 	{"rc4Cipher", rc4Cipher},
@@ -288,6 +290,13 @@ func cbcNotAES() error {
 func md5Sum() error {
 	md5.Sum(nil)
 	return nil
+}
+
+// pemEncryption encrypts with AES, so only the MD5 key derivation is
+// outside the module.
+func pemEncryption() error {
+	_, err := x509.EncryptPEMBlock(rand.Reader, "TEST", []byte("data"), []byte("password"), x509.PEMCipherAES256)
+	return err
 }
 
 func sha1Sum() error {

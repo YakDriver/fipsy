@@ -713,6 +713,14 @@ var explanations = func() map[string]Explanation {
 			Covers: "A use of a function of crypto, a package below it, or golang.org/x/crypto that no other rule classifies.",
 			Fix:    "Nothing is required: an unassessed use fails a scan only when fail_on includes unassessed. For one that can be approved, see the approved services in fipsy rules and their checks in fipsy explain.",
 		},
+		"tls": {
+			Covers: "A use of a function of crypto/tls.",
+			Fix:    "Nothing is required: a TLS use fails a scan only when fail_on includes unassessed. Run every program in FIPS 140-3 mode, which the build checks show, so crypto/tls negotiates only what defaults_fips140.go allows. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil in a program that sets cryptocustomrand=1.",
+		},
+		"pem-encryption": {
+			Covers: "crypto/x509.DecryptPEMBlock and EncryptPEMBlock.",
+			Fix:    "Store a private key as unencrypted PKCS #8 with access controls, or encrypt it with AES-GCM (cipher.NewGCMWithRandomNonce) under a key from PBKDF2 with SHA-256. If stored keys need legacy PEM encryption, waive DecryptPEMBlock as legacy.",
+		},
 
 		"gofips140-unset": {
 			Covers: "GOFIPS140, from the go environment for fipsy scan or the build info for fipsy binary.",

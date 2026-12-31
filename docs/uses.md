@@ -179,6 +179,25 @@ The notes don't come from imports in dependencies, and `fipsy-vet` and `fipsy bi
 - fipsy checks only two origins of an AES key, an HMAC key, an HKDF secret, or a PBKDF2 salt, `math/rand` and constants ([symmetric keys](#symmetric-keys-secrets-and-salts)), and the certificate gives no assurance for keys loaded from outside the module.
 - fipsy doesn't check where an ML-KEM, Ed25519, or ML-DSA key comes from, and the certificate gives no assurance for keys loaded from outside the module ([`mlkem-5581`](reference/approved-services.md#mlkem-5581), [`ed25519-sig-5581`](reference/approved-services.md#ed25519-sig-5581), [`mldsa-sig-5581`](reference/approved-services.md#mldsa-sig-5581)).
 
+## TLS and X.509
+
+A use of `crypto/tls` is [`tls`](reference/rules.md#tls), class `unassessed`, never `approved`. crypto/tls isn't part of the module, and TLS isn't one of its approved services. Both Security Policies say so in §2.11, Industry Protocols: the module provides approved algorithms for TLS 1.2 and 1.3, and "No parts of the SSH or TLS protocol, other than the approved cryptographic algorithms and the KDFs, have been tested by the CAVP and CMVP." What the module provides for TLS:
+
+- the KDFs in Table 6: TLS v1.2 KDF RFC7627 with SHA2-256, SHA2-384, or SHA2-512, and TLS v1.3 KDF with HMAC SHA2-256 or SHA2-384;
+- AES-GCM's TLS 1.2 and TLS 1.3 nonce constructions (§2.7);
+- the key agreement, signature, and hash services that the handshake calls.
+
+In FIPS 140-3 mode, crypto/tls filters what it negotiates, whatever the `tls.Config` says ([defaults_fips140.go](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go)):
+
+- TLS 1.2 and 1.3 only, with Extended Master Secret required in TLS 1.2, which is the RFC 7627 KDF in Table 6;
+- AES-GCM cipher suites, and two AES-CBC with HMAC-SHA256 suites in TLS 1.2;
+- the P-256, P-384, and P-521 curves, ML-KEM-1024, and the hybrids SecP256r1MLKEM768, SecP384r1MLKEM1024, and X25519MLKEM768. X25519MLKEM768 combines the module's ML-KEM with X25519, which neither Security Policy lists;
+- RSA-PSS and PKCS #1 v1.5 signatures with SHA-256, SHA-384, or SHA-512, ECDSA with its curve's SHA-2 hash, Ed25519, and ML-DSA, and certificates with an RSA key of at least 2048 bits, a P-256, P-384, or P-521 ECDSA key, or an Ed25519 or ML-DSA key.
+
+Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements. So for TLS the evidence is the [build checks](evidence.md): they show whether every program runs in FIPS 140-3 mode. A `tls` use fails a scan only when `fail_on` includes `unassessed`.
+
+`crypto/x509`'s parsing and marshaling do no cryptography, and its verification and `CreateCertificate` call the module's signature services with the key and algorithm that the certificate or signer brings. Its uses are `unassessed`, except [`pem-encryption`](reference/rules.md#pem-encryption): `DecryptPEMBlock` and `EncryptPEMBlock` derive their key with MD5 and can encrypt with DES or 3DES ([pem_decrypt.go](https://github.com/golang/go/blob/go1.27.5/src/crypto/x509/pem_decrypt.go)), so they're `outside-module`. fipsy doesn't analyze the standard library's own calls, so this rule is what reports that MD5.
+
 ## Unknown module
 
 fipsy doesn't know the target's module when:

@@ -93,6 +93,7 @@ var notCompared = map[string]string{
 	"tls-poly1305":         "linked only, inside crypto/tls",
 	"c-crypto":             "linked only, C symbols in a binary",
 	"unassessed":           "not a finding, so fips140=only may run or reject the use",
+	"tls":                  "not a finding, and a handshake needs a peer",
 }
 
 // moduleRule reports whether a rule covers code outside the standard
