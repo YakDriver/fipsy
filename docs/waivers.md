@@ -29,7 +29,7 @@ A waiver comment is a line comment that starts with `//fipsy:waive`, then a spac
   | `protocol` | Algorithm that a protocol requires and that protects nothing, such as the WebSocket handshake. |
   | `legacy` | Decrypting or verifying existing data. |
   | `accepted-risk` | Risk that the program's owner accepts. |
-  | `verified` | A use the program's owner checked is an approved service of the module, where fipsy couldn't decide, such as an HMAC whose key fipsy can't see. The reason gives the evidence, such as "each SigV4 signing key is 32 bytes". |
+  | `verified` | A use the program's owner checked is an approved service of the module, where fipsy couldn't decide, such as an HMAC whose key fipsy can't see. The reason gives the evidence, such as "each SigV4 signing key is 32 bytes". For an HMAC, HKDF, PBKDF2, or RSA use, the use's message and `unresolved` name the values to check. |
 
   A `verified` waiver can't waive a `not-allowed` or `outside-module` use, since neither is an approved service. A comment waives the other uses on its line and is a [`waiver-invalid`](reference/rules.md#waiver-invalid) finding for those. A block is a `waiver-invalid` finding at each such use it matches, even one that another waiver waives, with the block's file and line, and the block isn't unused. Like any waiver, it doesn't make the use `approved`: reports count verified uses apart from other waived ones, and the audit summary lists them under Verified approved.
 

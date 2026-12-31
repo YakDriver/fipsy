@@ -162,6 +162,7 @@ A reference that two rules flag, such as a PBKDF2 call with too few iterations a
 | `class` | [Class](uses.md#classes) of the use. A waiver doesn't change it. |
 | `function` | Full name of the function, such as `crypto/md5.Sum` or `(*crypto/sha3.SHA3).Write`. A [waiver block](waivers.md#waiver-blocks)'s `uses` names it so. For an [implementation](reachability.md#implementations), it's the code that holds the use. |
 | `argument` | Optional. The argument that decides the rule, such as `crypto.MD5` or `key: 10 bytes`, or the expression fipsy couldn't resolve, such as `key: k`. |
+| `unresolved` | Optional. For a use of [`hmac-unknown`](reference/rules.md#hmac-unknown), [`hkdf-unknown`](reference/rules.md#hkdf-unknown), [`pbkdf2-unknown`](reference/rules.md#pbkdf2-unknown), or [`rsa-unknown`](reference/rules.md#rsa-unknown), the names of the deciding values fipsy couldn't resolve, as `argument` names them, such as `["key"]`. A function value's is `["arguments"]`, since fipsy can't see any of them. These are what a [`verified`](waivers.md#comments) waiver has to vouch for. |
 | `direction` | Optional. `encrypt` or `decrypt`, when the direction decides or limits the rule. |
 | `package` | Import path of the package that holds the reference. |
 | `module` | Optional. The Go module that provides that package, named as in [scope](#scope). |

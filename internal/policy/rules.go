@@ -67,6 +67,11 @@ type Use struct {
 	// or "key: 10 bytes", or the expression fipsy couldn't resolve, such as
 	// "key: k". It's empty when no argument decides.
 	Argument string `json:"argument,omitempty"`
+	// Unresolved names the deciding values that fipsy couldn't resolve,
+	// for a use of hmac-unknown, hkdf-unknown, pbkdf2-unknown, or
+	// rsa-unknown, as Argument names them, such as ["key"]. It's
+	// ["arguments"] for a function value, whose arguments fipsy can't see.
+	Unresolved []string `json:"unresolved,omitempty"`
 	// Direction is "encrypt" or "decrypt" when the use's direction decides
 	// or limits the rule, and empty otherwise.
 	Direction string `json:"direction,omitempty"`
@@ -1385,6 +1390,113 @@ var paramChecks = []ParamCheck{
 		{Index: 3, Name: "key length", Kind: ParamInt, Min: 14, Rule: "pbkdf2-key"},
 		{Index: 4, Name: "hash", Kind: ParamHash, Rule: "pbkdf2-hash"},
 	}},
+}
+
+// Known is a deciding value that fipsy resolved to one that's allowed:
+// its name, as Use.Argument names it, and the value, such as "sha256.New"
+// or "32".
+type Known struct{ Name, Value string }
+
+// decidingValue describes a deciding value: what it is, what it has to
+// be, its unit, and a note on why it's often unknown.
+type decidingValue struct{ what, requires, unit, note string }
+
+var (
+	hashValue = decidingValue{what: "the hash", requires: "SHA-2 or SHA-3"}
+	rsaSize   = decidingValue{what: "the key size", requires: "at least 2048 bits, and even", unit: "bits"}
+)
+
+// unresolvedRules describe, for each rule for deciding values fipsy can't
+// resolve, the operation it decides and each value by its name in
+// Use.Argument. The rules' own reasons list every value.
+var unresolvedRules = map[string]struct {
+	operation string
+	values    map[string]decidingValue
+}{
+	"hmac-unknown": {"HMAC", map[string]decidingValue{
+		"hash": hashValue,
+		"key":  {what: "the key length", requires: "at least 14 bytes", unit: "bytes"},
+	}},
+	"hkdf-unknown": {"HKDF", map[string]decidingValue{
+		"hash":             hashValue,
+		"secret":           {what: "the secret length", requires: "at least 14 bytes", unit: "bytes"},
+		"pseudorandom key": {what: "the pseudorandom key length", requires: "at least 14 bytes", unit: "bytes"},
+	}},
+	"pbkdf2-unknown": {"PBKDF2", map[string]decidingValue{
+		"hash":       hashValue,
+		"salt":       {what: "the salt length", requires: "at least 16 bytes", unit: "bytes"},
+		"iterations": {what: "the iteration count", requires: "at least 1,000"},
+		"key length": {what: "the key length", requires: "at least 14 bytes", unit: "bytes"},
+	}},
+	"rsa-unknown": {"RSA operation", map[string]decidingValue{
+		"key":         {what: rsaSize.what, requires: rsaSize.requires, note: "fipsy can't see the size of a key parsed or loaded at run time."},
+		"bits":        rsaSize,
+		"primes":      {what: "the number of primes", requires: "two"},
+		"hash":        hashValue,
+		"opts.Hash":   {what: "the options' hash", requires: hashValue.requires},
+		"MGF hash":    {what: "the mask (MGF1) hash", requires: hashValue.requires},
+		"salt length": {what: "the PSS salt length", requires: "at most the hash size"},
+		"opts":        {what: "the options", requires: "which choose the padding, the hash, and the PSS salt length"},
+	}},
+}
+
+// UnresolvedArguments is the name of a function value's deciding values in
+// Use.Unresolved: its arguments, none of which fipsy can see.
+const UnresolvedArguments = "arguments"
+
+// UnresolvedReason returns the reason for a use of r whose deciding values
+// named unresolved fipsy couldn't resolve, while those in known resolved to
+// allowed values, and the names for Use.Unresolved, each once. It returns
+// r's own reason, which lists every value, for a function value's
+// arguments. It returns r's own reason and no names when r isn't a rule
+// for unresolved values or a name isn't one of its values.
+func UnresolvedReason(r Rule, unresolved []string, known []Known) (string, []string) {
+	rule, ok := unresolvedRules[r.ID]
+	if !ok || len(unresolved) == 0 {
+		return r.Reason, nil
+	}
+	if slices.Contains(unresolved, UnresolvedArguments) {
+		return r.Reason, []string{UnresolvedArguments}
+	}
+	var names, items, notes []string
+	for _, n := range unresolved {
+		v, ok := rule.values[n]
+		if !ok {
+			return r.Reason, nil
+		}
+		if slices.Contains(names, n) {
+			continue
+		}
+		names = append(names, n)
+		items = append(items, v.what+" ("+v.requires+")")
+		if v.note != "" && !slices.Contains(notes, v.note) {
+			notes = append(notes, v.note)
+		}
+	}
+	var b strings.Builder
+	if len(items) == 1 {
+		fmt.Fprintf(&b, "A value that decides whether this %s is allowed isn't known statically: %s.", rule.operation, items[0])
+	} else {
+		fmt.Fprintf(&b, "Values that decide whether this %s is allowed aren't known statically: %s.", rule.operation, list(items, "and"))
+	}
+	for _, n := range notes {
+		b.WriteString(" " + n)
+	}
+	var allowed []string
+	for _, k := range known {
+		v, ok := rule.values[k.Name]
+		if !ok || slices.Contains(names, k.Name) {
+			continue
+		}
+		item := v.what + " (" + strings.TrimSpace(k.Value+" "+v.unit) + ")"
+		if !slices.Contains(allowed, item) {
+			allowed = append(allowed, item)
+		}
+	}
+	if len(allowed) > 0 {
+		b.WriteString(" Known and allowed: " + list(allowed, "and") + ".")
+	}
+	return b.String(), names
 }
 
 // ParamCheckFor returns the argument rules for a function, by full name.

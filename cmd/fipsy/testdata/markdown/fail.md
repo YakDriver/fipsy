@@ -256,7 +256,7 @@ Every use whose class is a finding, or that the policy fails on, by position, th
 
 | Location | Class | Rule | Use | Finding | Reach | Waived |
 |---|---|---|---|---|---|---|
-| `main.go:21:7` | `unknown` | `hmac-unknown` | `crypto/hmac.New` with `key: key` | A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3). [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |  |  |
+| `main.go:21:7` | `unknown` | `hmac-unknown` | `crypto/hmac.New` with `key: key` | A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes). Known and allowed: the hash (sha256.New). [Table 8](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |  |  |
 | `main.go:22:6` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  |  |
 | `main.go:23:7` | `outside-module` | `sha1` | `crypto/sha1.Sum` | SHA-1: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |  | protocol |
 | `example.com/dep@v0.1.0/dep.go:13:47` | `outside-module` | `md5` | `crypto/md5.Sum` | MD5: not an approved algorithm of the module [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) | reachable |  |
