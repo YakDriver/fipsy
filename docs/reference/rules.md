@@ -1141,12 +1141,12 @@ A use no rule flags, which fipsy has no basis to approve. It fails a scan only w
 
 ### tls
 
-**unassessed**, module v1.26.0, v1.0.1, v1.0.0. crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges, and signatures, and requires Extended Master Secret in TLS 1.2, the TLS 1.2 KDF that Table 6 lists. Its X25519MLKEM768 key exchange also uses X25519, which the module doesn't provide. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.
+**unassessed**, module v1.26.0, v1.0.1, v1.0.0. crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges, and signatures. In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG=fips140ems=0 at run time turns that off. Its X25519MLKEM768 key exchange also uses X25519, which the module doesn't provide. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.
 
 - Evidence: referenced
 - Source: [§2.11](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: A use of a function of crypto/tls.
-- Fix: Nothing is required: a TLS use fails a scan only when fail\_on includes unassessed. Run every program in FIPS 140-3 mode, which the build checks show, so crypto/tls negotiates only what defaults\_fips140.go allows. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil in a program that sets cryptocustomrand=1.
+- Fix: Nothing is required: a TLS use fails a scan only when fail\_on includes unassessed. Build every program to run in FIPS 140-3 mode by default, which the build checks show, so crypto/tls negotiates only what defaults\_fips140.go allows, and don't override it at run time with GODEBUG=fips140=off or fips140ems=0, which fipsy can't see. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil in a program that sets cryptocustomrand=1.
 
 ### unassessed
 

@@ -985,7 +985,7 @@ const classification = "https://yakdriver.github.io/fipsy/uses.html#classes"
 var tlsUse = Rule{
 	ID: "tls", Class: ClassUnassessed, Modules: allModules, Package: "crypto/tls",
 	Reason: "crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). " +
-		"In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges, and signatures, and requires Extended Master Secret in TLS 1.2, the TLS 1.2 KDF that Table 6 lists. " +
+		"In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges, and signatures. In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG=fips140ems=0 at run time turns that off. " +
 		"Its X25519MLKEM768 key exchange also uses X25519, which the module doesn't provide. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.",
 	Source: sp5581 + " §2.11",
 }

@@ -213,7 +213,7 @@ type scopeItem struct {
 
 // buildLimits are what build settings can't show, for every report.
 var buildLimits = []scopeItem{
-	{Item: "Runtime GODEBUG", Reason: "A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info."},
+	{Item: "Runtime GODEBUG", Reason: "A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off, and fips140ems=0 lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Neither is visible in source or build info."},
 	{Item: "Operating system versions and hardware", Reason: "fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware."},
 }
 

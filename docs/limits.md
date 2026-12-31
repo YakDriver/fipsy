@@ -4,7 +4,7 @@ fipsy reports evidence, never a certification, validation, or proof that a progr
 
 ## Build settings
 
-- Build settings show only the default mode. A `GODEBUG=fips140=off` set at run time turns FIPS 140-3 mode off, and neither source nor build info shows it. See [Build checks](evidence.md#build-checks).
+- Build settings show only the default mode. A `GODEBUG=fips140=off` set at run time turns FIPS 140-3 mode off, and `fips140ems=0` lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Neither source nor build info shows either. See [Build checks](evidence.md#build-checks).
 - `fipsy scan` checks one target build: the `GOFIPS140`, `GOOS`, `GOARCH`, and tags it's given, as the local go command builds it (`GOTOOLCHAIN=local`). Files that only other targets build aren't read. A release built with another Go version or environment can differ. See [The go command](commands.md#the-go-command).
 - `CGO_ENABLED`, `GOEXPERIMENT`, and the architecture variables such as `GOAMD64` come from the go environment. No flag sets them.
 - A scan whose patterns match no main package has no build checks but `module-required`, because the importer builds the program and chooses its settings.
