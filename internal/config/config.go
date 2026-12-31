@@ -55,8 +55,12 @@ type Target struct {
 	// pattern, such as "./..." or "./cmd/x", is relative to the config
 	// file's directory: see Config.Patterns.
 	Packages []string
-	GOOS     string
-	GOARCH   string
+	// Exclude are package patterns, written as Packages are, for packages
+	// to leave out of those the patterns match, such as test helpers that
+	// don't ship.
+	Exclude []string
+	GOOS    string
+	GOARCH  string
 	// Tags are build tags. TagsSet is set when the file has tags, even an
 	// empty list, which then replaces any -tags in GOFLAGS.
 	Tags      []string
@@ -116,7 +120,7 @@ var (
 		},
 	}
 	targetSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{
-		{Name: "packages"}, {Name: "goos"}, {Name: "goarch"}, {Name: "tags"}, {Name: "gofips140"},
+		{Name: "packages"}, {Name: "exclude"}, {Name: "goos"}, {Name: "goarch"}, {Name: "tags"}, {Name: "gofips140"},
 	}}
 	policySchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{
 		{Name: "module"}, {Name: "fail_on"}, {Name: "include_tests"}, {Name: "entry_points"},
@@ -271,6 +275,11 @@ func (t *Target) decode(body hcl.Body) hcl.Diagnostics {
 			if slices.Contains(t.Packages, "") {
 				diags = append(diags, invalid(a, "A package pattern can't be empty.")...)
 			}
+		case "exclude":
+			diags = append(diags, decode(a, &t.Exclude)...)
+			if slices.Contains(t.Exclude, "") {
+				diags = append(diags, invalid(a, "A package pattern can't be empty.")...)
+			}
 		case "goos":
 			diags = append(diags, decode(a, &t.GOOS)...)
 		case "goarch":
@@ -328,28 +337,29 @@ func (p *Policy) decode(body hcl.Body) hcl.Diagnostics {
 	return diags
 }
 
-// Patterns returns the target's package patterns for the go command run in
-// dir, with relative directory patterns rewritten from the config file's
-// directory to dir.
-func (c Config) Patterns(dir string) ([]string, error) {
-	if c.File == "" || !slices.ContainsFunc(c.Target.Packages, isRelative) {
-		return slices.Clone(c.Target.Packages), nil
+// Patterns returns the target's package patterns and exclude patterns for
+// the go command run in dir, with relative directory patterns rewritten
+// from the config file's directory to dir.
+func (c Config) Patterns(dir string) (packages, exclude []string, err error) {
+	all := slices.Concat(c.Target.Packages, c.Target.Exclude)
+	if c.File == "" || !slices.ContainsFunc(all, isRelative) {
+		return slices.Clone(c.Target.Packages), slices.Clone(c.Target.Exclude), nil
 	}
 	// Both resolved, as the go command resolves module roots.
 	from, err := resolve(filepath.Dir(c.File))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	to, err := resolve(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var patterns []string
-	for _, p := range c.Target.Packages {
+	for _, p := range all {
 		if isRelative(p) {
 			rel, err := filepath.Rel(to, filepath.Join(from, filepath.FromSlash(p)))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if p = filepath.ToSlash(rel); !isRelative(p) {
 				p = "./" + p
@@ -357,7 +367,8 @@ func (c Config) Patterns(dir string) ([]string, error) {
 		}
 		patterns = append(patterns, p)
 	}
-	return patterns, nil
+	n := len(c.Target.Packages)
+	return patterns[:n:n], patterns[n:], nil
 }
 
 func isRelative(pattern string) bool {

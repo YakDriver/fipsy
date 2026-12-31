@@ -23,14 +23,14 @@ import (
 const depBatch = 250
 
 // dependencyPaths returns the import paths of the packages in listing that
-// the patterns didn't match and that aren't in the standard library,
-// sorted. go list's Standard says which those are: in GOPATH mode, no
-// package has a module. A test variant, "path [path.test]", is skipped: its package's
-// source is the same.
-func dependencyPaths(listing []listedPackage, scanned []string) []string {
+// the patterns didn't match, or that excluded has, and that aren't in the
+// standard library, sorted. go list's Standard says which those are: in
+// GOPATH mode, no package has a module. A test variant, "path
+// [path.test]", is skipped: its package's source is the same.
+func dependencyPaths(listing []listedPackage, scanned []string, excluded map[string]bool) []string {
 	paths := map[string]bool{}
 	for _, p := range listing {
-		if p.DepOnly && !p.Standard && !strings.Contains(p.ImportPath, " ") && !slices.Contains(scanned, p.ImportPath) {
+		if (p.DepOnly || excluded[p.ImportPath]) && !p.Standard && !strings.Contains(p.ImportPath, " ") && !slices.Contains(scanned, p.ImportPath) {
 			paths[p.ImportPath] = true
 		}
 	}
@@ -80,7 +80,7 @@ func dependencyUses(dir, root string, env goEnvOverrides, paths, buildFlags []st
 	batches := slices.Concat(slices.Collect(slices.Chunk(theirs, depBatch)), slices.Collect(slices.Chunk(mine, depBatch)))
 	for _, batch := range batches {
 		acfg.IgnoreComments = !owned[batch[0]]
-		roots, pkgs, owners, err := analyze(cfg, batch, acfg, g, implements)
+		roots, pkgs, owners, err := analyze(cfg, batch, acfg, g, nil, implements)
 		if err != nil {
 			return dependencyResult{}, err
 		}

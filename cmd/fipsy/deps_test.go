@@ -203,7 +203,7 @@ func TestDependencyPaths(t *testing.T) {
 		// GOPATH mode: no module.
 		{ImportPath: "gopath/dep", DepOnly: true},
 	}
-	got := dependencyPaths(listing, []string{"app"})
+	got := dependencyPaths(listing, []string{"app"}, nil)
 	if want := []string{"app/lib", "example.com/m/a", "example.com/m/b", "gopath/dep"}; !slices.Equal(got, want) {
 		t.Errorf("dependencyPaths = %q, want %q", got, want)
 	}

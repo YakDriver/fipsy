@@ -338,6 +338,8 @@ type scanInputs struct {
 	// Patterns are the package patterns, from the command line or the
 	// config.
 	Patterns []string `json:"patterns"`
+	// Exclude are target.exclude's patterns, as Patterns are written.
+	Exclude []string `json:"exclude,omitempty"`
 	// Config is the fipsy.hcl the scan loaded, or empty for the defaults.
 	Config string `json:"config"`
 	// Sources are the files the config was read from, with their SHA-256.
@@ -376,6 +378,9 @@ type scanScope struct {
 	// that provide them.
 	Dependencies      []string `json:"dependencies"`
 	DependencyModules []string `json:"dependency_modules"`
+	// Excluded are the packages matching the patterns that target.exclude
+	// leaves out of Packages.
+	Excluded []string `json:"excluded,omitempty"`
 	// EntryPoints are the kinds of entry point reachability starts from:
 	// main, exported, and tests. Exported are the packages whose exported
 	// API is one.
@@ -622,10 +627,12 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	if err != nil {
 		return scanResult{}, err
 	}
+	confPatterns, exclude, err := conf.Patterns(cmp.Or(*fl.dir, "."))
+	if err != nil {
+		return scanResult{}, err
+	}
 	if len(patterns) == 0 {
-		if patterns, err = conf.Patterns(cmp.Or(*fl.dir, ".")); err != nil {
-			return scanResult{}, err
-		}
+		patterns = confPatterns
 	}
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
@@ -685,7 +692,11 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	if tagsSet {
 		target.Tags = strings.Join(tags, ",")
 	}
-	pkgs, libs, listing, cfg, err := buildPackages(*fl.dir, env, patterns, buildFlags, *fl.includeTests)
+	excluded, err := excludedPackages(*fl.dir, env, patterns, exclude, buildFlags)
+	if err != nil {
+		return scanResult{}, err
+	}
+	pkgs, libs, listing, cfg, err := buildPackages(*fl.dir, env, patterns, buildFlags, *fl.includeTests, excluded)
 	if err != nil {
 		return scanResult{}, err
 	}
@@ -718,7 +729,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 
 	base := policy.CheckBuild(target)
 	inputs := scanInputs{
-		Patterns: patterns, Config: rootPath(root, conf.File), Sources: []config.Source{},
+		Patterns: patterns, Exclude: exclude, Config: rootPath(root, conf.File), Sources: []config.Source{},
 		FailOn: failOn, IncludeTests: *fl.includeTests, EntryPoints: entryChoice, Module: conf.Policy.Module, GOWORK: "off", Date: date,
 	}
 	if workspace != "" {
@@ -844,11 +855,11 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 			cfg.Open[path] = true
 		}
 	}
-	src, err := sourceUses(*fl.dir, env, patterns, buildFlags, cfg, &g, api)
+	src, err := sourceUses(*fl.dir, env, patterns, buildFlags, cfg, &g, api, excluded)
 	if err != nil {
 		return scanResult{}, err
 	}
-	deps, err := dependencyUses(*fl.dir, root, env, dependencyPaths(listing, src.packages), buildFlags, owned, cfg, &g)
+	deps, err := dependencyUses(*fl.dir, root, env, dependencyPaths(listing, src.packages, excluded), buildFlags, owned, cfg, &g)
 	if err != nil {
 		return scanResult{}, err
 	}
@@ -896,6 +907,13 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
 	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *fl.includeTests, g.FoldFIPS)
+	if len(excluded) > 0 {
+		r.Scope.Excluded = slices.Sorted(maps.Keys(excluded))
+		r.Scope.Out = append(r.Scope.Out, scopeItem{
+			Item:   "Source of " + count(len(excluded), "excluded package") + " as scanned packages",
+			Reason: "target.exclude leaves the packages matching " + strings.Join(exclude, " ") + " out of those the patterns match. One that a program links is scanned as a dependency, so a use there counts only when the entry points reach it. An excluded main package isn't scanned and isn't an entry point, and neither an excluded package's tests nor its exported API are entry points.",
+		})
+	}
 	r.Notes = append(r.Notes, policy.ImportNotes(src.imports, moduleVersion(base.Module))...)
 	for i := range r.Uses {
 		r.Uses[i].File = relPath(root, r.Uses[i].File)
@@ -1611,6 +1629,53 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 	return pkgs, nil
 }
 
+// excludedPackages returns the packages that both patterns and exclude
+// match. Each list is matched on its own, as go list matches it, so a
+// pattern needn't be spelled as go list spells it. A pattern that matches
+// nothing, or a missing package, excludes nothing: the scan's own listing
+// reports what the patterns can't load. It's an error for exclude to leave
+// no package.
+func excludedPackages(dir string, env goEnvOverrides, patterns, exclude, buildFlags []string) (map[string]bool, error) {
+	if len(exclude) == 0 {
+		return nil, nil
+	}
+	list := func(patterns []string) (map[string]bool, error) {
+		out, err := goCommand(dir, env, slices.Concat([]string{"list", "-e", "-f", "{{.ImportPath}}"}, buildFlags, []string{"--"}, patterns)...)
+		if err != nil {
+			return nil, err
+		}
+		paths := map[string]bool{}
+		for line := range strings.Lines(string(out)) {
+			paths[strings.TrimRight(line, "\r\n")] = true
+		}
+		return paths, nil
+	}
+	matched, err := list(patterns)
+	if err != nil {
+		return nil, err
+	}
+	excluded, err := list(exclude)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(excluded, func(path string, _ bool) bool { return !matched[path] })
+	if len(excluded) == len(matched) {
+		return nil, fmt.Errorf("target.exclude %s leaves none of the packages %s matches", strings.Join(exclude, " "), strings.Join(patterns, " "))
+	}
+	return excluded, nil
+}
+
+// inExcludedTest reports whether id, a package's go list ImportPath or
+// go/packages ID, is in the test binary of a package in excluded: "p
+// [p.test]", "q [p.test]", "p_test [p.test]", or, when testMain says id
+// is the test main the go command generates, "p.test".
+func inExcludedTest(excluded map[string]bool, id string, testMain bool) bool {
+	if _, variant, ok := strings.Cut(id, " ["); ok {
+		return excluded[strings.TrimSuffix(variant, ".test]")]
+	}
+	return testMain && excluded[strings.TrimSuffix(id, ".test")]
+}
+
 // buildPackages lists what scan needs from go list: the main packages
 // matching patterns, and the analyzer's view of the build. That's the
 // version of every module that provides a package, the set of package
@@ -1619,7 +1684,7 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 // replacement with the same path, or "=> path version" for any other
 // replacement. With includeTests, the view includes test binaries and their
 // dependencies. listing is the go list output the view comes from.
-func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool) (mains, libs, listing []listedPackage, cfg analyzer.Config, err error) {
+func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string, includeTests bool, excluded map[string]bool) (mains, libs, listing []listedPackage, cfg analyzer.Config, err error) {
 	pkgs, err := goList(dir, env, patterns, buildFlags, false)
 	if err != nil {
 		return nil, nil, nil, cfg, err
@@ -1628,18 +1693,30 @@ func buildPackages(dir string, env goEnvOverrides, patterns, buildFlags []string
 	// named main too, and only their import paths tell them apart.
 	for _, p := range pkgs {
 		switch {
-		case p.DepOnly:
+		case p.DepOnly, excluded[p.ImportPath]:
 		case p.Name == "main":
 			mains = append(mains, p)
 		case importable(p):
 			libs = append(libs, p)
 		}
 	}
+	// A generated test main is in the -test listing only. A package of
+	// the build can have the path p.test too.
+	built := map[string]bool{}
 	if includeTests {
+		for _, p := range pkgs {
+			built[p.ImportPath] = true
+		}
 		if pkgs, err = goList(dir, env, patterns, buildFlags, true); err != nil {
 			return nil, nil, nil, cfg, err
 		}
 	}
+	// No program is an excluded main package or an excluded package's test
+	// binary. An excluded package that isn't main stays, as a dependency.
+	pkgs = slices.DeleteFunc(pkgs, func(p listedPackage) bool {
+		testMain := includeTests && p.Name == "main" && !built[p.ImportPath] && strings.HasSuffix(p.ImportPath, ".test")
+		return p.Name == "main" && excluded[p.ImportPath] || inExcludedTest(excluded, p.ImportPath, testMain)
+	})
 	deps, paths, std := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for _, p := range pkgs {
 		// A test variant is "path [path.test]".
@@ -2380,10 +2457,13 @@ func packagesConfig(dir string, env goEnvOverrides, buildFlags []string, tests b
 // references, from g. A package that doesn't load or type-check is an
 // error, because the analyzer would skip it and the report would look clean.
 // A vendored package's module gets its directory in vendor/, as in goList.
-func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *reach.Graph, skip func(*packages.Package) bool) ([]*checker.Action, []*packages.Package, reach.Owners, error) {
+func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *reach.Graph, drop, skip func(*packages.Package) bool) ([]*checker.Action, []*packages.Package, reach.Owners, error) {
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("loading packages: %w", err)
+	}
+	if drop != nil {
+		pkgs = slices.DeleteFunc(pkgs, drop)
 	}
 	var checked []*packages.Package
 	for _, p := range pkgs {
@@ -2417,13 +2497,17 @@ func analyze(cfg *packages.Config, patterns []string, acfg analyzer.Config, g *r
 
 // sourceUses runs the analyzer, with acfg, on the packages matching
 // patterns, and adds them to g. It finds the exported API of the packages
-// at the import paths in api.
-func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config, g *reach.Graph, api map[string]bool) (sourceResult, error) {
+// at the import paths in api. It leaves out the packages in excluded and
+// their tests: dependencyUses adds those that aren't main.
+func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, acfg analyzer.Config, g *reach.Graph, api, excluded map[string]bool) (sourceResult, error) {
 	cfg, flags, err := packagesConfig(dir, env, buildFlags, acfg.IncludeTests)
 	if err != nil {
 		return sourceResult{}, err
 	}
-	roots, _, owners, err := analyze(cfg, patterns, acfg, g, nil)
+	drop := func(p *packages.Package) bool {
+		return excluded[p.ID] || inExcludedTest(excluded, p.ID, generatedTestMain(p))
+	}
+	roots, _, owners, err := analyze(cfg, patterns, acfg, g, drop, nil)
 	if err != nil {
 		return sourceResult{}, err
 	}

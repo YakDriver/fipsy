@@ -699,7 +699,7 @@ func (a *attributor) attribute(res *runResult, pkgs map[string]*testPackage, dir
 	if len(testPkgs) > 0 {
 		cfg := a.s.cfg
 		cfg.IncludeTests = true
-		src, err := sourceUses(dir, a.s.env, testPkgs, a.s.buildFlags, cfg, &reach.Graph{}, nil)
+		src, err := sourceUses(dir, a.s.env, testPkgs, a.s.buildFlags, cfg, &reach.Graph{}, nil, nil)
 		if err != nil {
 			return err
 		}

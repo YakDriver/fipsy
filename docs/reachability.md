@@ -6,7 +6,7 @@ For why fipsy decides reachability from source summaries rather than from a call
 
 ## Dependencies
 
-The dependencies are every package in the build that the patterns don't match and that isn't in the standard library, as `go list -deps` reports them. That includes GOPATH mode, where no package has a module. With `include_tests`, they also include the packages that only the tests import. A test variant of a package isn't loaded twice.
+The dependencies are every package in the build that the patterns don't match, or that [`target.exclude`](configuration.md#targetexclude) excludes, and that isn't in the standard library, as `go list -deps` reports them. That includes GOPATH mode, where no package has a module. With `include_tests`, they also include the packages that only the tests import. A test variant of a package isn't loaded twice.
 
 - **Loading.** Dependency packages load 250 at a time, with syntax and type information. Their own imports load from export data.
 - **Classifying.** The rules run on each batch with the scan's configuration, with two differences. A dependency's test files are never read, and its `//fipsy:waive` comments don't apply unless it's the [owner's code](waivers.md#the-owners-code) ([Waivers: Dependencies](waivers.md#dependencies)). Waiver blocks do apply.
