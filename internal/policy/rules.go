@@ -1002,9 +1002,17 @@ const (
 var fips140Status = []string{"Enabled", "Enforced", "Version"}
 
 // Omitted returns why a reference from package from to function fn of
-// package pkg, both as in a Go symbol name, isn't a use, when no rule
-// covers fn. ok is false when it's a use.
-func Omitted(from, pkg, fn string) (reason string, ok bool) {
+// package pkg, both as in a Go symbol name, isn't a use. ok is false when
+// it's a use: when a rule covers fn for any module, as RuleFor or an
+// approved service does, whatever the target's module is. deps is as for
+// RuleFor.
+func Omitted(from, pkg, fn string, deps map[string]string) (reason string, ok bool) {
+	if _, ok := RuleFor(pkg, fn, deps); ok {
+		return "", false
+	}
+	if slices.ContainsFunc(approvedRules, func(r Rule) bool { return r.matches(pkg) && slices.Contains(r.Functions, fn) }) {
+		return "", false
+	}
 	switch {
 	case from == pkg && strings.HasPrefix(pkg, xCrypto+"/"):
 		return OmittedInternal, true

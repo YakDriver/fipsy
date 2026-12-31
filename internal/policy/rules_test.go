@@ -591,9 +591,13 @@ func TestOmitted(t *testing.T) {
 		{from: "example.com/app", pkg: "crypto/fips140", fn: "Enforced", want: policy.OmittedStatus},
 		{from: "golang.org/x/crypto/ssh", pkg: "crypto/fips140", fn: "Version", want: policy.OmittedStatus},
 		{from: "example.com/app", pkg: "crypto/fips140", fn: "WithoutEnforcement"},
+		// A function a rule covers, for any module, is a use.
+		{from: "golang.org/x/crypto/sha3", pkg: "golang.org/x/crypto/sha3", fn: "ShakeSum128"},
+		{from: "golang.org/x/crypto/md4", pkg: "golang.org/x/crypto/md4", fn: "New"},
 	}
+	deps := map[string]string{"golang.org/x/crypto": "v0.59.0"}
 	for _, tt := range tests {
-		got, ok := policy.Omitted(tt.from, tt.pkg, tt.fn)
+		got, ok := policy.Omitted(tt.from, tt.pkg, tt.fn, deps)
 		if got != tt.want || ok != (tt.want != "") {
 			t.Errorf("Omitted(%q, %q, %q) = %q, %t, want %q", tt.from, tt.pkg, tt.fn, got, ok, tt.want)
 		}

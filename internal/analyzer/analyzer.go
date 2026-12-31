@@ -280,7 +280,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 						add(n.Pos(), fn, "", "", r)
 					}
 				case !ok:
-					if reason, omit := policy.Omitted(pass.Pkg.Path(), fn.Pkg().Path(), symbolName(fn)); omit {
+					if reason, omit := policy.Omitted(pass.Pkg.Path(), fn.Pkg().Path(), symbolName(fn), cfg.Deps); omit {
 						omitted = append(omitted, Omission{Reason: reason, Pos: pass.Fset.Position(n.Pos())})
 					} else {
 						add(n.Pos(), fn, "", "", policy.UnassessedRule())
