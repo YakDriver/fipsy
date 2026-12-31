@@ -18,6 +18,7 @@ import (
 	"go/doc"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"net/url"
 	"os"
@@ -51,6 +52,9 @@ const (
 	EdgeContains = "contains"
 	EdgeAssembly = "may call from assembly"
 	EdgeGuarded  = "runs only outside FIPS 140-3 mode"
+	// EdgeHolds is from a variable to what a call stored in it returns,
+	// when that's a function literal (Graph.Add).
+	EdgeHolds = "holds what it returns"
 	// EdgeRoot starts a path: at an entry point, or at code that only code
 	// fipsy can't follow calls. An unproven path starts at the second, and
 	// a guarded one at either. Report schema 1 gives both this edge.
@@ -74,9 +78,16 @@ const (
 	assembly
 	guarded
 	root
+	// storedCall is a call whose result a store puts in a variable, which
+	// a holds edge from the variable gets instead of the caller.
+	storedCall
+	holds
 )
 
-var edgeKinds = [...]string{calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly, guarded: EdgeGuarded, root: EdgeRoot}
+var edgeKinds = [...]string{
+	calls: EdgeCalls, refers: EdgeRefers, usesType: EdgeUsesType, method: EdgeMethod, contains: EdgeContains, assembly: EdgeAssembly,
+	guarded: EdgeGuarded, root: EdgeRoot, storedCall: EdgeCalls, holds: EdgeHolds,
+}
 
 // Graph holds summaries of packages. The zero value is empty and ready.
 type Graph struct {
@@ -117,6 +128,9 @@ type Graph struct {
 	shared map[int]bool
 	// without marks the nodes a search leaves out (Without).
 	without []bool
+	// results maps a function that returns a function literal to its
+	// result node, which refers to the literals (Graph.Add).
+	results map[int]int
 }
 
 // node returns the node for name. Functions and package-level variables
@@ -125,7 +139,7 @@ type Graph struct {
 // can have the name of a package-level function.
 func (g *Graph) node(name, kind string) int {
 	if g.ids == nil {
-		g.ids, g.typed, g.runs, g.shared = map[string]int{}, map[int]bool{}, map[int]bool{}, map[int]bool{}
+		g.ids, g.typed, g.runs, g.shared, g.results = map[string]int{}, map[int]bool{}, map[int]bool{}, map[int]bool{}, map[int]int{}
 	}
 	key := name
 	if kind == KindType {
@@ -229,8 +243,9 @@ func (g *Graph) Add(p *packages.Package) (Owners, error) {
 					continue
 				}
 				w.guards, w.gotos = w.findGuards(d.Body), findGotos(d.Body)
+				w.decl, w.returned = from, returnedLits(d.Body)
 				w.walk(from, d.Body)
-				w.guards, w.gotos = nil, nil
+				w.guards, w.gotos, w.returned = nil, nil, nil
 			case *ast.GenDecl:
 				for _, s := range d.Specs {
 					if v, ok := s.(*ast.ValueSpec); ok {
@@ -345,6 +360,15 @@ type summarizer struct {
 	// store puts in a variable run from, where the store is made. The
 	// rest of the value is the variable's.
 	callsFrom int
+	// stored, when it isn't nil, names the function a call in a stored
+	// value calls, whose result the variable at storeNode holds.
+	stored    *ast.Ident
+	storeNode int
+	// decl is the node of the function declaration being walked, and
+	// returned are the function literals its own return statements give
+	// as results, outside any other literal.
+	decl     int
+	returned map[*ast.FuncLit]bool
 }
 
 const fipsEnabled = "crypto/fips140.Enabled"
@@ -697,6 +721,43 @@ func (w summarizer) valueSpec(init int, v *ast.ValueSpec) {
 		}
 		w.storeWalk(init, vars[0], e)
 	}
+}
+
+// result returns the result node of fn, a function's node, which refers to
+// the function literals it returns. Only what gets the result can call
+// them: the caller, or the variable a store puts it in. A reference that
+// isn't a call, such as a function or method value, and code fipsy can't
+// see call it, get the result too (Graph.reached).
+func (w summarizer) result(fn int) int {
+	if id, ok := w.g.results[fn]; ok {
+		return id
+	}
+	id := w.g.node(w.g.names[fn]+"@result", KindFunction)
+	w.g.decl[id] = w.g.decl[fn]
+	w.g.body[id] = true
+	w.g.results[fn] = id
+	return id
+}
+
+// returnedLits returns the function literals that body's return
+// statements give as results, outside any other literal, whose own return
+// statements are its.
+func returnedLits(body *ast.BlockStmt) map[*ast.FuncLit]bool {
+	out := map[*ast.FuncLit]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			for _, e := range n.Results {
+				if lit, ok := ast.Unparen(e).(*ast.FuncLit); ok {
+					out[lit] = true
+				}
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // storeWalk walks x, a value that code at the node from stores in the
@@ -1054,6 +1115,7 @@ func (w summarizer) walk(from int, n ast.Node) {
 			if w.callsFrom >= 0 && w.isCall(n) {
 				cw := w
 				cw.callsFrom = -1
+				cw.stored, cw.storeNode = calledIdent(n.Fun), from
 				cw.walk(w.callsFrom, n)
 				return false
 			}
@@ -1102,7 +1164,13 @@ func (w summarizer) walk(from int, n ast.Node) {
 			if called[n] {
 				kind = calls
 			}
-			g.link(from, lit, kind)
+			// Only what gets the function's result can call a literal it
+			// returns. In code a guard skips, it stays the branch's.
+			if w.returned[n] && from == w.decl {
+				g.link(w.result(from), lit, refers)
+			} else {
+				g.link(from, lit, kind)
+			}
 			w.mention(from, info.Types[n].Type, seen)
 			// A literal outside a function declaration, in a package
 			// variable's initializer, has guards of its own.
@@ -1163,7 +1231,12 @@ func (w summarizer) walk(from int, n ast.Node) {
 					if called[n] {
 						kind = calls
 					}
-					g.link(from, g.node(FuncID(fn), KindFunction), kind)
+					to := g.node(FuncID(fn), KindFunction)
+					if n == w.stored && called[n] {
+						kind = storedCall
+						g.link(w.storeNode, to, holds)
+					}
+					g.link(from, to, kind)
 				}
 			}
 			if v, ok := info.Uses[n].(*types.Var); ok && isPackageVar(v) {
@@ -1437,6 +1510,22 @@ func (g *Graph) ReachOpen(roots []string) Result {
 	return g.reach(roots, false)
 }
 
+// reached returns the nodes that e reaches: its target, unless e is a holds
+// edge, and the target's result node, unless e is a call whose result is
+// stored. Code that gets a function any other way, such as a root, a
+// function value, an interface method, or code fipsy can't follow, can
+// call what it returns.
+func (g *Graph) reached(e edge) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		if e.kind != holds && !yield(e.to) {
+			return
+		}
+		if id, ok := g.results[e.to]; ok && e.kind != storedCall {
+			yield(id)
+		}
+	}
+}
+
 func (g *Graph) reach(roots []string, fold bool) Result {
 	n := len(g.names)
 	r := Result{g: g, state: make([]uint8, n), parent: make([]int, n), via: make([]edgeKind, n), depth: make([]int, n)}
@@ -1450,9 +1539,11 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 			id := queue[0]
 			queue = queue[1:]
 			for _, e := range g.out[id] {
-				if follow(e.kind) && open(e.to) {
-					r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = state, id, e.kind, r.depth[id]+1
-					queue = append(queue, e.to)
+				for to := range g.reached(e) {
+					if follow(e.kind) && open(to) {
+						r.state[to], r.parent[to], r.via[to], r.depth[to] = state, id, e.kind, r.depth[id]+1
+						queue = append(queue, to)
+					}
 				}
 			}
 		}
@@ -1460,9 +1551,11 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 	follow := func(k edgeKind) bool { return !fold || k != guarded }
 	start := func(ids []int, state uint8) {
 		for _, id := range ids {
-			if open(id) {
-				r.state[id], r.via[id] = state, root
-				queue = append(queue, id)
+			for to := range g.reached(edge{id, root}) {
+				if open(to) {
+					r.state[to], r.via[to] = state, root
+					queue = append(queue, to)
+				}
 			}
 		}
 		visit(state, follow)
@@ -1514,9 +1607,11 @@ func (g *Graph) reach(roots []string, fold bool) Result {
 		id := queue[0]
 		queue = queue[1:]
 		for _, e := range g.out[id] {
-			if open(e.to) {
-				r.state[e.to], r.parent[e.to], r.via[e.to], r.depth[e.to] = stateGuarded, id, e.kind, r.depth[id]+1
-				queue = append(queue, e.to)
+			for to := range g.reached(e) {
+				if open(to) {
+					r.state[to], r.parent[to], r.via[to], r.depth[to] = stateGuarded, id, e.kind, r.depth[id]+1
+					queue = append(queue, to)
+				}
 			}
 		}
 	}

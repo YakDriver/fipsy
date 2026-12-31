@@ -38,10 +38,16 @@ type macMode struct {
 func hmacSHA256(key []byte) []byte { return key }
 
 type cipherMode struct {
-	create func() []byte
+	create func(key []byte) []byte
 }
 
-func newGCMCipher() []byte { return nil }
+func newGCMCipher(key []byte) []byte { return key }
+
+// streamCipherMode returns a constructor that reads macModes, as ssh's
+// does for its CTR ciphers. Only a connection calls it.
+func streamCipherMode(skip int) func(key []byte) []byte {
+	return func(key []byte) []byte { return macModes["hmac"].new(key[skip:]) }
+}
 
 var (
 	kexAlgoMap      = map[string]kexAlgorithm{}
@@ -68,6 +74,7 @@ func init() {
 		return hmacSHA256(key)
 	}}
 	cipherModes["gcm"] = &cipherMode{newGCMCipher}
+	cipherModes["ctr"] = &cipherMode{streamCipherMode(0)}
 }
 
 // Config is a connection's configuration.
@@ -102,5 +109,5 @@ func Dial(c *Config) []byte {
 	c.SetDefaults()
 	out := kexAlgoMap[c.KeyExchanges[0]].Client()
 	out = append(out, macModes[c.MACs[0]].new(out)...)
-	return append(out, cipherModes[c.Ciphers[0]].create()...)
+	return append(out, cipherModes[c.Ciphers[0]].create(out)...)
 }
