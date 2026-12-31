@@ -6,6 +6,7 @@ package unassessed
 import (
 	"crypto"
 	"crypto/cipher"
+	"crypto/fips140"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/mldsa"
@@ -30,6 +31,10 @@ func uses(b []byte, aead cipher.AEAD) {
 	mldsa.GenerateKey(mldsa.Parameters{}) // want `crypto/mldsa.GenerateKey \(unassessed\)`
 	// A use that a rule covers isn't unassessed too.
 	md5.Sum(b) // want `crypto/md5.Sum \(outside-module\)`
+	// crypto/fips140's mode isn't cryptography, but running code without
+	// its enforcement is a use.
+	_ = fips140.Enabled() && fips140.Enforced() && fips140.Version() != ""
+	fips140.WithoutEnforcement(func() {}) // want `crypto/fips140.WithoutEnforcement \(unassessed\)`
 	// A call through an interface that no rule flags isn't a use.
 	_ = aead.Overhead()
 	// A waiver can waive an unassessed use.

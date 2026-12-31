@@ -64,7 +64,7 @@ func dependencyUses(dir, root string, env goEnvOverrides, paths, buildFlags []st
 	if err != nil {
 		return dependencyResult{}, err
 	}
-	out := dependencyResult{uses: []policy.Use{}, waivers: []policy.WaiverFinding{}, matched: map[string]bool{}}
+	out := dependencyResult{uses: []policy.Use{}, waivers: []policy.WaiverFinding{}, matched: map[string]bool{}, omitted: map[analyzer.Omission]bool{}}
 	mods := map[string]bool{}
 	implements := func(p *packages.Package) bool { return policy.Implements(p.PkgPath) }
 	// The analyzer ignores comments for a whole batch, so the owner's
@@ -108,6 +108,9 @@ func dependencyUses(dir, root string, env goEnvOverrides, paths, buildFlags []st
 				}
 			}
 			out.add([]analyzer.Outcome{{Uses: res.Uses, Waivers: res.Waivers, Matched: res.Matched}})
+			for _, o := range res.Omitted {
+				out.omitted[o] = true
+			}
 			out.alts = append(out.alts, res.Alternatives...)
 		}
 		for _, p := range pkgs {

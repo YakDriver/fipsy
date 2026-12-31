@@ -985,6 +985,43 @@ func Inventoried(pkg string) bool {
 	return pkg == "crypto" || strings.HasPrefix(pkg, "crypto/") || strings.HasPrefix(pkg, "golang.org/x/crypto/")
 }
 
+// Reasons a reference to a function of a package that Inventoried accepts,
+// which no rule covers, isn't a use. Omitted returns them.
+const (
+	// OmittedInternal is a golang.org/x/crypto package's reference to a
+	// function of its own, such as ssh calling ssh.Marshal. The use is the
+	// reference into the package.
+	OmittedInternal = "x-crypto-internal"
+	// OmittedStatus is a reference to a crypto/fips140 function that
+	// reports the mode and computes nothing.
+	OmittedStatus = "fips140-status"
+)
+
+// fips140Status are the crypto/fips140 functions that report the mode.
+// WithoutEnforcement isn't one: it changes what fips140=only allows.
+var fips140Status = []string{"Enabled", "Enforced", "Version"}
+
+// Omitted returns why a reference from package from to function fn of
+// package pkg, both as in a Go symbol name, isn't a use. ok is false when
+// it's a use: when a rule covers fn for any module, as RuleFor or an
+// approved service does, whatever the target's module is. deps is as for
+// RuleFor.
+func Omitted(from, pkg, fn string, deps map[string]string) (reason string, ok bool) {
+	if _, ok := RuleFor(pkg, fn, deps); ok {
+		return "", false
+	}
+	if slices.ContainsFunc(approvedRules, func(r Rule) bool { return r.matches(pkg) && slices.Contains(r.Functions, fn) }) {
+		return "", false
+	}
+	switch {
+	case from == pkg && strings.HasPrefix(pkg, xCrypto+"/"):
+		return OmittedInternal, true
+	case pkg == "crypto/fips140" && slices.Contains(fips140Status, fn):
+		return OmittedStatus, true
+	}
+	return "", false
+}
+
 // RuleByID returns the rule with the given ID, from Rules.
 func RuleByID(id string) (Rule, bool) {
 	for _, r := range Rules() {
