@@ -13,7 +13,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `fipsy scan [packages]` | Build settings, and uses in the packages' source. |
 | `fipsy binary <file>` | A built program's build settings, and the cryptography linked into it. |
 | `fipsy run [packages] -- go test -json ./...` | What `fipsy scan` checks, and which uses fail when the tests run under `GODEBUG=fips140=only`. `--from` reads a saved run. |
-| `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for CI and editors. |
+| `fipsy-vet [packages]` | Uses in the packages' source, as a `go/analysis` tool for `go vet` and CI. |
 | `fipsy rules [--module v]` | Lists the build checks and rules, with their module versions and sources. |
 | `fipsy version` | Prints fipsy's version, the Go it was built with, and when its policy data was last checked. |
 | `fipsy explain <rule>` | Explains one rule: what it covers, its argument checks and their thresholds, what else keeps a use from being approved, what to change, and how to waive a use. |
@@ -95,7 +95,7 @@ waiver "cache-keys" {
 
 _Someone scan this on the double, sort of risky._
 
-`fipsy-vet` runs the same source rules as `fipsy scan`, one package at a time. It's faster, and it works in editors and in `go vet`. `fipsy scan` stays the full check: it knows the program's build settings and which packages each program links.
+`fipsy-vet` runs the same source rules as `fipsy scan`, one package at a time, standalone or under `go vet`. `fipsy scan` stays the full check: it knows the program's build settings and which packages each program links.
 
 ```sh
 fipsy-vet ./...                                 # exits 3 for diagnostics
@@ -106,6 +106,8 @@ go vet -vettool="$(command -v fipsy-vet)" ./... # exits 1 for diagnostics
 - Module versions come from the nearest `go.mod`, which decides, for example, whether a `golang.org/x/crypto` function forwards to the standard library.
 - A random source other than `crypto/rand.Reader` is `unknown`, because `cryptocustomrand` is set per program. `fipsy scan` resolves it.
 - ML-DSA is `unknown` unless `fipsy.hcl` names the module, with `target.gofips140` or `policy.module`: v1.26.0 approves it, and with v1.0.0 or v1.0.1 `crypto/mldsa` always fails. `target.gofips140` is resolved as the go command resolves it, in the toolchain's `lib/fips140`, so `certified` selects what it does for that Go version. `policy.module` names the module only when `target.gofips140` is unset. If both are set, they have to agree, and `latest` or `off` agrees with no module.
+- Most of the cost is the build. Either way, the go command first compiles the dependencies into the build cache, so the first run after a dependency changes takes about as long as building the tests, and later runs take seconds. Standalone, fipsy-vet holds all the packages' types in memory at once. Under `go vet`, it also type-checks each dependency once, and go vet caches each run, so a rerun analyzes only what changed. Before Go 1.26, go vet doesn't cache a package with diagnostics. [Cost](docs/commands.md#cost) has measurements.
+- No editor runs fipsy-vet directly: gopls runs only its built-in analyzers, and golangci-lint has no fipsy-vet plugin. Run `go vet -vettool=...` from the editor instead.
 - `go vet` caches results by source, tool, and flags. fipsy-vet puts `fipsy.hcl` and its waiver files in its tool ID, so a change to them runs it again, but not the day or the contents of a `-fipsy.config` file. Pass `-fipsy.date=$(date +%F)` so a cached result doesn't outlive a waiver's expiry.
 
 A GitHub Actions job:

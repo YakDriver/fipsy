@@ -55,7 +55,7 @@ Waive a use that isn't for security with a comment on its line, or a [waiver blo
 sum := md5.Sum(body) //fipsy:waive non-security Content-MD5 header that the API requires
 ```
 
-In CI, run `fipsy-vet` for fast diagnostics per package, and `fipsy scan` for the full check. `fipsy scan --format sarif` writes results for GitHub code scanning:
+In CI, run `fipsy-vet` for diagnostics per package, and `fipsy scan` for the full check. `fipsy scan --format sarif` writes results for GitHub code scanning:
 
 ```sh
 fipsy-vet ./...

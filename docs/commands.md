@@ -174,7 +174,7 @@ fipsy-vet [flags] <packages>
 go vet -vettool="$(command -v fipsy-vet)" [flags] <packages>
 ```
 
-`fipsy-vet` runs fipsy's source rules as a `go/analysis` analyzer, for editors and CI. It runs standalone, or under `go vet`, which runs it once for each package. It needs at least one package pattern. Without one, it prints its usage and exits 1.
+`fipsy-vet` runs fipsy's source rules as a `go/analysis` analyzer, for `go vet` and CI. It runs standalone, or under `go vet`, which runs it once for each package. It needs at least one package pattern. Without one, it prints its usage and exits 1. [Cost](#cost) says how long each way takes.
 
 It reports a diagnostic for each unwaived use whose class is in `policy.fail_on`, and for each [waiver problem](waivers.md#waiver-problems) it can see: a comment that's invalid or matches no use, and each use that an expired waiver block matches. A waived use gets no diagnostic.
 
@@ -214,6 +214,30 @@ It reports a diagnostic for each unwaived use whose class is in `policy.fail_on`
 - **go vet caching.** `go vet` caches a result by the package's source, the tool, and its flags. The tool is what `fipsy-vet -V=full` prints, which go vet runs once in its working directory. fipsy-vet's build ID there hashes the executable and the fipsy.hcl that applies in that directory, the workspace's in a workspace root, with its waiver files, or the error loading them. It hashes the fipsy.hcl of each workspace module and each module that a local directory replaces too, since go vet can analyze their packages, which can read their own modules' configs. So a change to fipsy.hcl or a waiver file runs fipsy-vet again. Two things aren't in the key:
   - the contents of a file `-fipsy.config` names, because go vet passes no other flag with `-V=full`. After changing it, run `go clean -cache`, or run fipsy-vet standalone;
   - the day. Pass `-fipsy.date=$(date +%F)` so a cached pass doesn't outlive a waiver's expiry.
+
+### Cost
+
+Most of fipsy-vet's cost is the build. Either way, the go command first compiles the packages' dependencies into the build cache, as `go build` does. With tests, which `-test` loads by default, a package that a test imports and that imports the package under test is compiled again for that test. So the first run after a dependency changes takes about as long as building the tests. In GitHub Actions, `actions/setup-go` saves and restores the build cache by default.
+
+After that, the two ways differ:
+
+- **Standalone**, fipsy-vet reads the dependencies' types from the compiler's export data, and type-checks only the packages the patterns match. It caches nothing itself, and it holds all the packages' types in memory together, so it needs more memory than under `go vet`.
+- **Under `go vet`**, the go command also runs fipsy-vet once for each dependency. That run type-checks the dependency from source and writes its types for the packages that import it, because the `golang.org/x/tools` unitchecker that fipsy-vet uses under go vet (v0.54.0) reads them from those files, not from export data. go vet caches each run, so a rerun analyzes only the packages that changed and the packages that import them. From Go 1.26, go vet runs the tool with `-json`, so it caches a package's diagnostics too. Before Go 1.26, it analyzes a package with diagnostics again every time.
+
+Measured on terraform-provider-aws (6a21c0b967c), analyzing `./internal/service/ec2`, `./internal/service/iam`, and `./internal/service/lambda` with tests, which load about 2,500 packages. All three have diagnostics, which Go 1.27.5 caches. fipsy v0.9.0 and Go 1.27.5 on a 16-core Apple M3 Max:
+
+| Run | Wall | CPU | Memory |
+|---|---|---|---|
+| Standalone, empty build cache | 2 min 28 s | 1,794 s | 4.5 GB |
+| `go vet`, empty build cache | 2 min 49 s | 2,079 s | 3.9 GB |
+| `go vet`, build cached, no runs cached | 35 s | 361 s | 0.6 GB |
+| Standalone, build cached | 3.6 s | 15 s | 3.2 GB |
+| `go vet`, results cached | 2.4 s | 24 s | 0.3 GB |
+| Standalone, build cached, `-test=false` | 2.2 s | 16 s | 0.9 GB |
+
+CPU is user and system time. Memory is the largest process's resident set.
+
+**Editors.** gopls runs only the analyzers built into it, and golangci-lint has no fipsy-vet plugin. So an editor shows fipsy-vet's diagnostics only by running `go vet -vettool=...`, such as from a task, which reports them by file and line.
 
 ## Exit codes
 
