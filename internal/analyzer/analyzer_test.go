@@ -110,6 +110,8 @@ var fixtures = []struct {
 		cfg: analyzer.Config{Standard: func(pkg string) bool { return pkg == "stdimpl" }},
 	},
 	{name: "an implementation in a package a rule covers", pkg: "golang.org/x/crypto/blake2b"},
+	{name: "a golang.org/x/crypto package's own helpers", pkg: "golang.org/x/crypto/ssh", cfg: analyzer.Config{FailOn: policy.Classes}},
+	{name: "x/crypto/sha3's own approved services, with the module unknown", pkg: "golang.org/x/crypto/sha3", cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, FailOn: policy.Classes}},
 	{
 		name: "unassessed uses in fail_on", pkg: "unassessed",
 		cfg: analyzer.Config{Deps: map[string]string{"golang.org/x/crypto": "v0.59.0"}, Module: "v1.26.0", FailOn: policy.Classes},

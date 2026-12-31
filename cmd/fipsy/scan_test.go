@@ -2766,3 +2766,62 @@ func TestScan_exclude(t *testing.T) {
 		t.Errorf("excluding everything: exit code = %d, want 2\n%s", code, stderr)
 	}
 }
+
+// TestScan_omitted checks that a golang.org/x/crypto package's references
+// to its own functions, and to crypto/fips140's mode, aren't uses, and that
+// the scope counts each reference once, though a test variant has it too.
+func TestScan_omitted(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":         "module app\n\ngo 1.27.5\n\nrequire golang.org/x/crypto v0.59.0\n\nreplace golang.org/x/crypto => ./xcrypto\n",
+		"main.go":        "package main\n\nimport (\n\t\"crypto/fips140\"\n\n\t\"golang.org/x/crypto/ssh\"\n)\n\nfunc main() {\n\tif fips140.Enabled() {\n\t\tprintln(fips140.Version())\n\t}\n\tssh.Fingerprint(nil)\n}\n",
+		"main_test.go":   "package main\n\nimport \"testing\"\n\nfunc TestMain(t *testing.T) {}\n",
+		"xcrypto/go.mod": "module golang.org/x/crypto\n\ngo 1.27.5\n",
+		"xcrypto/ssh/ssh.go": "package ssh\n\nimport \"crypto/subtle\"\n\nfunc Marshal(b []byte) []byte { return b }\n\n" +
+			"func Fingerprint(b []byte) bool {\n\tm := Marshal(b)\n\treturn subtle.ConstantTimeCompare(Marshal(m), b) == 1\n}\n",
+	})
+	for _, args := range [][]string{nil, {"--include-tests"}} {
+		r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget, args)...)
+		if code != 0 {
+			t.Fatalf("%q: exit code = %d, want 0\n%s", args, code, stderr)
+		}
+		var fns []string
+		for _, u := range r.Uses {
+			fns = append(fns, u.Function)
+		}
+		if want := []string{"golang.org/x/crypto/ssh.Fingerprint", "crypto/subtle.ConstantTimeCompare"}; !slices.Equal(fns, want) {
+			t.Errorf("%q: uses = %q, want %q", args, fns, want)
+		}
+		var out []string
+		for _, s := range r.Scope.Out {
+			if strings.HasPrefix(s.Item, "2 ") {
+				out = append(out, s.Item)
+			}
+		}
+		if want := []string{"2 references within a golang.org/x/crypto package", "2 references to crypto/fips140's mode"}; !slices.Equal(out, want) {
+			t.Errorf("%q: scope out = %q, want %q", args, out, want)
+		}
+	}
+}
+
+// TestScan_omittedLine checks that the scope counts two references that
+// //line directives give one position as two.
+func TestScan_omittedLine(t *testing.T) {
+	t.Parallel()
+
+	src := "//line virtual.go:1\npackage main\n\nimport \"crypto/fips140\"\n\nfunc %s() bool { return fips140.Enabled() }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nfunc main() { _ = a() || b() }\n",
+		"a.go":    fmt.Sprintf(src, "a"),
+		"b.go":    fmt.Sprintf(src, "b"),
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0\n%s", code, stderr)
+	}
+	if !slices.ContainsFunc(r.Scope.Out, func(s scopeItem) bool { return s.Item == "2 references to crypto/fips140's mode" }) {
+		t.Errorf("scope out = %+v, want 2 references to crypto/fips140's mode", r.Scope.Out)
+	}
+}

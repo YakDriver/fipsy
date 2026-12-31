@@ -16,7 +16,7 @@ fipsy gathers evidence about how a Go program uses cryptography and compares it 
 | `not-allowed` | A module algorithm used in a way the Security Policy forbids. | 0 | 0 | 0 | 0 | 0 | 0 | yes |
 | `outside-module` | Cryptography the module doesn't provide. | 5 | 1 | 0 | 1 | 1 | 0 | yes |
 | `unknown` | A value that decides the class isn't known statically. | 1 | 0 | 0 | 0 | 0 | 0 | yes |
-| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 1 | 0 | 0 | 0 | 0 | 0 | no |
+| `unassessed` | No rule flags the use, and fipsy has no basis to call it approved. | 0 | 0 | 0 | 0 | 0 | 0 | no |
 | `approved` | An approved service of the module, with every deciding argument known and allowed. | 3 | 0 | 0 | 0 | 0 | 0 | never |
 
 Verified uses are waived uses that the program's owner checked are approved services, which fipsy couldn't decide. Unreachable uses are a dependency's uses that no entry point reaches. Guarded uses, in the scanned packages or a dependency, run only outside FIPS 140-3 mode, behind a `crypto/fips140.Enabled()` guard. Neither fails. Uses through an implementation are a dependency's that the entry points reach only through a package that a rule classifies as outside the module in full, such as `github.com/ProtonMail/go-crypto`, and they fail with that package's use.
@@ -56,6 +56,7 @@ Verified uses are waived uses that the program's owner checked are approved serv
 - **Other ways to replace crypto/rand.Reader or a registered hash.** C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan.
 - **Runtime GODEBUG.** A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info.
 - **Operating system versions and hardware.** fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.
+- **1 reference to crypto/fips140's mode.** crypto/fips140.Enabled, Enforced, and Version report the mode and compute nothing, so references to them aren't uses. A guard on Enabled is folded as FIPS 140-3 mode guards says. WithoutEnforcement is a use.
 
 <details>
 <summary>1 package in 1 module</summary>
@@ -339,11 +340,7 @@ By package and function. The JSON report gives each use's position.
 
 ### Unassessed uses
 
-By package and function. The JSON report gives each use's position.
-
-| Package | Rule | Function | Uses |
-|---|---|---|---|
-| `example.com/dep` | `unassessed` | `crypto/fips140.Enabled` | 1 |
+None.
 
 ## Exceptions
 

@@ -907,6 +907,7 @@ func scan(fl scanFlags, set map[string]bool, patterns []string) (scanResult, err
 	r.Uses, r.Waivers = src.uses, src.waivers
 	r.Inputs.GOFLAGS = goFlagsPaths(root, src.goflags)
 	r.Scope = scanScopeFor(src.packages, src.modules, deps.packages, deps.modules, len(pkgs), kinds, slices.Sorted(maps.Keys(src.api)), *fl.includeTests, g.FoldFIPS)
+	r.Scope.Out = append(r.Scope.Out, omittedScope(src.omitted, deps.omitted)...)
 	if len(excluded) > 0 {
 		r.Scope.Excluded = slices.Sorted(maps.Keys(excluded))
 		r.Scope.Out = append(r.Scope.Out, scopeItem{
@@ -1627,6 +1628,31 @@ func goList(dir string, env goEnvOverrides, patterns, buildFlags []string, test 
 		pkgs = append(pkgs, p)
 	}
 	return pkgs, nil
+}
+
+// omittedScope returns a scope item for each reason that references in
+// sets, the scanned packages' and the dependencies', aren't uses.
+func omittedScope(sets ...map[analyzer.Omission]bool) []scopeItem {
+	n := map[string]int{}
+	for _, set := range sets {
+		for o := range set {
+			n[o.Reason]++
+		}
+	}
+	var out []scopeItem
+	if c := n[policy.OmittedInternal]; c > 0 {
+		out = append(out, scopeItem{
+			Item:   count(c, "reference") + " within a golang.org/x/crypto package",
+			Reason: "A golang.org/x/crypto package's references to its own functions that no rule covers, such as ssh calling ssh.Marshal, aren't uses. The use is the reference into the package. A reference to another package, such as ssh calling crypto/hmac.New, is a use, and so is one that a rule covers.",
+		})
+	}
+	if c := n[policy.OmittedStatus]; c > 0 {
+		out = append(out, scopeItem{
+			Item:   count(c, "reference") + " to crypto/fips140's mode",
+			Reason: "crypto/fips140.Enabled, Enforced, and Version report the mode and compute nothing, so references to them aren't uses. A guard on Enabled is folded as FIPS 140-3 mode guards says. WithoutEnforcement is a use.",
+		})
+	}
+	return out
 }
 
 // excludedPackages returns the packages that both patterns and exclude
@@ -2407,6 +2433,8 @@ type sourceResult struct {
 	// alts are the alternatives the analyzer found, until
 	// chooseAlternatives settles them.
 	alts []analyzer.Alternative
+	// omitted are the references that aren't uses, each once.
+	omitted map[analyzer.Omission]bool
 }
 
 // packagesConfig returns the go/packages configuration that loads the
@@ -2511,7 +2539,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 	if err != nil {
 		return sourceResult{}, err
 	}
-	uses, waivers, imports, matched := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}, map[string]bool{}
+	uses, waivers, imports, matched, omitted := []policy.Use{}, []policy.WaiverFinding{}, map[string]bool{}, map[string]bool{}, map[analyzer.Omission]bool{}
 	var alts []analyzer.Alternative
 	pkgPaths, mods, apiRoots := map[string]bool{}, map[string]bool{}, map[string][]string{}
 	for _, act := range roots {
@@ -2536,6 +2564,9 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		for _, name := range res.Matched {
 			matched[name] = true
 		}
+		for _, o := range res.Omitted {
+			omitted[o] = true
+		}
 		for path := range act.Package.Imports {
 			imports[path] = true
 		}
@@ -2549,7 +2580,7 @@ func sourceUses(dir string, env goEnvOverrides, patterns, buildFlags []string, a
 		}
 	}
 	out := sourceResult{
-		uses: uses, waivers: waivers, imports: imports, goflags: flags, matched: matched, api: apiRoots, alts: alts,
+		uses: uses, waivers: waivers, imports: imports, goflags: flags, matched: matched, api: apiRoots, alts: alts, omitted: omitted,
 		packages: slices.Sorted(maps.Keys(pkgPaths)), modules: slices.Sorted(maps.Keys(mods)),
 	}
 	out.add(nil)
