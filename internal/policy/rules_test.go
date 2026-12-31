@@ -570,3 +570,32 @@ func TestClassified(t *testing.T) {
 		}
 	}
 }
+
+func TestOmitted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		from, pkg, fn string
+		want          string
+	}{
+		{from: "golang.org/x/crypto/ssh", pkg: "golang.org/x/crypto/ssh", fn: "Marshal", want: policy.OmittedInternal},
+		{from: "golang.org/x/crypto/cryptobyte", pkg: "golang.org/x/crypto/cryptobyte", fn: "(*String).ReadASN1", want: policy.OmittedInternal},
+		// A reference into the package, or across packages, is a use.
+		{from: "example.com/app", pkg: "golang.org/x/crypto/ssh", fn: "Marshal"},
+		{from: "golang.org/x/crypto/ssh", pkg: "golang.org/x/crypto/cryptobyte", fn: "(*String).ReadASN1"},
+		{from: "golang.org/x/crypto/ssh", pkg: "crypto/hmac", fn: "New"},
+		// Only golang.org/x/crypto's packages.
+		{from: "crypto/tls", pkg: "crypto/tls", fn: "Client"},
+		{from: "golang.org/x/cryptofake", pkg: "golang.org/x/cryptofake", fn: "F"},
+		{from: "example.com/app", pkg: "crypto/fips140", fn: "Enabled", want: policy.OmittedStatus},
+		{from: "example.com/app", pkg: "crypto/fips140", fn: "Enforced", want: policy.OmittedStatus},
+		{from: "golang.org/x/crypto/ssh", pkg: "crypto/fips140", fn: "Version", want: policy.OmittedStatus},
+		{from: "example.com/app", pkg: "crypto/fips140", fn: "WithoutEnforcement"},
+	}
+	for _, tt := range tests {
+		got, ok := policy.Omitted(tt.from, tt.pkg, tt.fn)
+		if got != tt.want || ok != (tt.want != "") {
+			t.Errorf("Omitted(%q, %q, %q) = %q, %t, want %q", tt.from, tt.pkg, tt.fn, got, ok, tt.want)
+		}
+	}
+}

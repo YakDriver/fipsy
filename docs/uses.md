@@ -17,6 +17,13 @@ These references are uses:
 - `crypto.RegisterHash`, which gets [`register-hash`](reference/rules.md#register-hash), because it replaces what `(crypto.Hash).New` returns in the whole program.
 - Types that implement `hash.Hash`, `cipher.Block`, `cipher.Stream`, `cipher.BlockMode`, or `cipher.AEAD`, through `*T` if not `T`. They get [`hash-implementation`](reference/rules.md#hash-implementation) or [`cipher-implementation`](reference/rules.md#cipher-implementation), both `unknown`. The use is the first method that computes and that the type declares itself, rather than gets from an embedded field: `Sum`; `Encrypt`, then `Decrypt`; `XORKeyStream`; `CryptBlocks`; or `Seal`, then `Open`. A wrapper whose computing methods are all promoted has no use of its own. A generic type only needs a method of each name. Types in the standard library, and in packages a rule already covers, aren't checked. The rules exempt some types that aren't cryptography, such as the checksums `github.com/cespare/xxhash/v2.Digest` and `github.com/ulikunitz/xz.crc32Hash`, and some that only wrap a use fipsy classifies where it's made, such as `golang.org/x/crypto/ssh.truncatingMAC`. The reference lists each exemption with a cited reason.
 
+These references aren't uses, unless a rule covers the function:
+
+- A `golang.org/x/crypto` package's references to its own functions, such as `ssh` calling `ssh.Marshal` or `cryptobyte` calling its own methods. They're the package's helpers, and the use is the reference into the package. A reference to another package, such as `ssh` calling `crypto/hmac.New` or a `cryptobyte` method, is still a use.
+- `crypto/fips140.Enabled`, `Enforced`, and `Version`, which report the mode and compute nothing. A guard on `Enabled` is folded as [FIPS 140-3 mode guards](reachability.md#fips-140-3-mode-guards) says. `WithoutEnforcement` is a use.
+
+`fipsy scan`'s scope counts the references it leaves out for each reason. A `//fipsy:waive` comment or a waiver block for one of them has no use to match.
+
 One reference can be several uses, one for each rule that flags it, such as `hmac.New` with a short key and a hash that isn't SHA-2 or SHA-3.
 
 A use in the scanned packages counts whether or not the program reaches it, unless it's `guarded`: only code a [`crypto/fips140.Enabled()` guard](reachability.md#fips-140-3-mode-guards) skips reaches it. A dependency's use gets a [reach state](evidence.md#reach-states), and can fail the scan only when it's `reachable` or `unproven`. A dependency's `//fipsy:waive` comments don't apply ([waivers](waivers.md#dependencies)).

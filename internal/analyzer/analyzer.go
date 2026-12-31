@@ -107,6 +107,16 @@ type Result struct {
 	// findings, and matched blocks are in neither Uses, Waivers, nor
 	// Matched, so a caller can choose one outcome by what reaches them.
 	Alternatives []Alternative
+	// Omitted are the references that policy.Omitted says aren't uses. An
+	// Open package's reference can be here twice.
+	Omitted []Omission
+}
+
+// Omission is a reference that isn't a use, and the reason policy.Omitted
+// gives.
+type Omission struct {
+	Reason string
+	Pos    token.Position
 }
 
 // Alternative is a reference's two outcomes: Open, with the settings that
@@ -175,6 +185,7 @@ func New(cfg Config) *analysis.Analyzer {
 func Run(pass *analysis.Pass, cfg Config) Result {
 	var uses []policy.Use
 	var diags []analysis.Diagnostic
+	var omitted []Omission
 	// The file's own name: a //line directive can name any file, so the
 	// adjusted name could pass a program file off as a test.
 	files := slices.DeleteFunc(slices.Clone(pass.Files), func(f *ast.File) bool {
@@ -268,7 +279,13 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 					if ok && args == argsPassed {
 						add(n.Pos(), fn, "", "", r)
 					}
-				case !ok || args == argsNotPassed:
+				case !ok:
+					if reason, omit := policy.Omitted(pass.Pkg.Path(), fn.Pkg().Path(), symbolName(fn)); omit {
+						omitted = append(omitted, Omission{Reason: reason, Pos: pass.Fset.Position(n.Pos())})
+					} else {
+						add(n.Pos(), fn, "", "", policy.UnassessedRule())
+					}
+				case args == argsNotPassed:
 					add(n.Pos(), fn, "", "", policy.UnassessedRule())
 				default:
 					add(n.Pos(), fn, "", "", r)
@@ -379,7 +396,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		}
 	}
 	report(uses, diags, waivers)
-	r := Result{Uses: uses, Waivers: findings(waivers), Matched: matched}
+	r := Result{Uses: uses, Waivers: findings(waivers), Matched: matched, Omitted: omitted}
 	for _, g := range groups {
 		// The open uses are the ones that hold for any program.
 		report(g.open.uses, g.open.diags, g.open.waivers)
