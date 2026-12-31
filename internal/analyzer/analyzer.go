@@ -113,7 +113,8 @@ type Result struct {
 }
 
 // Omission is a reference that isn't a use, and the reason policy.Omitted
-// gives.
+// gives. Pos is the position in the file as it is, without //line
+// adjustments, which can give two files' references one position.
 type Omission struct {
 	Reason string
 	Pos    token.Position
@@ -281,7 +282,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 					}
 				case !ok:
 					if reason, omit := policy.Omitted(pass.Pkg.Path(), fn.Pkg().Path(), symbolName(fn), cfg.Deps); omit {
-						omitted = append(omitted, Omission{Reason: reason, Pos: pass.Fset.Position(n.Pos())})
+						omitted = append(omitted, Omission{Reason: reason, Pos: pass.Fset.PositionFor(n.Pos(), false)})
 					} else {
 						add(n.Pos(), fn, "", "", policy.UnassessedRule())
 					}

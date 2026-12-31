@@ -2804,3 +2804,24 @@ func TestScan_omitted(t *testing.T) {
 		}
 	}
 }
+
+// TestScan_omittedLine checks that the scope counts two references that
+// //line directives give one position as two.
+func TestScan_omittedLine(t *testing.T) {
+	t.Parallel()
+
+	src := "//line virtual.go:1\npackage main\n\nimport \"crypto/fips140\"\n\nfunc %s() bool { return fips140.Enabled() }\n"
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n",
+		"main.go": "package main\n\nfunc main() { _ = a() || b() }\n",
+		"a.go":    fmt.Sprintf(src, "a"),
+		"b.go":    fmt.Sprintf(src, "b"),
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0\n%s", code, stderr)
+	}
+	if !slices.ContainsFunc(r.Scope.Out, func(s scopeItem) bool { return s.Item == "2 references to crypto/fips140's mode" }) {
+		t.Errorf("scope out = %+v, want 2 references to crypto/fips140's mode", r.Scope.Out)
+	}
+}
