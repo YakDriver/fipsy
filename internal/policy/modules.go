@@ -15,6 +15,7 @@ const LastChecked = "2026-12-10"
 const (
 	goDoc      = "https://go.dev/doc/security/fips140"
 	goDebugDoc = "https://go.dev/doc/godebug#go-126"
+	tlsEMS     = "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/handshake_client.go"
 	sp5247     = "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5247.pdf"
 	sp5581     = "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf"
 )

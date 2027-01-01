@@ -466,11 +466,11 @@ var rules = []Rule{
 		"Legacy PEM encryption (RFC 1423) derives its key from the password with MD5, which is "+notApproved+", and can encrypt with DES or 3DES. Go deprecates it as insecure.", pemEncryption),
 		func(fn string) bool { return fn == "DecryptPEMBlock" || fn == "EncryptPEMBlock" }),
 	outside("tls-chacha20poly1305", "vendor/golang.org/x/crypto/chacha20poly1305",
-		"ChaCha20-Poly1305: "+notApproved+". crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.", tlsFIPSDefaults),
+		"ChaCha20-Poly1305: "+notApproved+". crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.", tlsFIPSDefaults),
 	outside("tls-chacha20", "vendor/golang.org/x/crypto/chacha20",
-		"ChaCha20: "+notApproved+". crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.", tlsFIPSDefaults),
+		"ChaCha20: "+notApproved+". crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.", tlsFIPSDefaults),
 	outside("tls-poly1305", "vendor/golang.org/x/crypto/internal/poly1305",
-		"Poly1305: "+notApproved+". crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.", tlsFIPSDefaults),
+		"Poly1305: "+notApproved+". crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.", tlsFIPSDefaults),
 	outside("argon2", "golang.org/x/crypto/argon2", "Argon2: "+notApproved, cert5581),
 	outside("bcrypt", "golang.org/x/crypto/bcrypt", "bcrypt: "+notApproved, cert5581),
 	outside("blake2b", "golang.org/x/crypto/blake2b", "BLAKE2b: "+notApproved, cert5581),
@@ -985,8 +985,8 @@ const classification = "https://yakdriver.github.io/fipsy/uses.html#classes"
 var tlsUse = Rule{
 	ID: "tls", Class: ClassUnassessed, Modules: allModules, Package: "crypto/tls",
 	Reason: "crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). " +
-		"In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges, and signatures. In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG=fips140ems=0 at run time turns that off. " +
-		"Its X25519MLKEM768 key exchange also uses X25519, which the module doesn't provide. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.",
+		"In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges built on the module's ECDH and ML-KEM, one of which, X25519MLKEM768, also uses X25519, which the module doesn't provide, and the module's signatures, for certificate chains it verifies itself. " +
+		"In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG has fips140ems=0. It doesn't filter Encrypted Client Hello, whose HPKE can use X25519 and ChaCha20-Poly1305, or the program's own certificate keys. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.",
 	Source: sp5581 + " §2.11",
 }
 

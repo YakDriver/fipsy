@@ -119,6 +119,30 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// TestScan_emsOff checks that a //go:debug fips140ems=0, which lets TLS 1.2
+// skip Extended Master Secret in FIPS 140-3 mode, fails the build checks.
+func TestScan_emsOff(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27.5\n\ngodebug fips140=on\n",
+		"main.go": "//go:debug fips140ems=0\npackage main\n\nfunc main() {}\n",
+	})
+	r, code, stderr := scanJSON(t, slices.Concat([]string{"-C", dir, "--gofips140", "v1.26.0"}, validatedTarget)...)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1\n%s", code, stderr)
+	}
+	var got []string
+	for _, p := range r.Packages {
+		for _, f := range p.Findings {
+			got = append(got, f.Rule+":"+f.Level)
+		}
+	}
+	if !slices.Equal(got, []string{"tls-ems-off:fail"}) {
+		t.Errorf("findings = %q, want [tls-ems-off:fail]", got)
+	}
+}
+
 // TestScan_sources checks where each declared setting comes from. The test
 // file's //go:debug directive must not appear: it affects only test binaries.
 func TestScan_sources(t *testing.T) {
@@ -2575,7 +2599,7 @@ func TestScan_reportText(t *testing.T) {
 		"Scope: 2 packages in cfg\n",
 		"  In: Source of 2 packages. ",
 		"  Out: Test files. ",
-		"Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ",
+		"Criteria for module v1.26.0, with sources in the JSON report:\n  14 build checks: gofips140-unset, ",
 		", module-required\n  105 source rules: des, dsa, md5, ",
 	} {
 		if !strings.Contains(stdout.String(), want) {

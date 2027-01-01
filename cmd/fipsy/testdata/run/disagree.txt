@@ -15,7 +15,7 @@ Scope: 3 packages in example.com/run
   Out: //go:debug directives in test files. They affect only test binaries.
   Out: FIPS 140-3 mode guards. A library's importer chooses whether it runs in FIPS 140-3 mode, so fipsy follows both branches of a crypto/fips140.Enabled() guard.
   Out: Other ways to replace crypto/rand.Reader or a registered hash. C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan.
-  Out: Runtime GODEBUG. A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off, and fips140ems=0 lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Neither is visible in source or build info.
+  Out: Runtime GODEBUG. A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off, and fips140ems=0 lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Set in the environment or with os.Setenv, neither is visible in source or build info.
   Out: Operating system versions and hardware. fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.
 Criteria for module v1.26.0, with sources in the JSON report:
   0 build checks: 

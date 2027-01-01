@@ -30,6 +30,8 @@ func uses(b []byte, aead cipher.AEAD, conn net.Conn, block *pem.Block) {
 	// TLS isn't an approved service, for a reason of its own.
 	c := tls.Client(conn, &tls.Config{}) // want `crypto/tls.Client \(unassessed\): crypto/tls isn't part of the module, and TLS isn't one of its approved services`
 	c.Handshake()                        // want `\(\*crypto/tls.Conn\).Handshake \(unassessed\): crypto/tls isn't part of the module`
+	dial := tls.Dial                     // want `crypto/tls.Dial \(unassessed\): crypto/tls isn't part of the module`
+	_ = dial
 	// Legacy PEM encryption derives its key with MD5.
 	x509.DecryptPEMBlock(block, b)  // want `crypto/x509.DecryptPEMBlock \(outside-module\): Legacy PEM encryption \(RFC 1423\) derives its key from the password with MD5`
 	x509.IsEncryptedPEMBlock(block) // want `crypto/x509.IsEncryptedPEMBlock \(unassessed\)`

@@ -89,6 +89,15 @@ A build check reads the target's build settings. A `fail` fails the scan, and a 
 - Covers: cryptocustomrand in DefaultGODEBUG.
 - Fix: Remove cryptocustomrand=1 unless the program needs crypto APIs to read a caller's random source. With it, the rand-custom and rand-unknown rules apply to more calls.
 
+### tls-ems-off
+
+**fail.** DefaultGODEBUG doesn't set fips140ems=0, which lets TLS 1.2 connect without Extended Master Secret in FIPS 140-3 mode.
+
+- Evidence: declared
+- Source: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/handshake_client.go)
+- Covers: fips140ems in DefaultGODEBUG, which the go command sets from godebug lines in go.mod or go.work and //go:debug directives.
+- Fix: Remove fips140ems=0. If a peer can't do TLS 1.2 with Extended Master Secret, it needs TLS 1.3 or an upgrade: without it, the connection's keys don't come from an approved KDF.
+
 ### boringcrypto
 
 **fail.** GOEXPERIMENT doesn't include boringcrypto, which replaces the module.
@@ -511,7 +520,7 @@ An algorithm or implementation the module doesn't provide.
 
 ### tls-chacha20poly1305
 
-**outside-module**, module v1.26.0, v1.0.1, v1.0.0. ChaCha20-Poly1305: not an approved algorithm of the module. crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.
+**outside-module**, module v1.26.0, v1.0.1, v1.0.0. ChaCha20-Poly1305: not an approved algorithm of the module. crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.
 
 - Evidence: referenced, linked
 - Source: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go)
@@ -520,7 +529,7 @@ An algorithm or implementation the module doesn't provide.
 
 ### tls-chacha20
 
-**outside-module**, module v1.26.0, v1.0.1, v1.0.0. ChaCha20: not an approved algorithm of the module. crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.
+**outside-module**, module v1.26.0, v1.0.1, v1.0.0. ChaCha20: not an approved algorithm of the module. crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.
 
 - Evidence: referenced, linked
 - Source: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go)
@@ -529,7 +538,7 @@ An algorithm or implementation the module doesn't provide.
 
 ### tls-poly1305
 
-**outside-module**, module v1.26.0, v1.0.1, v1.0.0. Poly1305: not an approved algorithm of the module. crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.
+**outside-module**, module v1.26.0, v1.0.1, v1.0.0. Poly1305: not an approved algorithm of the module. crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.
 
 - Evidence: referenced, linked
 - Source: [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go)
@@ -1141,12 +1150,12 @@ A use no rule flags, which fipsy has no basis to approve. It fails a scan only w
 
 ### tls
 
-**unassessed**, module v1.26.0, v1.0.1, v1.0.0. crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges, and signatures. In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG=fips140ems=0 at run time turns that off. Its X25519MLKEM768 key exchange also uses X25519, which the module doesn't provide. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.
+**unassessed**, module v1.26.0, v1.0.1, v1.0.0. crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges built on the module's ECDH and ML-KEM, one of which, X25519MLKEM768, also uses X25519, which the module doesn't provide, and the module's signatures, for certificate chains it verifies itself. In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG has fips140ems=0. It doesn't filter Encrypted Client Hello, whose HPKE can use X25519 and ChaCha20-Poly1305, or the program's own certificate keys. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.
 
 - Evidence: referenced
 - Source: [§2.11](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf)
 - Covers: A use of a function of crypto/tls.
-- Fix: Nothing is required: a TLS use fails a scan only when fail\_on includes unassessed. Build every program to run in FIPS 140-3 mode by default, which the build checks show, so crypto/tls negotiates only what defaults\_fips140.go allows, and don't override it at run time with GODEBUG=fips140=off or fips140ems=0, which fipsy can't see. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil: RSA-PSS signatures always read it, and with cryptocustomrand=1 so do key shares.
+- Fix: Nothing is required: a TLS use fails a scan only when fail\_on includes unassessed. Build every program to run in FIPS 140-3 mode by default without fips140ems=0, which the build checks show, so crypto/tls negotiates only what defaults\_fips140.go allows, and don't override either at run time with GODEBUG, which fipsy can't see. Don't set Encrypted Client Hello, which crypto/tls doesn't filter. Use certificate keys of at least 2048 bits for RSA or on P-256, P-384, or P-521 for ECDSA. Leave tls.Config.Rand nil, since crypto/tls reads it for session ticket keys and RSA-PSS salts, and don't set KeyLogWriter, which writes the session's secrets out.
 
 ### unassessed
 

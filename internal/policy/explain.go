@@ -715,7 +715,7 @@ var explanations = func() map[string]Explanation {
 		},
 		"tls": {
 			Covers: "A use of a function of crypto/tls.",
-			Fix:    "Nothing is required: a TLS use fails a scan only when fail_on includes unassessed. Build every program to run in FIPS 140-3 mode by default, which the build checks show, so crypto/tls negotiates only what defaults_fips140.go allows, and don't override it at run time with GODEBUG=fips140=off or fips140ems=0, which fipsy can't see. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil: RSA-PSS signatures always read it, and with cryptocustomrand=1 so do key shares.",
+			Fix:    "Nothing is required: a TLS use fails a scan only when fail_on includes unassessed. Build every program to run in FIPS 140-3 mode by default without fips140ems=0, which the build checks show, so crypto/tls negotiates only what defaults_fips140.go allows, and don't override either at run time with GODEBUG, which fipsy can't see. Don't set Encrypted Client Hello, which crypto/tls doesn't filter. Use certificate keys of at least 2048 bits for RSA or on P-256, P-384, or P-521 for ECDSA. Leave tls.Config.Rand nil, since crypto/tls reads it for session ticket keys and RSA-PSS salts, and don't set KeyLogWriter, which writes the session's secrets out.",
 		},
 		"pem-encryption": {
 			Covers: "crypto/x509.DecryptPEMBlock and EncryptPEMBlock.",
@@ -757,6 +757,10 @@ var explanations = func() map[string]Explanation {
 		"custom-rand": {
 			Covers: "cryptocustomrand in DefaultGODEBUG.",
 			Fix:    "Remove cryptocustomrand=1 unless the program needs crypto APIs to read a caller's random source. With it, the rand-custom and rand-unknown rules apply to more calls.",
+		},
+		"tls-ems-off": {
+			Covers: "fips140ems in DefaultGODEBUG, which the go command sets from godebug lines in go.mod or go.work and //go:debug directives.",
+			Fix:    "Remove fips140ems=0. If a peer can't do TLS 1.2 with Extended Master Secret, it needs TLS 1.3 or an upgrade: without it, the connection's keys don't come from an approved KDF.",
 		},
 		"boringcrypto": {
 			Covers: "GOEXPERIMENT.",

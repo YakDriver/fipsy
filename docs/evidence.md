@@ -50,6 +50,7 @@ How they run:
 | [`fips-mode-off`](reference/rules.md#fips-mode-off) | fail | `DefaultGODEBUG` has no `fips140` setting, or one other than `on` or `only`. |
 | [`fips-mode-only`](reference/rules.md#fips-mode-only) | warn | `DefaultGODEBUG` has `fips140=only`, which Go describes as a testing mode. |
 | [`custom-rand`](reference/rules.md#custom-rand) | warn | `DefaultGODEBUG` has `cryptocustomrand=1`. |
+| [`tls-ems-off`](reference/rules.md#tls-ems-off) | fail | `DefaultGODEBUG` has `fips140ems=0`, so TLS 1.2 can connect without Extended Master Secret in FIPS 140-3 mode, with a KDF that Table 6 doesn't list. |
 | [`boringcrypto`](reference/rules.md#boringcrypto) | fail | `GOEXPERIMENT` includes `boringcrypto`. |
 | [`platform`](reference/rules.md#platform) | fail | `GOOS` or `GOARCH` is empty, or `GOOS/GOARCH` isn't among the module's platforms in its Security Policy's Table 2. Only `GOOS` and `GOARCH` are compared, not operating system versions or hardware. |
 | [`wasm-startup`](reference/rules.md#wasm-startup) | warn | `GOOS/GOARCH` is `js/wasm` and the module lists it, which only v1.0.1 does. |

@@ -147,6 +147,7 @@ var buildRules = []struct {
 	{ID: "fips-mode-off", Level: LevelFail, Check: "DefaultGODEBUG turns FIPS 140-3 mode on.", Source: goDoc},
 	{ID: "fips-mode-only", Level: LevelWarn, Check: "DefaultGODEBUG doesn't set fips140=only, a testing mode.", Source: goDoc},
 	{ID: "custom-rand", Level: LevelWarn, Check: "DefaultGODEBUG doesn't set cryptocustomrand=1, which makes crypto APIs use a caller's random source.", Source: goDebugDoc},
+	{ID: "tls-ems-off", Level: LevelFail, Check: "DefaultGODEBUG doesn't set fips140ems=0, which lets TLS 1.2 connect without Extended Master Secret in FIPS 140-3 mode.", Source: tlsEMS},
 	{ID: "boringcrypto", Level: LevelFail, Check: "GOEXPERIMENT doesn't include boringcrypto, which replaces the module.", Source: goDoc},
 	{ID: "platform", Level: LevelFail, Check: "GOOS/GOARCH has a tested module binary in the Security Policy.", section: "Table 2"},
 	{ID: "wasm-startup", Level: LevelWarn, Check: "js/wasm passes the module and its source to run() at startup.", section: "§11.1"},
@@ -246,6 +247,10 @@ func CheckBuild(s Settings) Build {
 
 	if CustomRand(s.DefaultGODEBUG) {
 		add("custom-rand", "DefaultGODEBUG has cryptocustomrand=1, so crypto APIs use a caller's random io.Reader instead of ignoring it. Rules about non-approved random sources then apply.")
+	}
+
+	if v, ok := godebug(s.DefaultGODEBUG, "fips140ems"); ok && v == "0" {
+		add("tls-ems-off", "DefaultGODEBUG has fips140ems=0, so in FIPS 140-3 mode TLS 1.2 can connect without Extended Master Secret, deriving its keys with a TLS 1.2 KDF that the Security Policy's Table 6 doesn't list. Table 6 lists only RFC 7627's, with Extended Master Secret.")
 	}
 
 	if slices.Contains(strings.Split(s.GOEXPERIMENT, ","), "boringcrypto") {
