@@ -20,6 +20,7 @@ func cases(key, secret, prk, salt []byte, h func() hash.Hash, iter, bits int, pu
 	hmac.New(sha256.New, key)                               // hmacKey
 	hmac.New(h, make([]byte, 32))                           // hmacHash
 	hmac.New(h, key)                                        // hmacNone
+	hmac.New(h, []byte("0123456789abcdef"))                 // hmacConstantKey
 	hmac.New(func() hash.Hash { return sha256.New() }, key) // hmacLiteral
 	newMAC := hmac.New                                      // hmacValue
 	hkdf.Key(sha256.New, secret, nil, "", 32)               // hkdfSecret
@@ -33,6 +34,7 @@ func cases(key, secret, prk, salt []byte, h func() hash.Hash, iter, bits int, pu
 	rsa.VerifyPSS(&priv.PublicKey, crypto.SHA256, digest, nil, opts)       // rsaPSSVerify
 	rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest, opts)            // rsaPSSSign
 	rsa.EncryptOAEPWithOptions(rand.Reader, &priv.PublicKey, digest, oaep) // rsaOAEP
+	priv.Sign(rand.Reader, digest, opts)                                   // rsaPSSSigner
 	priv.Sign(rand.Reader, digest, signer)                                 // rsaSigner
 	priv.Decrypt(rand.Reader, digest, decrypter)                           // rsaDecrypter
 

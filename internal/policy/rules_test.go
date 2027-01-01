@@ -663,7 +663,7 @@ func TestUnresolvedReason(t *testing.T) {
 		}
 	}
 	// The names that the analyzer's RSA checks give an unresolved value.
-	for _, name := range []string{"key", "bits", "primes", "hash", "opts.Hash", "MGF hash", "salt length", "PSS options", "PSS signing options", "OAEP options", "signer options", "decrypter options"} {
+	for _, name := range []string{"key", "bits", "primes", "hash", "opts.Hash", "MGF hash", "salt length", "PSS options", "PSS signing options", "PSS signer options", "OAEP options", "signer options", "decrypter options"} {
 		described("rsa-unknown", name)
 	}
 }

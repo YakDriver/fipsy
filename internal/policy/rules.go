@@ -1440,8 +1440,9 @@ var unresolvedRules = map[string]struct {
 		"salt length": {what: "the PSS salt length", requires: "at most the hash size"},
 		// Options that aren't a literal, by what they decide for the function.
 		"PSS options":         {what: "the PSS options' salt length", requires: "at most the hash size"},
-		"PSS signing options": {what: "the PSS options' salt length and hash", requires: "a salt length of at most the hash size, and SHA-2 or SHA-3"},
-		"OAEP options":        {what: "the OAEP options' hashes", requires: "SHA-2 or SHA-3"},
+		"PSS signing options": {what: "the PSS options' salt length and hash", requires: "a salt length of at most the hash size, and a hash of zero, which uses the hash argument, or of SHA-2 or SHA-3"},
+		"PSS signer options":  {what: "the PSS options' salt length and hash", requires: "a salt length of at most the hash size, and SHA-2 or SHA-3"},
+		"OAEP options":        {what: "the OAEP options' hashes", requires: "a hash of SHA-2 or SHA-3, and an MGF1 hash of zero, which reuses it, or of SHA-2 or SHA-3"},
 		"signer options":      {what: "the signer options", requires: "PSS or PKCS #1 v1.5 with SHA-2 or SHA-3, and a PSS salt length of at most the hash size"},
 		"decrypter options":   {what: "the decrypter options", requires: "OAEP with SHA-2 or SHA-3, since PKCS #1 v1.5 encryption isn't allowed"},
 	}},

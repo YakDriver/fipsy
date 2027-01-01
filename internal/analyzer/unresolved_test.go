@@ -36,6 +36,10 @@ func TestUnresolved(t *testing.T) {
 			"Values that decide whether this HMAC is allowed aren't known statically: the hash (SHA-2 or SHA-3) and the key length (at least 14 bytes)."},
 		"hmacLiteral": {"hmac-unknown", []string{"key"},
 			"A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes). Known and allowed: the hash (a function literal that returns sha256.New())."},
+		// A constant key's length isn't listed as allowed: key-constant
+		// reports the key.
+		"hmacConstantKey": {"hmac-unknown", []string{"hash"},
+			"A value that decides whether this HMAC is allowed isn't known statically: the hash (SHA-2 or SHA-3)."},
 		"hmacValue": {"hmac-unknown", []string{"arguments"}, reason("hmac-unknown")},
 		"hkdfSecret": {"hkdf-unknown", []string{"secret"},
 			"A value that decides whether this HKDF is allowed isn't known statically: the secret length (at least 14 bytes). Known and allowed: the hash (sha256.New)."},
@@ -53,9 +57,11 @@ func TestUnresolved(t *testing.T) {
 		"rsaPSSVerify": {"rsa-unknown", []string{"PSS options"},
 			"A value that decides whether this RSA operation is allowed isn't known statically: the PSS options' salt length (at most the hash size)."},
 		"rsaPSSSign": {"rsa-unknown", []string{"PSS signing options"},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the PSS options' salt length and hash (a salt length of at most the hash size, and a hash of zero, which uses the hash argument, or of SHA-2 or SHA-3)."},
+		"rsaPSSSigner": {"rsa-unknown", []string{"PSS signer options"},
 			"A value that decides whether this RSA operation is allowed isn't known statically: the PSS options' salt length and hash (a salt length of at most the hash size, and SHA-2 or SHA-3)."},
 		"rsaOAEP": {"rsa-unknown", []string{"OAEP options"},
-			"A value that decides whether this RSA operation is allowed isn't known statically: the OAEP options' hashes (SHA-2 or SHA-3)."},
+			"A value that decides whether this RSA operation is allowed isn't known statically: the OAEP options' hashes (a hash of SHA-2 or SHA-3, and an MGF1 hash of zero, which reuses it, or of SHA-2 or SHA-3)."},
 		"rsaSigner": {"rsa-unknown", []string{"signer options"},
 			"A value that decides whether this RSA operation is allowed isn't known statically: the signer options (PSS or PKCS #1 v1.5 with SHA-2 or SHA-3, and a PSS salt length of at most the hash size)."},
 		"rsaDecrypter": {"rsa-unknown", []string{"decrypter options"},

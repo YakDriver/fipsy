@@ -1041,9 +1041,10 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 			// A key, secret, or salt that math/rand wrote or that's a
 			// constant is reported, and so is its length. A constant is
 			// unknown, so it doesn't hide the other unknown values.
-			switch rule, from := k.secretOrigin(e); rule {
+			origin, from := k.secretOrigin(e)
+			switch origin {
 			case "key-math-rand":
-				bad, rules = append(bad, p.Name+": "+from), append(rules, rule)
+				bad, rules = append(bad, p.Name+": "+from), append(rules, origin)
 			case "key-constant":
 				constants = append(constants, p.Name+": "+from)
 			}
@@ -1053,7 +1054,9 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 				unknown, unresolved = append(unknown, desc), append(unresolved, p.Name)
 			case n < p.Min:
 				bad, rules = append(bad, p.Name+": "+strconv.Itoa(n)+" bytes"), append(rules, p.Rule)
-			default:
+			// A value whose origin a rule fails isn't allowed, whatever its
+			// length.
+			case origin == "":
 				known = append(known, policy.Known{Name: p.Name, Value: strconv.Itoa(n)})
 			}
 		case policy.ParamInt:
@@ -2703,12 +2706,10 @@ func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) bool {
 	}
 	fields, ok := k.literal(opts, "crypto/rsa.PSSOptions", 0)
 	if !ok {
-		// Verification takes the hash from its argument. Signing can take
-		// it from the options.
-		name := "PSS signing options"
-		if mode == pssVerify {
-			name = "PSS options"
-		}
+		// Verification takes the hash from its argument. SignPSS takes it
+		// from the options when it isn't zero, and (*rsa.PrivateKey).Sign
+		// always does.
+		name := map[int]string{pssVerify: "PSS options", pssSign: "PSS signing options", pssSigner: "PSS signer options"}[mode]
 		a.notKnownAs("rsa-unknown", name, "opts: "+types.ExprString(opts))
 		if mode == pssVerify {
 			k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
