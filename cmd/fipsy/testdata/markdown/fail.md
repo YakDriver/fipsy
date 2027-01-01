@@ -54,7 +54,7 @@ Verified uses are waived uses that the program's owner checked are approved serv
 - **Test files.** Tests don't ship, so their uses aren't reported by default. --include-tests adds them.
 - **//go:debug directives in test files.** They affect only test binaries.
 - **Other ways to replace crypto/rand.Reader or a registered hash.** C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan.
-- **Runtime GODEBUG.** A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off, and fips140ems=0 lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Set in the environment or with os.Setenv, neither is visible in source or build info.
+- **Runtime GODEBUG.** A GODEBUG=fips140=off in the program's environment turns FIPS 140-3 mode off, and fips140ems=0 there, or set with os.Setenv, lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Build info doesn't show either, and fipsy doesn't look for os.Setenv.
 - **Operating system versions and hardware.** fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.
 - **1 reference to crypto/fips140's mode.** crypto/fips140.Enabled, Enforced, and Version report the mode and compute nothing, so references to them aren't uses. A guard on Enabled is folded as FIPS 140-3 mode guards says. WithoutEnforcement is a use.
 
