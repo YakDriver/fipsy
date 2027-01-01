@@ -143,7 +143,7 @@ func TestBinary_text(t *testing.T) {
 	if want := thisFipsy().String() + "\n" + bin + ": hello "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("text output doesn't start with %q:\n%s", want, stdout.String())
 	}
-	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: ", "\n  sha256:", "Scope:\n  In: Build info. ", "  Out: Whether linked functions run. ", "Criteria for module v1.26.0, with sources in the JSON report:\n  12 build checks: gofips140-unset, ", "\n  41 linked rules: des, ", ", c-crypto\n"} {
+	for _, want := range []string{"GOFIPS140=v1.26.0-cd900eea", "linux/amd64", "CMVP 5581", "No findings.", "Note: ", "\n  sha256:", "Scope:\n  In: Build info. ", "  Out: Whether linked functions run. ", "Criteria for module v1.26.0, with sources in the JSON report:\n  13 build checks: gofips140-unset, ", "\n  42 linked rules: des, ", ", c-crypto\n"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("text output lacks %q:\n%s", want, stdout.String())
 		}

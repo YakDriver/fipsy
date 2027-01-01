@@ -17,6 +17,7 @@ const (
 	mldsaStub       = "https://github.com/golang/go/blob/go1.27.5/src/crypto/mldsa/mldsa_fips140v1.0.go"
 	fips140onlyTest = "https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go"
 	tlsFIPSDefaults = "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go"
+	pemEncryption   = "https://github.com/golang/go/blob/go1.27.5/src/crypto/x509/pem_decrypt.go"
 	cert5581        = "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581"
 )
 
@@ -459,12 +460,17 @@ var rules = []Rule{
 		func(name string) bool { return strings.Contains(strings.ToLower(name), "chacha20") }),
 	withFn(outside("rand-prime", "crypto/rand", "Prime generates primes outside the module, with no approved key generation method", fips140onlyTest),
 		only("Prime")),
+	// fipsy doesn't analyze the standard library's own calls, so these
+	// functions' MD5 and DES uses are seen only here.
+	withFn(outside("pem-encryption", "crypto/x509",
+		"Legacy PEM encryption (RFC 1423) derives its key from the password with MD5, which is "+notApproved+", and can encrypt with DES or 3DES. Go deprecates it as insecure.", pemEncryption),
+		func(fn string) bool { return fn == "DecryptPEMBlock" || fn == "EncryptPEMBlock" }),
 	outside("tls-chacha20poly1305", "vendor/golang.org/x/crypto/chacha20poly1305",
-		"ChaCha20-Poly1305: "+notApproved+". crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.", tlsFIPSDefaults),
+		"ChaCha20-Poly1305: "+notApproved+". crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.", tlsFIPSDefaults),
 	outside("tls-chacha20", "vendor/golang.org/x/crypto/chacha20",
-		"ChaCha20: "+notApproved+". crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.", tlsFIPSDefaults),
+		"ChaCha20: "+notApproved+". crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.", tlsFIPSDefaults),
 	outside("tls-poly1305", "vendor/golang.org/x/crypto/internal/poly1305",
-		"Poly1305: "+notApproved+". crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode.", tlsFIPSDefaults),
+		"Poly1305: "+notApproved+". crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it.", tlsFIPSDefaults),
 	outside("argon2", "golang.org/x/crypto/argon2", "Argon2: "+notApproved, cert5581),
 	outside("bcrypt", "golang.org/x/crypto/bcrypt", "bcrypt: "+notApproved, cert5581),
 	outside("blake2b", "golang.org/x/crypto/blake2b", "BLAKE2b: "+notApproved, cert5581),
@@ -972,9 +978,25 @@ var unassessed = Rule{
 
 const classification = "https://yakdriver.github.io/fipsy/uses.html#classes"
 
-// UnassessedRule returns the rule for a use of a function in a package that
-// Inventoried accepts, when no other rule covers it.
-func UnassessedRule() Rule {
+// tlsUse is the rule for a use of crypto/tls, which is unassessed for a
+// reason of its own: TLS isn't an approved service. It isn't in rules, so
+// RuleFor and the checks that treat a function RuleFor covers as reported
+// don't see it.
+var tlsUse = Rule{
+	ID: "tls", Class: ClassUnassessed, Modules: allModules, Package: "crypto/tls",
+	Reason: "crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). " +
+		"In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges built on the module's ECDH and ML-KEM, one of which, X25519MLKEM768, also uses X25519, which the module doesn't provide, and the module's signatures, for certificate chains it verifies itself. " +
+		"In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG has fips140ems=0. It doesn't filter Encrypted Client Hello, whose HPKE can use X25519 and ChaCha20-Poly1305, or the program's own certificate keys. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements.",
+	Source: sp5581 + " §2.11",
+}
+
+// UnassessedRule returns the rule for a use of a function in pkg, a package
+// that Inventoried accepts, when no other rule covers it and it isn't
+// approved: tls for crypto/tls, and unassessed otherwise.
+func UnassessedRule(pkg string) Rule {
+	if tlsUse.matches(pkg) {
+		return tlsUse
+	}
 	return unassessed
 }
 
@@ -1034,9 +1056,9 @@ func RuleByID(id string) (Rule, bool) {
 
 // Rules returns every rule: those RuleFor checks, in order, the rule for C
 // symbols in a binary, the use rules, the interface rules, the approved
-// services, and the rule for unassessed uses.
+// services, and the rules for unassessed uses.
 func Rules() []Rule {
-	return slices.Concat(rules, []Rule{cCrypto}, useRules, interfaceRules, approvedRules, []Rule{unassessed})
+	return slices.Concat(rules, []Rule{cCrypto}, useRules, interfaceRules, approvedRules, []Rule{tlsUse, unassessed})
 }
 
 // SourceRules returns the rules that apply to source with module version

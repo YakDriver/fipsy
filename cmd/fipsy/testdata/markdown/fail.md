@@ -54,7 +54,7 @@ Verified uses are waived uses that the program's owner checked are approved serv
 - **Test files.** Tests don't ship, so their uses aren't reported by default. --include-tests adds them.
 - **//go:debug directives in test files.** They affect only test binaries.
 - **Other ways to replace crypto/rand.Reader or a registered hash.** C code, and code that a plugin loads, isn't read. A package that fails to load stops the scan.
-- **Runtime GODEBUG.** A GODEBUG=fips140=off at run time turns FIPS 140-3 mode off and isn't visible in source or build info.
+- **Runtime GODEBUG.** A GODEBUG=fips140=off in the program's environment turns FIPS 140-3 mode off, and fips140ems=0 there, or set with os.Setenv, lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. Build info doesn't show either, and fipsy doesn't look for os.Setenv.
 - **Operating system versions and hardware.** fipsy checks GOOS and GOARCH only. The Security Policy also lists operating system versions and hardware.
 - **1 reference to crypto/fips140's mode.** crypto/fips140.Enabled, Enforced, and Version report the mode and compute nothing, so references to them aren't uses. A guard on Enabled is folded as FIPS 140-3 mode guards says. WithoutEnforcement is a use.
 
@@ -82,7 +82,7 @@ Modules. The JSON report lists the packages.
 
 ## Criteria
 
-fipsy applied 12 build checks, 79 rules, and 24 approved services for module `v1.26.0`. Each cites its primary source.
+fipsy applied 13 build checks, 81 rules, and 24 approved services for module `v1.26.0`. Each cites its primary source.
 
 ### Approved services
 
@@ -116,7 +116,7 @@ A use is approved only when its function is listed here for the target's module,
 | `mlkem-5581` | `crypto/mlkem` | `GenerateKey768`, `GenerateKey1024`, `NewEncapsulationKey768`, `NewEncapsulationKey1024`, `(*DecapsulationKey768).Decapsulate`, `(*DecapsulationKey1024).Decapsulate`, `(*EncapsulationKey768).Encapsulate`, `(*EncapsulationKey1024).Encapsulate` | ML-KEM-768 and ML-KEM-1024 (FIPS 203): the ML-KEM Key Generation, KEM Encap, and KEM Decap services of module v1.26.0, CAVP A8028 (Security Policy 5581 Table 6 and Table 14). Key generation is approved only from the module's DRBG. fipsy doesn't check where an encapsulation or decapsulation key comes from, and the certificate gives no assurance for keys loaded from outside the module. | [Table 6](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 
 <details>
-<summary>12 build checks</summary>
+<summary>13 build checks</summary>
 
 | ID | Level | Check | Source |
 |---|---|---|---|
@@ -129,6 +129,7 @@ A use is approved only when its function is listed here for the target's module,
 | `fips-mode-off` | fail | DefaultGODEBUG turns FIPS 140-3 mode on. | [source](https://go.dev/doc/security/fips140) |
 | `fips-mode-only` | warn | DefaultGODEBUG doesn't set fips140=only, a testing mode. | [source](https://go.dev/doc/security/fips140) |
 | `custom-rand` | warn | DefaultGODEBUG doesn't set cryptocustomrand=1, which makes crypto APIs use a caller's random source. | [source](https://go.dev/doc/godebug#go-126) |
+| `tls-ems-off` | fail | DefaultGODEBUG doesn't set fips140ems=0, which lets TLS 1.2 connect without Extended Master Secret in FIPS 140-3 mode. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/handshake_client.go) |
 | `boringcrypto` | fail | GOEXPERIMENT doesn't include boringcrypto, which replaces the module. | [source](https://go.dev/doc/security/fips140) |
 | `platform` | fail | GOOS/GOARCH has a tested module binary in the Security Policy. | [Table 2](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `wasm-startup` | warn | js/wasm passes the module and its source to run() at startup. | [§11.1](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
@@ -136,7 +137,7 @@ A use is approved only when its function is listed here for the target's module,
 </details>
 
 <details>
-<summary>79 rules</summary>
+<summary>81 rules</summary>
 
 | ID | Class | Reason | Source |
 |---|---|---|---|
@@ -148,9 +149,10 @@ A use is approved only when its function is listed here for the target's module,
 | `ecdh-x25519` | outside-module | X25519: not an approved algorithm of the module | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |
 | `hpke-chacha20poly1305` | outside-module | ChaCha20-Poly1305: not an approved algorithm of the module | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |
 | `rand-prime` | outside-module | Prime generates primes outside the module, with no approved key generation method | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/internal/fips140only/fips140only_test.go) |
-| `tls-chacha20poly1305` | outside-module | ChaCha20-Poly1305: not an approved algorithm of the module. crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go) |
-| `tls-chacha20` | outside-module | ChaCha20: not an approved algorithm of the module. crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go) |
-| `tls-poly1305` | outside-module | Poly1305: not an approved algorithm of the module. crypto/tls links it but doesn't negotiate it in FIPS 140-3 mode. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go) |
+| `pem-encryption` | outside-module | Legacy PEM encryption (RFC 1423) derives its key from the password with MD5, which is not an approved algorithm of the module, and can encrypt with DES or 3DES. Go deprecates it as insecure. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/x509/pem_decrypt.go) |
+| `tls-chacha20poly1305` | outside-module | ChaCha20-Poly1305: not an approved algorithm of the module. crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go) |
+| `tls-chacha20` | outside-module | ChaCha20: not an approved algorithm of the module. crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go) |
+| `tls-poly1305` | outside-module | Poly1305: not an approved algorithm of the module. crypto/tls links it. In FIPS 140-3 mode it doesn't negotiate it as a cipher suite, but Encrypted Client Hello's HPKE can still use it. | [source](https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go) |
 | `argon2` | outside-module | Argon2: not an approved algorithm of the module | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `bcrypt` | outside-module | bcrypt: not an approved algorithm of the module | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `blake2b` | outside-module | BLAKE2b: not an approved algorithm of the module | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
@@ -218,6 +220,7 @@ A use is approved only when its function is listed here for the target's module,
 | `key-constant` | unknown | This key, secret, or salt is a constant in the source. SP 800-133 Rev. 2 requires a key made from random bits to get them from an approved RBG, and SP 800-132 §5.1 requires a PBKDF2 salt at least partly from one. fipsy can't tell how a constant was made, and the certificate gives no assurance for keys loaded from outside the module. | [SP 800-133 Rev. 2 §4](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-133r2.pdf) |
 | `hash-implementation` | unknown | A type outside the standard library implements hash.Hash. If it's a cryptographic hash or MAC, it runs outside the module. fipsy can't tell whether it is, because checksums such as CRC-32 and xxHash implement hash.Hash too. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
 | `cipher-implementation` | unknown | A type outside the standard library implements cipher.Block, cipher.Stream, cipher.BlockMode, or cipher.AEAD, so it may be a cipher or mode that runs outside the module. fipsy can't tell what it computes. | [source](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581) |
+| `tls` | unassessed | crypto/tls isn't part of the module, and TLS isn't one of its approved services. The module provides approved algorithms for TLS 1.2 and 1.3 and the TLS KDFs in Table 6, and the Security Policy says no other part of TLS was tested (§2.11). In FIPS 140-3 mode, crypto/tls negotiates only TLS 1.2 and 1.3, with the module's AES-GCM and AES-CBC cipher suites, key exchanges built on the module's ECDH and ML-KEM, one of which, X25519MLKEM768, also uses X25519, which the module doesn't provide, and the module's signatures, for certificate chains it verifies itself. In TLS 1.2 it requires Extended Master Secret, the TLS 1.2 KDF that Table 6 lists, unless GODEBUG has fips140ems=0. It doesn't filter Encrypted Client Hello, whose HPKE can use X25519 and ChaCha20-Poly1305, or the program's own certificate keys. Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements. | [§2.11](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf) |
 | `unassessed` | unassessed | No rule flags this use, but fipsy has no basis to classify it as an approved service of the module, so it hasn't judged it. | [source](https://yakdriver.github.io/fipsy/uses.html#classes) |
 
 </details>

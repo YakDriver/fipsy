@@ -240,7 +240,7 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 				add(n.Sel.Pos(), fn, arg, "", r)
 			}
 			if len(uses) == before {
-				add(n.Sel.Pos(), fn, arg, "", policy.UnassessedRule())
+				add(n.Sel.Pos(), fn, arg, "", policy.UnassessedRule(fn.Pkg().Path()))
 			}
 			// The receiver is the hash, unless it's a method expression's
 			// type, crypto.Hash.New.
@@ -284,10 +284,10 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 					if reason, omit := policy.Omitted(pass.Pkg.Path(), fn.Pkg().Path(), symbolName(fn), cfg.Deps); omit {
 						omitted = append(omitted, Omission{Reason: reason, Pos: pass.Fset.PositionFor(n.Pos(), false)})
 					} else {
-						add(n.Pos(), fn, "", "", policy.UnassessedRule())
+						add(n.Pos(), fn, "", "", policy.UnassessedRule(fn.Pkg().Path()))
 					}
 				case args == argsNotPassed:
-					add(n.Pos(), fn, "", "", policy.UnassessedRule())
+					add(n.Pos(), fn, "", "", policy.UnassessedRule(fn.Pkg().Path()))
 				default:
 					add(n.Pos(), fn, "", "", r)
 				}

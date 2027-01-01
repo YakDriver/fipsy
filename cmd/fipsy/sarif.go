@@ -518,7 +518,7 @@ func useResult(res *sarifResult, t sarifTree, u policy.Use) {
 
 // buildKeys are the godebug keys that decide a build check, so the check's
 // result can be at the line that sets one.
-var buildKeys = map[string]string{"fips-mode-off": "fips140", "fips-mode-only": "fips140", "custom-rand": "cryptocustomrand"}
+var buildKeys = map[string]string{"fips-mode-off": "fips140", "fips-mode-only": "fips140", "custom-rand": "cryptocustomrand", "tls-ems-off": "fips140ems"}
 
 // buildLocation returns where f, a build check of main package p, is
 // decided: the last godebug line for its key, which overrides the others,

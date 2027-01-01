@@ -4,7 +4,7 @@ fipsy reports evidence, never a certification, validation, or proof that a progr
 
 ## Build settings
 
-- Build settings show only the default mode. A `GODEBUG=fips140=off` set at run time turns FIPS 140-3 mode off, and neither source nor build info shows it. See [Build checks](evidence.md#build-checks).
+- Build settings show only the default mode. A `GODEBUG=fips140=off` in the program's environment turns FIPS 140-3 mode off, and `fips140ems=0` there, or set with `os.Setenv`, lets TLS 1.2 skip Extended Master Secret in FIPS 140-3 mode. `fips140` can't change once the program starts, so `os.Setenv` can't turn the mode off. Build info doesn't show either, and fipsy doesn't look for `os.Setenv`. The build checks see both in DefaultGODEBUG ([`fips-mode-off`](reference/rules.md#fips-mode-off), [`tls-ems-off`](reference/rules.md#tls-ems-off)). See [Build checks](evidence.md#build-checks).
 - `fipsy scan` checks one target build: the `GOFIPS140`, `GOOS`, `GOARCH`, and tags it's given, as the local go command builds it (`GOTOOLCHAIN=local`). Files that only other targets build aren't read. A release built with another Go version or environment can differ. See [The go command](commands.md#the-go-command).
 - `CGO_ENABLED`, `GOEXPERIMENT`, and the architecture variables such as `GOAMD64` come from the go environment. No flag sets them.
 - A scan whose patterns match no main package has no build checks but `module-required`, because the importer builds the program and chooses its settings.
@@ -61,7 +61,15 @@ Other requirements are in the approved services' descriptions:
 
 ## Checks fipsy doesn't have
 
-- `tls.Config` isn't inspected. Calls to `crypto/tls` are `unassessed`.
+- `tls.Config` isn't inspected, and calls to `crypto/tls` are [`tls`](reference/rules.md#tls), class `unassessed` ([TLS and X.509](uses.md#tls-and-x509)). Some settings still matter, though none is a question about the module's services:
+  - `InsecureSkipVerify` and `VerifyPeerCertificate` decide whether the peer is authenticated.
+  - `KeyLogWriter` writes the TLS 1.2 master secret, which the Security Policies list as an SSP, and TLS 1.3's handshake and traffic secrets, to its `io.Writer`.
+  - `Rand`, when it's set, is what crypto/tls reads for session ticket keys, hello randoms, TLS 1.2 session IDs, CBC record IVs, and RSA-PSS salts, whatever `cryptocustomrand` is. With `cryptocustomrand=1`, it's also the random source of key shares and ECDSA signatures ([program-wide state](uses.md#program-wide-state)). Session ticket keys from it are keys generated outside the module's DRBG.
+  - `EncryptedClientHelloConfigList` and `EncryptedClientHelloKeys` turn on Encrypted Client Hello, whose HPKE crypto/tls doesn't filter in FIPS 140-3 mode, so it can use X25519 and ChaCha20-Poly1305.
+  - `Certificates`: crypto/tls doesn't check the program's own keys in FIPS 140-3 mode, so a server can sign with an RSA key under 2048 bits, which both Security Policies list as not approved. A certificate's `PrivateKey` is any `crypto.Signer`, which can sign outside the module, such as a key in a hardware or cloud key service. fipsy can't see the size of a key loaded from a file, as `tls.LoadX509KeyPair` loads it.
+  - `InsecureSkipVerify` on a client, and `ClientAuth` below `VerifyClientCertIfGiven` on a server, skip verifying the peer's chain, and with it crypto/tls's check of the peer's key in FIPS 140-3 mode.
+  - `RootCAs` and `ClientCAs`: on darwin, ios, and windows, when the pool is nil or the system's, the operating system verifies the chain's signatures, outside the module (crypto/x509's `systemVerify`).
+- fipsy doesn't check which TLS key exchange a connection negotiates. In FIPS 140-3 mode, crypto/tls allows X25519MLKEM768, whose X25519 part the module doesn't provide.
 - `crypto/fips140.WithoutEnforcement` gets no special treatment. It's an `unassessed` use like other functions no rule covers.
 - There's no runtime evidence. fipsy never runs the program, under `GODEBUG=fips140=only` or otherwise. The [differential test](testing.md#differential-test) runs fipsy's own test program that way, not yours.
 
