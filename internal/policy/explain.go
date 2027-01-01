@@ -715,7 +715,7 @@ var explanations = func() map[string]Explanation {
 		},
 		"tls": {
 			Covers: "A use of a function of crypto/tls.",
-			Fix:    "Nothing is required: a TLS use fails a scan only when fail_on includes unassessed. Build every program to run in FIPS 140-3 mode by default, which the build checks show, so crypto/tls negotiates only what defaults_fips140.go allows, and don't override it at run time with GODEBUG=fips140=off or fips140ems=0, which fipsy can't see. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil in a program that sets cryptocustomrand=1.",
+			Fix:    "Nothing is required: a TLS use fails a scan only when fail_on includes unassessed. Build every program to run in FIPS 140-3 mode by default, which the build checks show, so crypto/tls negotiates only what defaults_fips140.go allows, and don't override it at run time with GODEBUG=fips140=off or fips140ems=0, which fipsy can't see. Don't set tls.Config.KeyLogWriter, which writes the session's secrets to a file, and leave its Rand nil: RSA-PSS signatures always read it, and with cryptocustomrand=1 so do key shares.",
 		},
 		"pem-encryption": {
 			Covers: "crypto/x509.DecryptPEMBlock and EncryptPEMBlock.",

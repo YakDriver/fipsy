@@ -192,7 +192,7 @@ In FIPS 140-3 mode, crypto/tls filters what it negotiates, whatever the `tls.Con
 - TLS 1.2 and 1.3 only, with Extended Master Secret required in TLS 1.2, which is the RFC 7627 KDF in Table 6. `GODEBUG=fips140ems=0` at run time turns that requirement off while FIPS 140-3 mode stays on;
 - AES-GCM cipher suites, and two AES-CBC with HMAC-SHA256 suites in TLS 1.2;
 - the P-256, P-384, and P-521 curves, ML-KEM-1024, and the hybrids SecP256r1MLKEM768, SecP384r1MLKEM1024, and X25519MLKEM768. X25519MLKEM768 combines the module's ML-KEM with X25519, which neither Security Policy lists;
-- RSA-PSS and PKCS #1 v1.5 signatures with SHA-256, SHA-384, or SHA-512, ECDSA with its curve's SHA-2 hash, Ed25519, and ML-DSA, and certificates with an RSA key of at least 2048 bits, a P-256, P-384, or P-521 ECDSA key, or an Ed25519 or ML-DSA key.
+- RSA-PSS and PKCS #1 v1.5 signatures with SHA-256, SHA-384, or SHA-512, ECDSA with SHA-256, SHA-384, or SHA-512, which TLS 1.3 ties to the curve and TLS 1.2 doesn't, Ed25519, and ML-DSA, and certificates with an RSA key of at least 2048 bits, a P-256, P-384, or P-521 ECDSA key, or an Ed25519 or ML-DSA key.
 
 Outside FIPS 140-3 mode, crypto/tls can negotiate anything it implements. So for TLS the evidence is the [build checks](evidence.md#build-checks): they show whether every program runs in FIPS 140-3 mode by default, from its DefaultGODEBUG. A `GODEBUG` set where the program runs can override that, with `fips140=off` or `fips140ems=0`, and fipsy can't see it, so a deployment needs its own check. A `tls` use fails a scan only when `fail_on` includes `unassessed`.
 

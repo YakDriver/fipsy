@@ -64,7 +64,8 @@ Other requirements are in the approved services' descriptions:
 - `tls.Config` isn't inspected, and calls to `crypto/tls` are [`tls`](reference/rules.md#tls), class `unassessed` ([TLS and X.509](uses.md#tls-and-x509)). Some settings still matter, though none is a question about the module's services:
   - `InsecureSkipVerify` and `VerifyPeerCertificate` decide whether the peer is authenticated.
   - `KeyLogWriter` writes the session's secrets, which the Security Policies list as SSPs (the TLS pre-master and master secrets), to a file.
-  - `Rand`, in a program that sets `cryptocustomrand=1`, generates the handshake's key shares, as a random source does for any key generation ([program-wide state](uses.md#program-wide-state)).
+  - `Rand`, when it's set, is the random source of the handshake's signatures and, in a program that sets `cryptocustomrand=1`, of its key shares ([program-wide state](uses.md#program-wide-state)). An RSA-PSS signature reads it for the salt whatever `cryptocustomrand` is, as `rsa.SignPSS` does.
+  - A certificate's `PrivateKey` is any `crypto.Signer`, which can sign outside the module, such as a key in a hardware or cloud key service.
 - fipsy doesn't check which TLS key exchange a connection negotiates. In FIPS 140-3 mode, crypto/tls allows X25519MLKEM768, whose X25519 part the module doesn't provide.
 - `crypto/fips140.WithoutEnforcement` gets no special treatment. It's an `unassessed` use like other functions no rule covers.
 - There's no runtime evidence. fipsy never runs the program, under `GODEBUG=fips140=only` or otherwise. The [differential test](testing.md#differential-test) runs fipsy's own test program that way, not yours.
