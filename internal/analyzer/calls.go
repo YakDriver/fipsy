@@ -404,6 +404,10 @@ type checker struct {
 	locals *locals
 	cfg    Config
 	add    func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule)
+	// addUnresolved is add for a use of a rule for values fipsy can't
+	// resolve, with the names of those values and the values it resolved
+	// to allowed ones, for policy.UnresolvedReason.
+	addUnresolved func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule, unresolved []string, known []policy.Known)
 	// open checks the package as an importer of the exported API may run
 	// it (Config.Open): the programs' settings for cryptocustomrand,
 	// crypto/rand.Reader, and hash registrations don't hold.
@@ -638,7 +642,7 @@ func blockDirection(fn *types.Func) string {
 }
 
 // valueArg describes the arguments of a function value.
-const valueArg = "arguments: function value"
+const valueArg = policy.UnresolvedArguments + ": function value"
 
 // block reports a mode over a cipher.Block that may not be AES. A block
 // another rule already reports, such as DES, isn't reported again. b is nil
@@ -1001,11 +1005,12 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 		}
 	}
 	if call == nil {
-		k.add(pos, fn, valueArg, "", k.rule(check.Unknown))
+		k.addUnresolved(pos, fn, valueArg, "", k.rule(check.Unknown), []string{policy.UnresolvedArguments}, nil)
 		return argsNotPassed
 	}
 	var bad, unknown, constants []string
-	var rules []string
+	var rules, unresolved []string
+	var known []policy.Known
 	reported, passed := false, true
 	for _, p := range check.Covering(k.cfg.Module) {
 		// Such as f(g()), where g returns every argument.
@@ -1024,7 +1029,9 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 			case hashReported:
 				reported = true
 			case hashUnknown:
-				unknown = append(unknown, desc)
+				unknown, unresolved = append(unknown, desc), append(unresolved, p.Name)
+			case hashApproved:
+				known = append(known, policy.Known{Name: p.Name, Value: hashExpr(e)})
 			}
 			// Only a constructor of the module's SHA-2 or SHA-3 passes.
 			if kind != hashApproved {
@@ -1034,26 +1041,33 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 			// A key, secret, or salt that math/rand wrote or that's a
 			// constant is reported, and so is its length. A constant is
 			// unknown, so it doesn't hide the other unknown values.
-			switch rule, from := k.secretOrigin(e); rule {
+			origin, from := k.secretOrigin(e)
+			switch origin {
 			case "key-math-rand":
-				bad, rules = append(bad, p.Name+": "+from), append(rules, rule)
+				bad, rules = append(bad, p.Name+": "+from), append(rules, origin)
 			case "key-constant":
 				constants = append(constants, p.Name+": "+from)
 			}
 			n, ok := k.byteLen(e, 0)
 			switch {
 			case !ok:
-				unknown = append(unknown, desc)
+				unknown, unresolved = append(unknown, desc), append(unresolved, p.Name)
 			case n < p.Min:
 				bad, rules = append(bad, p.Name+": "+strconv.Itoa(n)+" bytes"), append(rules, p.Rule)
+			// A value whose origin a rule fails isn't allowed, whatever its
+			// length.
+			case origin == "":
+				known = append(known, policy.Known{Name: p.Name, Value: strconv.Itoa(n)})
 			}
 		case policy.ParamInt:
 			n, ok := k.intValue(e, 0)
 			switch {
 			case !ok:
-				unknown = append(unknown, desc)
+				unknown, unresolved = append(unknown, desc), append(unresolved, p.Name)
 			case n < p.Min:
 				bad, rules = append(bad, p.Name+": "+strconv.Itoa(n)), append(rules, p.Rule)
+			default:
+				known = append(known, policy.Known{Name: p.Name, Value: strconv.Itoa(n)})
 			}
 		}
 	}
@@ -1086,12 +1100,24 @@ func (k *checker) params(pos token.Pos, fn *types.Func, call *ast.CallExpr, chec
 		k.add(pos, fn, c, "", k.rule("key-constant"))
 	}
 	if len(bad) == 0 && !reported && len(unknown) > 0 {
-		k.add(pos, fn, strings.Join(unknown, ", "), "", k.rule(check.Unknown))
+		k.addUnresolved(pos, fn, strings.Join(unknown, ", "), "", k.rule(check.Unknown), unresolved, known)
 	}
 	if !passed || len(bad) > 0 || len(constants) > 0 || reported || len(unknown) > 0 {
 		return argsNotPassed
 	}
 	return argsPassed
+}
+
+// hashExpr describes a hash constructor that hashKind approved: its
+// expression, or for a function literal, which ExprString leaves out, the
+// call it returns.
+func hashExpr(e ast.Expr) string {
+	if lit, ok := ast.Unparen(e).(*ast.FuncLit); ok && len(lit.Body.List) == 1 {
+		if ret, ok := lit.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			return "a function literal that returns " + types.ExprString(ret.Results[0])
+		}
+	}
+	return types.ExprString(e)
 }
 
 // Kinds of a hash constructor argument.
@@ -1736,20 +1762,37 @@ func (k *checker) mathRandElem(c inspector.Cursor) string {
 }
 
 // argFindings collects what a call's deciding arguments show: values that
-// aren't allowed, each under its rule, and values fipsy can't resolve, under
-// the unknown rule for that kind of value.
+// aren't allowed, each under its rule, values fipsy can't resolve, under
+// the unknown rule for that kind of value, and values that resolved to
+// allowed ones, which an unknown rule's use names.
 type argFindings struct {
 	bad, unknown []argFinding
+	known        []policy.Known
 }
 
-type argFinding struct{ rule, arg string }
+// argFinding is a value under a rule. arg is the value's name and what
+// fipsy found, as "name: value", as Use.Argument gives it. name is the
+// value's name for policy.UnresolvedReason.
+type argFinding struct{ rule, name, arg string }
 
 func (a *argFindings) notAllowed(rule, arg string) {
-	a.bad = append(a.bad, argFinding{rule, arg})
+	a.bad = append(a.bad, argFinding{rule: rule, arg: arg})
 }
 
+// notKnown adds a value fipsy can't resolve, named as in arg.
 func (a *argFindings) notKnown(rule, arg string) {
-	a.unknown = append(a.unknown, argFinding{rule, arg})
+	name, _, _ := strings.Cut(arg, ": ")
+	a.notKnownAs(rule, name, arg)
+}
+
+// notKnownAs adds a value fipsy can't resolve under a name other than
+// arg's, for options whose checks depend on the function.
+func (a *argFindings) notKnownAs(rule, name, arg string) {
+	a.unknown = append(a.unknown, argFinding{rule, name, arg})
+}
+
+func (a *argFindings) allowed(name, value string) {
+	a.known = append(a.known, policy.Known{Name: name, Value: value})
 }
 
 // report adds a use for each value that isn't allowed. When there are none,
@@ -1762,7 +1805,7 @@ func (k *checker) report(pos token.Pos, fn *types.Func, a argFindings) {
 		return
 	}
 	var rules []string
-	args := map[string][]string{}
+	args, names := map[string][]string{}, map[string][]string{}
 	for _, f := range a.unknown {
 		if !slices.Contains(rules, f.rule) {
 			rules = append(rules, f.rule)
@@ -1770,9 +1813,10 @@ func (k *checker) report(pos token.Pos, fn *types.Func, a argFindings) {
 		if !slices.Contains(args[f.rule], f.arg) {
 			args[f.rule] = append(args[f.rule], f.arg)
 		}
+		names[f.rule] = append(names[f.rule], f.name)
 	}
 	for _, r := range rules {
-		k.add(pos, fn, strings.Join(args[r], ", "), "", k.rule(r))
+		k.addUnresolved(pos, fn, strings.Join(args[r], ", "), "", k.rule(r), names[r], a.known)
 	}
 }
 
@@ -2165,6 +2209,8 @@ func (k *checker) rsaBits(a *argFindings, e ast.Expr) (int, bool) {
 		a.notKnown("rsa-unknown", "bits: "+types.ExprString(e))
 	case n < 2048 || n%2 != 0:
 		a.notAllowed("rsa-key-size", "bits: "+strconv.Itoa(n))
+	default:
+		a.allowed("bits", strconv.Itoa(n))
 	}
 	return n, ok
 }
@@ -2182,6 +2228,8 @@ func (k *checker) rsaPrimes(a *argFindings, e ast.Expr) bool {
 	case n != 2:
 		a.notAllowed("rsa-multi-prime", "primes: "+strconv.Itoa(n))
 		return false
+	default:
+		a.allowed("primes", "2")
 	}
 	return true
 }
@@ -2564,8 +2612,11 @@ func (k *checker) cryptoHash(a *argFindings, e ast.Expr, label, bad, unknown str
 		a.notAllowed(bad, label+": "+arg)
 		return 0
 	}
-	if r, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.AllDeps, k.cfg.Packages); ok && instantiates {
+	switch r, ok := policy.HashRule(name, k.cfg.Deps, k.cfg.AllDeps, k.cfg.Packages); {
+	case ok && instantiates:
 		a.notKnown(r.ID, label+": "+arg)
+	case !instantiates || k.hashNewApproved(name):
+		a.allowed(label, arg)
 	}
 	return size
 }
@@ -2608,6 +2659,8 @@ func (k *checker) hashValue(a *argFindings, e ast.Expr) {
 		a.notAllowed("rsa-hash", "hash: "+types.ExprString(e))
 	case hashUnknown:
 		a.notKnown("rsa-unknown", "hash: "+types.ExprString(e))
+	case hashApproved:
+		a.allowed("hash", types.ExprString(e))
 	}
 }
 
@@ -2653,7 +2706,11 @@ func (k *checker) pss(a *argFindings, hash, opts ast.Expr, mode int) bool {
 	}
 	fields, ok := k.literal(opts, "crypto/rsa.PSSOptions", 0)
 	if !ok {
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		// Verification takes the hash from its argument. SignPSS takes it
+		// from the options when it isn't zero, and (*rsa.PrivateKey).Sign
+		// always does.
+		name := map[int]string{pssVerify: "PSS options", pssSign: "PSS signing options", pssSigner: "PSS signer options"}[mode]
+		a.notKnownAs("rsa-unknown", name, "opts: "+types.ExprString(opts))
 		if mode == pssVerify {
 			k.cryptoHash(a, hash, "hash", "rsa-hash", "rsa-unknown", true)
 		}
@@ -2725,7 +2782,7 @@ func (k *checker) oaep(a *argFindings, opts ast.Expr) {
 	}
 	fields, ok := k.literal(opts, "crypto/rsa.OAEPOptions", 0)
 	if !ok {
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		a.notKnownAs("rsa-unknown", "OAEP options", "opts: "+types.ExprString(opts))
 		return
 	}
 	if h := fields["Hash"]; h != nil {
@@ -2756,7 +2813,7 @@ func (k *checker) rsaSignerOpts(a *argFindings, random, opts ast.Expr) bool {
 		k.reader(a, random, true, false)
 		return k.pss(a, nil, opts, pssSigner) && k.pssRandom(random)
 	default:
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		a.notKnownAs("rsa-unknown", "signer options", "opts: "+types.ExprString(opts))
 	}
 	return false
 }
@@ -2937,7 +2994,7 @@ func (k *checker) rsaDecrypterOpts(a *argFindings, opts ast.Expr) {
 	case isNamed(t, "crypto/rsa.OAEPOptions"):
 		k.oaep(a, opts)
 	default:
-		a.notKnown("rsa-unknown", "opts: "+types.ExprString(opts))
+		a.notKnownAs("rsa-unknown", "decrypter options", "opts: "+types.ExprString(opts))
 	}
 }
 

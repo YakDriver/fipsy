@@ -126,7 +126,7 @@
           "ruleIndex": 0,
           "level": "error",
           "message": {
-            "text": "crypto/hmac.New with key: key (unknown). A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes) or the hash (SHA-2 or SHA-3)."
+            "text": "crypto/hmac.New with key: key (unknown). A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes). Known and allowed: the hash (sha256.New)."
           },
           "locations": [
             {

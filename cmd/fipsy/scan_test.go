@@ -1007,6 +1007,20 @@ func TestScan_verifiedWaiver(t *testing.T) {
 	if !maps.Equal(waived, want) {
 		t.Errorf("waived = %v, want %v\n%s", waived, want, stderr)
 	}
+	// The report names the value a verified waiver vouches for.
+	var unknownHMACs int
+	for _, u := range r.Uses {
+		if u.Rule != "hmac-unknown" {
+			continue
+		}
+		unknownHMACs++
+		if !slices.Equal(u.Unresolved, []string{"key"}) || !strings.Contains(u.Message, "the key length (at least 14 bytes). Known and allowed: the hash (sha256.New).") {
+			t.Errorf("hmac-unknown at %d: unresolved %q, message %q", u.Line, u.Unresolved, u.Message)
+		}
+	}
+	if unknownHMACs != 2 {
+		t.Errorf("%d hmac-unknown uses, want 2", unknownHMACs)
+	}
 	var invalid []string
 	for _, w := range r.Waivers {
 		if w.Rule == policy.RuleWaiverInvalid {

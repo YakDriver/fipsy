@@ -192,22 +192,23 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 	files := slices.DeleteFunc(slices.Clone(pass.Files), func(f *ast.File) bool {
 		return !cfg.IncludeTests && strings.HasSuffix(pass.Fset.File(f.FileStart).Name(), "_test.go")
 	})
-	add := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule) {
+	addUse := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule, unresolved []string, known []policy.Known) {
 		r, ok := r.ForModule(cfg.Module)
 		if !ok {
 			return
 		}
+		reason, unresolved := policy.UnresolvedReason(r, unresolved, known)
 		// The adjusted position, so a cgo file's use points into the .go file
 		// rather than the generated one the compiler sees.
 		p := pass.Fset.Position(pos)
 		uses = append(uses, policy.Use{
-			Rule: r.ID, Class: r.Class, Function: fn.FullName(), Argument: arg, Direction: direction,
+			Rule: r.ID, Class: r.Class, Function: fn.FullName(), Argument: arg, Unresolved: unresolved, Direction: direction,
 			Package: pass.Pkg.Path(), File: p.Filename, Line: p.Line, Column: p.Column,
-			Message: r.Reason, Source: r.Source, Evidence: []string{policy.EvidenceReferenced},
+			Message: reason, Source: r.Source, Evidence: []string{policy.EvidenceReferenced},
 		})
-		msg := fmt.Sprintf("%s (%s): %s", fn.FullName(), r.Class, r.Reason)
+		msg := fmt.Sprintf("%s (%s): %s", fn.FullName(), r.Class, reason)
 		if arg != "" {
-			msg = fmt.Sprintf("%s with %s (%s): %s", fn.FullName(), arg, r.Class, r.Reason)
+			msg = fmt.Sprintf("%s with %s (%s): %s", fn.FullName(), arg, r.Class, reason)
 		}
 		// A source can name a section after its URL, such as "...pdf
 		// Table 8". The link is the URL, and the message names the section.
@@ -217,9 +218,12 @@ func Run(pass *analysis.Pass, cfg Config) Result {
 		}
 		diags = append(diags, analysis.Diagnostic{Pos: pos, Category: r.ID, Message: msg, URL: url})
 	}
+	add := func(pos token.Pos, fn *types.Func, arg, direction string, r policy.Rule) {
+		addUse(pos, fn, arg, direction, r, nil, nil)
+	}
 
 	in := inspector.New(files)
-	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add, open: cfg.Open[pass.Pkg.Path()]}
+	k := &checker{pass: pass, locals: newLocals(pass, in), cfg: cfg, add: add, addUnresolved: addUse, open: cfg.Open[pass.Pkg.Path()]}
 	std := cfg.Standard != nil && cfg.Standard(pass.Pkg.Path())
 	// reference adds the uses of the function that c, a selector or an
 	// identifier, refers to.

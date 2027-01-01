@@ -603,3 +603,67 @@ func TestOmitted(t *testing.T) {
 		}
 	}
 }
+
+// TestUnresolvedReason checks the reason for a use whose deciding values
+// are partly unresolved: each name once, values that are also unresolved
+// left out of the known ones, and the rule's own reason for a function
+// value, a name the rule doesn't describe, or a rule without such values.
+// Every deciding value of the argument checks and the RSA checks has a
+// description.
+func TestUnresolvedReason(t *testing.T) {
+	t.Parallel()
+
+	rule := func(id string) policy.Rule {
+		r, ok := policy.RuleByID(id)
+		if !ok {
+			t.Fatalf("no rule %s", id)
+		}
+		return r
+	}
+	hmacUnknown := rule("hmac-unknown")
+	tests := []struct {
+		name       string
+		r          policy.Rule
+		unresolved []string
+		known      []policy.Known
+		reason     string
+		names      []string
+	}{
+		{
+			name: "once", r: hmacUnknown, unresolved: []string{"key", "key"},
+			known:  []policy.Known{{Name: "hash", Value: "sha256.New"}, {Name: "key", Value: "32"}, {Name: "hash", Value: "sha256.New"}},
+			reason: "A value that decides whether this HMAC is allowed isn't known statically: the key length (at least 14 bytes). Known and allowed: the hash (sha256.New).",
+			names:  []string{"key"},
+		},
+		{name: "functionValue", r: hmacUnknown, unresolved: []string{"arguments"}, reason: hmacUnknown.Reason, names: []string{"arguments"}},
+		{name: "undescribed", r: hmacUnknown, unresolved: []string{"key", "context"}, reason: hmacUnknown.Reason},
+		{name: "otherRule", r: rule("ecdsa-unknown"), unresolved: []string{"opts"}, reason: rule("ecdsa-unknown").Reason},
+		{name: "none", r: hmacUnknown, reason: hmacUnknown.Reason},
+	}
+	for _, tt := range tests {
+		reason, names := policy.UnresolvedReason(tt.r, tt.unresolved, tt.known)
+		if reason != tt.reason || !slices.Equal(names, tt.names) {
+			t.Errorf("%s: got %q, %q; want %q, %q", tt.name, reason, names, tt.reason, tt.names)
+		}
+	}
+
+	described := func(id, name string) {
+		t.Helper()
+		if _, names := policy.UnresolvedReason(rule(id), []string{name}, nil); !slices.Equal(names, []string{name}) {
+			t.Errorf("%s has no description of %q", id, name)
+		}
+	}
+	for _, fn := range []string{"crypto/hmac.New", "crypto/hkdf.Key", "crypto/hkdf.Extract", "crypto/hkdf.Expand", "crypto/pbkdf2.Key", "golang.org/x/crypto/hkdf.Extract", "golang.org/x/crypto/pbkdf2.Key"} {
+		c, ok := policy.ParamCheckFor(fn)
+		if !ok {
+			t.Fatalf("no check for %s", fn)
+		}
+		for _, p := range c.Params {
+			described(c.Unknown, p.Name)
+		}
+	}
+	// The names that the analyzer's RSA checks give an unresolved value.
+	for _, name := range []string{"key", "bits", "primes", "hash", "opts.Hash", "MGF hash", "salt length", "PSS options", "PSS signing options", "PSS signer options", "OAEP options", "signer options", "decrypter options"} {
+		described("rsa-unknown", name)
+	}
+}
